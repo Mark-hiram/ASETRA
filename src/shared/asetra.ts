@@ -87,7 +87,11 @@ export type Permission =
   | 'audits:manage'
   | 'audits:verify'
   | 'audits:approve'
-  | 'reports:accountability';
+  | 'reports:accountability'
+  | 'finance:read'
+  | 'finance:manage'
+  | 'finance:approve'
+  | 'reports:financial';
 
 const ALL_PERMISSIONS: Permission[] = [
   'org:read',
@@ -124,6 +128,10 @@ const ALL_PERMISSIONS: Permission[] = [
   'audits:verify',
   'audits:approve',
   'reports:accountability',
+  'finance:read',
+  'finance:manage',
+  'finance:approve',
+  'reports:financial',
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
@@ -162,6 +170,10 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'audits:verify',
     'audits:approve',
     'reports:accountability',
+    'finance:read',
+    'finance:manage',
+    'finance:approve',
+    'reports:financial',
   ],
   ict_manager: [
     'org:read',
@@ -191,6 +203,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'audits:read',
     'audits:verify',
     'reports:accountability',
+    'finance:read',
+    'reports:financial',
   ],
   maintenance_manager: [
     'org:read',
@@ -216,6 +230,9 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'audits:read',
     'audits:verify',
     'reports:accountability',
+    'finance:read',
+    'finance:manage',
+    'reports:financial',
   ],
   technician: [
     'org:read',
@@ -257,6 +274,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'audits:verify',
     'audits:approve',
     'reports:accountability',
+    'finance:read',
+    'reports:financial',
   ],
   staff_member: [
     'org:read',
@@ -289,6 +308,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'audits:manage',
     'audits:verify',
     'reports:accountability',
+    'finance:read',
+    'reports:financial',
   ],
   management: [
     'org:read',
@@ -304,6 +325,9 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'transfers:read',
     'audits:read',
     'reports:accountability',
+    'finance:read',
+    'finance:approve',
+    'reports:financial',
   ],
 };
 
@@ -598,50 +622,403 @@ export function isAssignmentReturnOverdue(
   return expectedReturnDate < todayStr;
 }
 
-export interface PlannedModuleInfo {
-  id: string;
-  title: string;
-  phase: string;
-  summary: string;
-  capabilities: string[];
-  dataEntities: string[];
+// ========================
+// Phase 4: Financial Management & Asset Intelligence
+// ========================
+export const FUNDING_SOURCES = [
+  { value: 'capex', label: 'Capital Expenditure (CapEx)' },
+  { value: 'internal_budget', label: 'Operating / Internal Budget' },
+  { value: 'grant', label: 'Government / Institutional Grant' },
+  { value: 'donor', label: 'Donor / NGO Funding' },
+  { value: 'lease', label: 'Lease Financing' },
+  { value: 'other', label: 'Other Funding' },
+] as const;
+
+export const ACQUISITION_METHODS = [
+  { value: 'purchase', label: 'Direct Purchase' },
+  { value: 'donation', label: 'Donation / Grant In-Kind' },
+  { value: 'lease_buyout', label: 'Lease Buyout' },
+  { value: 'transfer_in', label: 'Inter-Entity Transfer' },
+  { value: 'construction', label: 'Self-Constructed / Assembled' },
+] as const;
+
+export const DEPRECIATION_METHODS = [
+  { value: 'straight_line', label: 'Straight-Line Depreciation' },
+  { value: 'reducing_balance', label: 'Reducing Balance (200% Declining)' },
+] as const;
+
+export const FINANCIAL_TX_TYPES = [
+  { value: 'acquisition', label: 'Asset Acquisition' },
+  { value: 'maintenance', label: 'Preventive Maintenance' },
+  { value: 'repair', label: 'Corrective Repair' },
+  { value: 'spare_parts', label: 'Spare Parts' },
+  { value: 'labour', label: 'Technician / Contractor Labour' },
+  { value: 'service_contract', label: 'Service Contract Fee' },
+  { value: 'insurance_premium', label: 'Insurance Premium' },
+  { value: 'other', label: 'Other Expenditure' },
+] as const;
+
+export const SUPPLIER_TYPES = [
+  { value: 'vendor', label: 'Equipment Supplier / Vendor' },
+  { value: 'service_provider', label: 'Maintenance Service Provider' },
+  { value: 'insurer', label: 'Insurance Underwriter / Broker' },
+  { value: 'both', label: 'Supplier & Service Provider' },
+] as const;
+
+export const WARRANTY_STATUSES = [
+  { value: 'active', label: 'Active Coverage' },
+  { value: 'expired', label: 'Expired' },
+  { value: 'claimed', label: 'Claim Filed' },
+  { value: 'void', label: 'Void / Cancelled' },
+] as const;
+
+export const WARRANTY_CLAIM_STATUSES = [
+  { value: 'submitted', label: 'Submitted' },
+  { value: 'in_review', label: 'Under Provider Review' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'settled', label: 'Settled' },
+] as const;
+
+export const CONTRACT_TYPES = [
+  { value: 'maintenance_sla', label: 'Maintenance SLA' },
+  { value: 'support', label: 'Technical Support' },
+  { value: 'calibration', label: 'Calibration & Compliance' },
+  { value: 'lease', label: 'Equipment Lease' },
+  { value: 'other', label: 'Other Agreement' },
+] as const;
+
+export const CONTRACT_STATUSES = [
+  { value: 'active', label: 'Active' },
+  { value: 'expiring_soon', label: 'Expiring Soon' },
+  { value: 'expired', label: 'Expired' },
+  { value: 'terminated', label: 'Terminated' },
+] as const;
+
+export const INSURANCE_STATUSES = [
+  { value: 'active', label: 'Active Policy' },
+  { value: 'expired', label: 'Expired' },
+  { value: 'cancelled', label: 'Cancelled' },
+] as const;
+
+export const ORGANISATION_STATUSES = [
+  { value: 'active', label: 'Active' },
+  { value: 'onboarding', label: 'Onboarding' },
+  { value: 'suspended', label: 'Suspended' },
+] as const;
+
+function parseIsoUtcParts(dateStr: string): { year: number; month: number; day: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateStr || '').trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { year, month, day };
 }
 
-export const PLANNED_MODULES: PlannedModuleInfo[] = [
-  {
-    id: 'contracts',
-    title: 'Suppliers & Service Contracts',
-    phase: 'Phase 3',
-    summary: 'Vendor directory, external service level agreements, and automated warranty renewal alerts.',
-    capabilities: [
-      'Vendor contracts, SLA terms, and automated expiry reminders',
-      'Approved contractor directory linked to corrective repairs',
-      'Warranty claim tracking against suppliers',
-    ],
-    dataEntities: ['suppliers', 'service_contracts', 'warranty_claims'],
-  },
-  {
-    id: 'finance',
-    title: 'Financials, Depreciation & Exports',
-    phase: 'Phase 4',
-    summary: 'Depreciation schedules, net book value calculation, replacement forecasting, and PDF/Excel/CSV exports.',
-    capabilities: [
-      'Straight-line and reducing-balance depreciation ledgers',
-      'Capital replacement planning and lifecycle cost analysis',
-      'Role-specific Asset Register, Audit, and Maintenance exports (PDF, XLSX, CSV)',
-    ],
-    dataEntities: ['depreciation_entries', 'replacement_forecasts', 'scheduled_reports'],
-  },
-  {
-    id: 'offline_pwa',
-    title: 'Offline PWA & Field Sync',
-    phase: 'Phase 4',
-    summary: 'Installable Progressive Web App with offline asset cache, QR verification, and queued sync.',
-    capabilities: [
-      'Installable app shell for desktop, tablet, and smartphone',
-      'Offline-cached asset subsets for basement/remote facilities',
-      'Conflict-safe background sync for field audits and fault reports',
-    ],
-    dataEntities: ['offline_sync_queue', 'cached_manifest'],
-  },
-];
+export function computeMonthsElapsed(startDate: string, asOfDate: string): number {
+  const start = parseIsoUtcParts(startDate);
+  const end = parseIsoUtcParts(asOfDate);
+  if (!start || !end) return 0;
+
+  let months = (end.year - start.year) * 12 + (end.month - start.month);
+  if (end.day < start.day) {
+    months -= 1;
+  }
+  return Math.max(0, months);
+}
+
+export interface DepreciationCalculationResult {
+  purchaseCost: number;
+  residualValue: number;
+  depreciableBase: number;
+  usefulLifeYears: number;
+  usefulLifeMonths: number;
+  elapsedMonths: number;
+  remainingUsefulMonths: number;
+  annualDepreciation: number;
+  monthlyDepreciation: number;
+  accumulatedDepreciation: number;
+  estimatedBookValue: number;
+  percentDepreciated: number;
+  isFullyDepreciated: boolean;
+  method: string;
+}
+
+export function calculateDepreciation(input: {
+  purchaseCost: number;
+  residualValue?: number;
+  usefulLifeYears?: number;
+  startDate?: string;
+  asOfDate?: string;
+  method?: string;
+}): DepreciationCalculationResult {
+  const purchaseCost = Math.max(0, Number(input.purchaseCost) || 0);
+  const usefulLifeYears = Math.max(1, Math.floor(Number(input.usefulLifeYears) || 5));
+  const usefulLifeMonths = usefulLifeYears * 12;
+  const rawResidual = Math.max(0, Number(input.residualValue) || 0);
+  const residualValue = Math.min(rawResidual, purchaseCost);
+  const depreciableBase = Math.max(0, Number((purchaseCost - residualValue).toFixed(2)));
+  const method = input.method === 'reducing_balance' ? 'reducing_balance' : 'straight_line';
+  const asOfDate = input.asOfDate || getTodayIsoDate();
+  const elapsedMonths = input.startDate
+    ? Math.min(usefulLifeMonths, computeMonthsElapsed(input.startDate, asOfDate))
+    : 0;
+  const remainingUsefulMonths = Math.max(0, usefulLifeMonths - elapsedMonths);
+
+  if (purchaseCost <= 0) {
+    return {
+      purchaseCost: 0,
+      residualValue: 0,
+      depreciableBase: 0,
+      usefulLifeYears,
+      usefulLifeMonths,
+      elapsedMonths,
+      remainingUsefulMonths,
+      annualDepreciation: 0,
+      monthlyDepreciation: 0,
+      accumulatedDepreciation: 0,
+      estimatedBookValue: 0,
+      percentDepreciated: 0,
+      isFullyDepreciated: false,
+      method,
+    };
+  }
+
+  let accumulatedDepreciation = 0;
+  let annualDepreciation = Number((depreciableBase / usefulLifeYears).toFixed(2));
+  let monthlyDepreciation = Number((depreciableBase / usefulLifeMonths).toFixed(2));
+
+  if (method === 'straight_line') {
+    const rawAccum = (depreciableBase * elapsedMonths) / usefulLifeMonths;
+    accumulatedDepreciation = Number(Math.min(depreciableBase, rawAccum).toFixed(2));
+  } else {
+    // 200% declining balance prorated monthly, floored at residualValue
+    const annualRate = Math.min(0.95, 2 / usefulLifeYears);
+    const monthlyRate = annualRate / 12;
+    let bv = purchaseCost;
+    for (let m = 0; m < elapsedMonths; m++) {
+      const charge = bv * monthlyRate;
+      const nextBv = Math.max(residualValue, bv - charge);
+      bv = nextBv;
+    }
+    accumulatedDepreciation = Number(Math.min(depreciableBase, purchaseCost - bv).toFixed(2));
+    annualDepreciation = Number((bv * annualRate).toFixed(2));
+    monthlyDepreciation = Number((bv * monthlyRate).toFixed(2));
+  }
+
+  const estimatedBookValue = Number(Math.max(residualValue, purchaseCost - accumulatedDepreciation).toFixed(2));
+  const percentDepreciated =
+    depreciableBase > 0
+      ? Math.min(100, Math.round((accumulatedDepreciation / depreciableBase) * 100))
+      : 0;
+
+  return {
+    purchaseCost,
+    residualValue,
+    depreciableBase,
+    usefulLifeYears,
+    usefulLifeMonths,
+    elapsedMonths,
+    remainingUsefulMonths,
+    annualDepreciation,
+    monthlyDepreciation,
+    accumulatedDepreciation,
+    estimatedBookValue,
+    percentDepreciated,
+    isFullyDepreciated: estimatedBookValue <= residualValue + 0.01 && elapsedMonths >= usefulLifeMonths,
+    method,
+  };
+}
+
+export interface AssetHealthEvaluation {
+  healthScore: number;
+  statusBand: 'healthy' | 'monitor' | 'at_risk' | 'critical';
+  recommendation: 'retain' | 'schedule_preventive' | 'review_for_replacement';
+  factors: {
+    conditionPoints: number;
+    agePoints: number;
+    faultFrequencyPoints: number;
+    repairCostPoints: number;
+    downtimePoints: number;
+    compliancePoints: number;
+  };
+  repairToCostPercent: number | null;
+  ageUsedPercent: number;
+  reasons: string[];
+  missingDataWarnings: string[];
+}
+
+export function evaluateAssetHealth(input: {
+  condition: string;
+  status: string;
+  purchaseCost: number;
+  purchaseDate: string;
+  usefulLifeYears: number;
+  faultCount: number;
+  totalRepairCost: number;
+  totalDowntimeHours: number;
+  overdueMaintenanceCount: number;
+  completedMaintenanceCount: number;
+  replacementThresholdPercent?: number;
+  asOfDate?: string;
+}): AssetHealthEvaluation {
+  const asOfDate = input.asOfDate || getTodayIsoDate();
+  const thresholdPct = Math.max(10, Math.min(100, input.replacementThresholdPercent ?? 65));
+  const missingDataWarnings: string[] = [];
+  const reasons: string[] = [];
+
+  // 1. Condition (0–25 pts)
+  const conditionMap: Record<string, number> = {
+    excellent: 25,
+    good: 21,
+    fair: 14,
+    poor: 6,
+    damaged: 2,
+  };
+  const conditionPoints = conditionMap[input.condition] ?? 15;
+  if (conditionPoints <= 6) {
+    reasons.push(`Physical condition is rated "${input.condition}".`);
+  }
+
+  // 2. Age vs Useful Life (0–20 pts)
+  const usefulLifeMonths = Math.max(12, (input.usefulLifeYears || 5) * 12);
+  let ageMonths = 0;
+  let ageUsedPercent = 0;
+  if (input.purchaseDate && /^\d{4}-\d{2}-\d{2}$/.test(input.purchaseDate)) {
+    ageMonths = computeMonthsElapsed(input.purchaseDate, asOfDate);
+    ageUsedPercent = Math.min(150, Math.round((ageMonths / usefulLifeMonths) * 100));
+  } else {
+    missingDataWarnings.push('Acquisition date missing; age factor estimated neutrally.');
+  }
+  const agePoints = !input.purchaseDate
+    ? 14
+    : ageUsedPercent >= 100
+      ? 2
+      : ageUsedPercent >= 80
+        ? 7
+        : ageUsedPercent >= 50
+          ? 14
+          : 20;
+  if (ageUsedPercent >= 80) {
+    reasons.push(`Asset has reached ${ageUsedPercent}% of its configured useful life.`);
+  }
+
+  // 3. Fault Frequency (0–20 pts)
+  const faultPoints =
+    input.faultCount === 0
+      ? 20
+      : input.faultCount === 1
+        ? 16
+        : input.faultCount === 2
+          ? 11
+          : input.faultCount <= 4
+            ? 5
+            : 0;
+  if (input.faultCount >= 3) {
+    reasons.push(`High fault frequency (${input.faultCount} logged faults).`);
+  }
+
+  // 4. Repair Cost vs Recorded Value (0–15 pts)
+  let repairToCostPercent: number | null = null;
+  let repairCostPoints = 12;
+  if (input.purchaseCost > 0) {
+    repairToCostPercent = Number(((input.totalRepairCost / input.purchaseCost) * 100).toFixed(1));
+    if (repairToCostPercent >= thresholdPct) {
+      repairCostPoints = 0;
+      reasons.push(
+        `Cumulative maintenance/repair spend (${repairToCostPercent}% of purchase value) meets or exceeds the ${thresholdPct}% replacement review threshold.`
+      );
+    } else if (repairToCostPercent >= thresholdPct * 0.6) {
+      repairCostPoints = 6;
+      reasons.push(
+        `Elevated maintenance expenditure (${repairToCostPercent}% of recorded purchase value).`
+      );
+    } else if (repairToCostPercent > 0) {
+      repairCostPoints = 13;
+    } else {
+      repairCostPoints = 15;
+    }
+  } else {
+    missingDataWarnings.push('Purchase cost not recorded; repair-to-value ratio unavailable.');
+  }
+
+  // 5. Downtime Impact (0–10 pts)
+  const downtimePoints =
+    input.totalDowntimeHours <= 4
+      ? 10
+      : input.totalDowntimeHours <= 24
+        ? 7
+        : input.totalDowntimeHours <= 72
+          ? 4
+          : 0;
+  if (input.totalDowntimeHours > 24) {
+    reasons.push(`Operational downtime totals ${input.totalDowntimeHours} hours.`);
+  }
+
+  // 6. Maintenance Compliance (0–10 pts)
+  let compliancePoints = 10;
+  if (input.overdueMaintenanceCount > 0) {
+    compliancePoints = input.overdueMaintenanceCount >= 2 ? 0 : 4;
+    reasons.push(`${input.overdueMaintenanceCount} overdue preventive/work-order task(s).`);
+  } else if (input.completedMaintenanceCount > 0) {
+    compliancePoints = 10;
+  } else {
+    compliancePoints = 8;
+  }
+
+  let healthScore = Math.max(
+    0,
+    Math.min(
+      100,
+      conditionPoints + agePoints + faultPoints + repairCostPoints + downtimePoints + compliancePoints
+    )
+  );
+  if (input.status === 'missing' || input.status === 'disposed') {
+    healthScore = Math.min(healthScore, 20);
+  }
+
+  const statusBand: AssetHealthEvaluation['statusBand'] =
+    healthScore >= 80
+      ? 'healthy'
+      : healthScore >= 60
+        ? 'monitor'
+        : healthScore >= 40
+          ? 'at_risk'
+          : 'critical';
+
+  const needsReplacementReview =
+    statusBand === 'critical' ||
+    (repairToCostPercent !== null && repairToCostPercent >= thresholdPct) ||
+    (ageUsedPercent >= 95 && conditionPoints <= 14);
+
+  const recommendation: AssetHealthEvaluation['recommendation'] = needsReplacementReview
+    ? 'review_for_replacement'
+    : input.overdueMaintenanceCount > 0 || statusBand === 'at_risk' || statusBand === 'monitor'
+      ? 'schedule_preventive'
+      : 'retain';
+
+  if (reasons.length === 0) {
+    reasons.push('Consistent condition, low fault incidence, and current preventive compliance.');
+  }
+
+  return {
+    healthScore,
+    statusBand,
+    recommendation,
+    factors: {
+      conditionPoints,
+      agePoints,
+      faultFrequencyPoints: faultPoints,
+      repairCostPoints,
+      downtimePoints,
+      compliancePoints,
+    },
+    repairToCostPercent,
+    ageUsedPercent,
+    reasons,
+    missingDataWarnings,
+  };
+}
+

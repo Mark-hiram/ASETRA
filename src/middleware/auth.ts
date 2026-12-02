@@ -28,6 +28,10 @@ export interface OrganisationContext {
     currency: string;
     assetIdPrefix: string;
     subscriptionPlan: string;
+    status?: string;
+    suspensionReason?: string;
+    maxAssetsLimit?: number | null;
+    maxUsersLimit?: number | null;
   };
   role: string;
   membershipId: number | null;
@@ -216,6 +220,16 @@ export function createRequireOrgContext(overrides: Partial<AuthMiddlewareDeps> =
         return;
       }
 
+      if (membershipRow.organisation.status === 'suspended') {
+        const reason = membershipRow.organisation.suspensionReason
+          ? ` Reason: ${membershipRow.organisation.suspensionReason}`
+          : '';
+        res.status(403).json({
+          error: `Organisation access is currently suspended.${reason}`,
+        });
+        return;
+      }
+
       req.orgContext = {
         organisation: membershipRow.organisation,
         role: membershipRow.membership.role,
@@ -245,4 +259,22 @@ export const requirePermission = (permission: Permission) => {
     }
     next();
   };
+};
+
+export const requirePlatformSuperAdmin = (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (!req.authUser.isPlatformSuperAdmin) {
+    res.status(403).json({
+      error: 'Access denied: Platform Super Administrator privileges are required.',
+    });
+    return;
+  }
+  next();
 };

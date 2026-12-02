@@ -6,12 +6,19 @@ import {
   assetEvents,
   assets,
   auditLogs,
+  backgroundJobs,
   branches,
   buildings,
   departments,
+  insurancePolicies,
   organisationMemberships,
   organisations,
+  platformSettings,
+  serviceContracts,
+  suppliers,
   users,
+  warranties,
+  workOrders,
 } from './schema.ts';
 
 export const INVITATION_TTL_DAYS = 7;
@@ -212,6 +219,120 @@ export async function assertMembershipInOrg(organisationId: number, membershipId
   }
 }
 
+export async function assertSupplierInOrg(organisationId: number, supplierId: number) {
+  const [supplier] = await db.select().from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
+  if (!supplier) {
+    throw new TenantOwnershipError(400, 'Selected supplier does not exist.');
+  }
+  if (supplier.organisationId !== organisationId) {
+    throw new TenantOwnershipError(
+      403,
+      'Access denied: selected supplier belongs to another organisation.'
+    );
+  }
+  return supplier;
+}
+
+export async function assertWorkOrderInOrg(organisationId: number, workOrderId: number) {
+  const [wo] = await db.select().from(workOrders).where(eq(workOrders.id, workOrderId)).limit(1);
+  if (!wo) {
+    throw new TenantOwnershipError(400, 'Selected work order does not exist.');
+  }
+  if (wo.organisationId !== organisationId) {
+    throw new TenantOwnershipError(
+      403,
+      'Access denied: selected work order belongs to another organisation.'
+    );
+  }
+  return wo;
+}
+
+export async function assertWarrantyInOrg(organisationId: number, warrantyId: number) {
+  const [warranty] = await db.select().from(warranties).where(eq(warranties.id, warrantyId)).limit(1);
+  if (!warranty) return null;
+  if (warranty.organisationId !== organisationId) {
+    throw new TenantOwnershipError(
+      403,
+      'Access denied: selected warranty belongs to another organisation.'
+    );
+  }
+  return warranty;
+}
+
+export async function assertContractInOrg(organisationId: number, contractId: number) {
+  const [contract] = await db
+    .select()
+    .from(serviceContracts)
+    .where(eq(serviceContracts.id, contractId))
+    .limit(1);
+  if (!contract) return null;
+  if (contract.organisationId !== organisationId) {
+    throw new TenantOwnershipError(
+      403,
+      'Access denied: selected service contract belongs to another organisation.'
+    );
+  }
+  return contract;
+}
+
+export async function assertPolicyInOrg(organisationId: number, policyId: number) {
+  const [policy] = await db
+    .select()
+    .from(insurancePolicies)
+    .where(eq(insurancePolicies.id, policyId))
+    .limit(1);
+  if (!policy) return null;
+  if (policy.organisationId !== organisationId) {
+    throw new TenantOwnershipError(
+      403,
+      'Access denied: selected insurance policy belongs to another organisation.'
+    );
+  }
+  return policy;
+}
+
+export async function getPlatformSettings() {
+  const [existing] = await db
+    .select()
+    .from(platformSettings)
+    .where(eq(platformSettings.settingKey, 'default'))
+    .limit(1);
+  if (existing) return existing;
+
+  const [created] = await db
+    .insert(platformSettings)
+    .values({ settingKey: 'default' })
+    .onConflictDoNothing()
+    .returning();
+  if (created) return created;
+
+  const [fallback] = await db
+    .select()
+    .from(platformSettings)
+    .where(eq(platformSettings.settingKey, 'default'))
+    .limit(1);
+  return fallback;
+}
+
+export async function recordBackgroundJob(entry: {
+  organisationId: number | null;
+  jobType: string;
+  status: 'completed' | 'warning' | 'failed';
+  itemsProcessed: number;
+  summary: string;
+  triggeredByUserId: number | null;
+  triggeredByName: string;
+  durationMs: number;
+}) {
+  try {
+    const [row] = await db.insert(backgroundJobs).values(entry).returning();
+    return row;
+  } catch (error) {
+    console.error('Background job record failed:', error);
+    return null;
+  }
+}
+
 export function isInvitationExpired(createdAt: Date | string, now: Date = new Date()): boolean {
   const createdMs = createdAt instanceof Date ? createdAt.getTime() : new Date(createdAt).getTime();
   if (!Number.isFinite(createdMs)) return true;
@@ -409,6 +530,14 @@ export async function upsertUserByUid(
       throw new InvitationValidationError(403, 'A verified email address is required.');
     }
 
+    const adminEmails = new Set(
+      String(process.env.PLATFORM_ADMIN_EMAILS || '')
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e.includes('@'))
+    );
+    const grantSuperAdmin = options.emailVerified === true && adminEmails.has(normalizedEmail);
+
     const [user] = await db
       .insert(users)
       .values({
@@ -416,6 +545,7 @@ export async function upsertUserByUid(
         email: normalizedEmail,
         fullName: fullName || normalizedEmail.split('@')[0] || 'User',
         avatarUrl: avatarUrl || '',
+        ...(grantSuperAdmin ? { isPlatformSuperAdmin: true } : {}),
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
@@ -424,6 +554,7 @@ export async function upsertUserByUid(
           email: normalizedEmail,
           fullName: fullName || undefined,
           avatarUrl: avatarUrl || undefined,
+          ...(grantSuperAdmin ? { isPlatformSuperAdmin: true } : {}),
           updatedAt: new Date(),
         },
       })

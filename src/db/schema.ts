@@ -35,6 +35,10 @@ export const organisations = pgTable('organisations', {
   currency: text('currency').notNull().default('USD'),
   assetIdPrefix: text('asset_id_prefix').notNull().default('AST'),
   subscriptionPlan: text('subscription_plan').notNull().default('starter'), // starter | professional | enterprise
+  status: text('status').notNull().default('active'), // active | suspended | onboarding
+  suspensionReason: text('suspension_reason').notNull().default(''),
+  maxAssetsLimit: integer('max_assets_limit'),
+  maxUsersLimit: integer('max_users_limit'),
   createdByUserId: integer('created_by_user_id').references(() => users.id),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -172,7 +176,10 @@ export const assets = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('assets_org_code_idx').on(table.organisationId, table.assetCode)]
+  (table) => [
+    uniqueIndex('assets_org_code_idx').on(table.organisationId, table.assetCode),
+    index('assets_org_status_idx').on(table.organisationId, table.status),
+  ]
 );
 
 export const assetEvents = pgTable('asset_events', {
@@ -190,19 +197,23 @@ export const assetEvents = pgTable('asset_events', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
-export const auditLogs = pgTable('audit_logs', {
-  id: serial('id').primaryKey(),
-  organisationId: integer('organisation_id').references(() => organisations.id, {
-    onDelete: 'cascade',
-  }),
-  actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
-  actorEmail: text('actor_email').notNull().default(''),
-  action: text('action').notNull(),
-  entityType: text('entity_type').notNull(),
-  entityId: text('entity_id').notNull().default(''),
-  summary: text('summary').notNull(),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id').references(() => organisations.id, {
+      onDelete: 'cascade',
+    }),
+    actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorEmail: text('actor_email').notNull().default(''),
+    action: text('action').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull().default(''),
+    summary: text('summary').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('audit_logs_org_created_idx').on(table.organisationId, table.createdAt)]
+);
 
 // Relations
 export const usersRelations = relations(users, ({ many }) => ({
@@ -822,5 +833,325 @@ export const auditFindings = pgTable(
     index('audit_findings_org_status_idx').on(table.organisationId, table.status),
   ]
 );
+
+// ========================
+// Phase 4: Financial Management, Suppliers, Warranties, Contracts, Insurance
+// ========================
+export const suppliers = pgTable(
+  'suppliers',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    supplierCode: text('supplier_code').notNull(),
+    name: text('name').notNull(),
+    supplierType: text('supplier_type').notNull().default('vendor'), // vendor | service_provider | insurer | both
+    contactName: text('contact_name').notNull().default(''),
+    email: text('email').notNull().default(''),
+    phone: text('phone').notNull().default(''),
+    address: text('address').notNull().default(''),
+    taxId: text('tax_id').notNull().default(''),
+    suppliedProductsServices: text('supplied_products_services').notNull().default(''),
+    paymentTerms: text('payment_terms').notNull().default('Net 30'),
+    status: text('status').notNull().default('active'), // active | inactive
+    notes: text('notes').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('suppliers_org_code_idx').on(table.organisationId, table.supplierCode),
+    index('suppliers_org_status_idx').on(table.organisationId, table.status),
+  ]
+);
+
+export const assetFinancials = pgTable(
+  'asset_financials',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    fundingSource: text('funding_source').notNull().default('capex'), // capex | grant | donor | lease | internal_budget | other
+    acquisitionMethod: text('acquisition_method').notNull().default('purchase'), // purchase | donation | lease_buyout | transfer_in | construction
+    purchaseReference: text('purchase_reference').notNull().default(''),
+    invoiceUrl: text('invoice_url').notNull().default(''),
+    usefulLifeYears: integer('useful_life_years').notNull().default(5),
+    residualValue: numeric('residual_value', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    depreciationStartDate: text('depreciation_start_date').notNull().default(''), // YYYY-MM-DD
+    depreciationMethod: text('depreciation_method').notNull().default('straight_line'), // straight_line | reducing_balance
+    approvedBookValue: numeric('approved_book_value', { precision: 14, scale: 2 }),
+    approvedBookValueDate: text('approved_book_value_date').notNull().default(''),
+    approvedByUserId: integer('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    approvedByName: text('approved_by_name').notNull().default(''),
+    isLocked: boolean('is_locked').notNull().default(false),
+    replacementThresholdPercent: integer('replacement_threshold_percent').notNull().default(65),
+    notes: text('notes').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('asset_financials_org_asset_idx').on(table.organisationId, table.assetId)]
+);
+
+export const financialTransactions = pgTable(
+  'financial_transactions',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    transactionCode: text('transaction_code').notNull(),
+    assetId: integer('asset_id').references(() => assets.id, { onDelete: 'set null' }),
+    workOrderId: integer('work_order_id').references(() => workOrders.id, { onDelete: 'set null' }),
+    supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    branchId: integer('branch_id').references(() => branches.id, { onDelete: 'set null' }),
+    departmentId: integer('department_id').references(() => departments.id, { onDelete: 'set null' }),
+    categoryId: integer('category_id').references(() => assetCategories.id, { onDelete: 'set null' }),
+    transactionType: text('transaction_type').notNull(), // acquisition | maintenance | repair | spare_parts | labour | service_contract | insurance_premium | other
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    currency: text('currency').notNull().default('USD'),
+    transactionDate: text('transaction_date').notNull(), // YYYY-MM-DD
+    referenceNumber: text('reference_number').notNull().default(''),
+    documentUrl: text('document_url').notNull().default(''),
+    description: text('description').notNull(),
+    approvalStatus: text('approval_status').notNull().default('recorded'), // recorded | approved
+    approvedByUserId: integer('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    approvedByName: text('approved_by_name').notNull().default(''),
+    approvedAt: timestamp('approved_at'),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdByName: text('created_by_name').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('financial_tx_org_code_idx').on(table.organisationId, table.transactionCode),
+    index('financial_tx_org_asset_idx').on(table.organisationId, table.assetId),
+    index('financial_tx_org_type_idx').on(table.organisationId, table.transactionType),
+  ]
+);
+
+export const depreciationEntries = pgTable(
+  'depreciation_entries',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    periodDate: text('period_date').notNull(), // YYYY-MM-DD
+    method: text('method').notNull().default('straight_line'),
+    openingBookValue: numeric('opening_book_value', { precision: 14, scale: 2 }).notNull(),
+    depreciationExpense: numeric('depreciation_expense', { precision: 14, scale: 2 }).notNull(),
+    accumulatedDepreciation: numeric('accumulated_depreciation', { precision: 14, scale: 2 }).notNull(),
+    closingBookValue: numeric('closing_book_value', { precision: 14, scale: 2 }).notNull(),
+    basisType: text('basis_type').notNull().default('estimated'), // estimated | approved
+    notes: text('notes').notNull().default(''),
+    recordedByUserId: integer('recorded_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    recordedByName: text('recorded_by_name').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('depreciation_org_asset_idx').on(table.organisationId, table.assetId, table.periodDate)]
+);
+
+export const warranties = pgTable(
+  'warranties',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    warrantyCode: text('warranty_code').notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    providerName: text('provider_name').notNull(),
+    coverageSummary: text('coverage_summary').notNull().default(''),
+    startDate: text('start_date').notNull(), // YYYY-MM-DD
+    expiryDate: text('expiry_date').notNull(), // YYYY-MM-DD
+    documentUrl: text('document_url').notNull().default(''),
+    status: text('status').notNull().default('active'), // active | expired | claimed | void
+    notes: text('notes').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('warranties_org_code_idx').on(table.organisationId, table.warrantyCode),
+    index('warranties_org_expiry_idx').on(table.organisationId, table.expiryDate),
+  ]
+);
+
+export const warrantyClaims = pgTable(
+  'warranty_claims',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    claimCode: text('claim_code').notNull(),
+    warrantyId: integer('warranty_id')
+      .references(() => warranties.id, { onDelete: 'cascade' })
+      .notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    workOrderId: integer('work_order_id').references(() => workOrders.id, { onDelete: 'set null' }),
+    claimDate: text('claim_date').notNull(), // YYYY-MM-DD
+    issueSummary: text('issue_summary').notNull(),
+    claimAmount: numeric('claim_amount', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    approvedAmount: numeric('approved_amount', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    status: text('status').notNull().default('submitted'), // submitted | in_review | approved | rejected | settled
+    resolutionNotes: text('resolution_notes').notNull().default(''),
+    submittedByUserId: integer('submitted_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    submittedByName: text('submitted_by_name').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('warranty_claims_org_code_idx').on(table.organisationId, table.claimCode),
+    index('warranty_claims_org_warranty_idx').on(table.organisationId, table.warrantyId),
+  ]
+);
+
+export const serviceContracts = pgTable(
+  'service_contracts',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    contractCode: text('contract_code').notNull(),
+    supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    providerName: text('provider_name').notNull(),
+    title: text('title').notNull(),
+    contractType: text('contract_type').notNull().default('maintenance_sla'), // maintenance_sla | support | calibration | lease | other
+    coverageScope: text('coverage_scope').notNull().default(''),
+    contractValue: numeric('contract_value', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    currency: text('currency').notNull().default('USD'),
+    startDate: text('start_date').notNull(), // YYYY-MM-DD
+    renewalDate: text('renewal_date').notNull(), // YYYY-MM-DD
+    documentUrl: text('document_url').notNull().default(''),
+    status: text('status').notNull().default('active'), // active | expiring_soon | expired | terminated
+    notes: text('notes').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('service_contracts_org_code_idx').on(table.organisationId, table.contractCode),
+    index('service_contracts_org_renewal_idx').on(table.organisationId, table.renewalDate),
+  ]
+);
+
+export const insurancePolicies = pgTable(
+  'insurance_policies',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    policyCode: text('policy_code').notNull(),
+    supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    insurerName: text('insurer_name').notNull(),
+    policyNumber: text('policy_number').notNull(),
+    coverageType: text('coverage_type').notNull().default('All Risk Equipment'),
+    insuredValue: numeric('insured_value', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    premiumAmount: numeric('premium_amount', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    currency: text('currency').notNull().default('USD'),
+    startDate: text('start_date').notNull(), // YYYY-MM-DD
+    expiryDate: text('expiry_date').notNull(), // YYYY-MM-DD
+    documentUrl: text('document_url').notNull().default(''),
+    status: text('status').notNull().default('active'), // active | expired | cancelled
+    notes: text('notes').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('insurance_policies_org_code_idx').on(table.organisationId, table.policyCode),
+    index('insurance_policies_org_expiry_idx').on(table.organisationId, table.expiryDate),
+  ]
+);
+
+// ========================
+// Phase 5: Offline Synchronisation Ledger
+// ========================
+export const offlineSyncOperations = pgTable(
+  'offline_sync_operations',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    operationId: text('operation_id').notNull(),
+    operationType: text('operation_type').notNull(), // qr_verification | fault_report | work_order_update | transfer_draft
+    entityType: text('entity_type').notNull().default(''),
+    entityId: text('entity_id').notNull().default(''),
+    clientBaseUpdatedAt: text('client_base_updated_at').notNull().default(''),
+    status: text('status').notNull().default('applied'), // applied | conflict | rejected
+    summary: text('summary').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('offline_sync_org_op_idx').on(table.organisationId, table.operationId),
+    index('offline_sync_org_user_idx').on(table.organisationId, table.userId),
+  ]
+);
+
+// ========================
+// Phase 6: Platform Administration & Enterprise Monitoring
+// ========================
+export const platformSettings = pgTable('platform_settings', {
+  id: serial('id').primaryKey(),
+  settingKey: text('setting_key').notNull().unique(),
+  maintenanceMode: boolean('maintenance_mode').notNull().default(false),
+  allowPublicOrgRegistration: boolean('allow_public_org_registration').notNull().default(true),
+  defaultSubscriptionPlan: text('default_subscription_plan').notNull().default('starter'),
+  supportEmail: text('support_email').notNull().default('support@asetra.app'),
+  platformNotice: text('platform_notice').notNull().default(''),
+  webhookUrl: text('webhook_url').notNull().default(''),
+  updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const backgroundJobs = pgTable(
+  'background_jobs',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id').references(() => organisations.id, {
+      onDelete: 'cascade',
+    }),
+    jobType: text('job_type').notNull(), // expiry_scan | depreciation_batch | offline_sync | report_export | health_check
+    status: text('status').notNull().default('completed'), // completed | warning | failed
+    itemsProcessed: integer('items_processed').notNull().default(0),
+    summary: text('summary').notNull(),
+    triggeredByUserId: integer('triggered_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    triggeredByName: text('triggered_by_name').notNull().default('System'),
+    durationMs: integer('duration_ms').notNull().default(0),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('background_jobs_created_idx').on(table.createdAt)]
+);
+
 
 

@@ -568,7 +568,9 @@ export interface MaintenanceRouterDeps {
   }>;
   markNotificationRead: (
     organisationId: number,
-    notificationId: number
+    notificationId: number,
+    userId: number,
+    role: string
   ) => Promise<typeof notifications.$inferSelect | null>;
   markAllNotificationsRead: (organisationId: number, userId: number, role: string) => Promise<void>;
 }
@@ -1931,14 +1933,22 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
     };
   },
 
-  async markNotificationRead(organisationId, notificationId) {
+  async markNotificationRead(organisationId, notificationId, userId, role) {
+    const isManagerOrAdmin =
+      hasPermission(role, 'maintenance:manage') || hasPermission(role, 'org:update');
     const [updated] = await db
       .update(notifications)
       .set({ isRead: true })
       .where(
         and(
           eq(notifications.id, notificationId),
-          eq(notifications.organisationId, organisationId)
+          eq(notifications.organisationId, organisationId),
+          isManagerOrAdmin
+            ? undefined
+            : or(
+                eq(notifications.recipientUserId, userId),
+                eq(notifications.recipientRole, role)
+              )
         )
       )
       .returning();
@@ -3363,57 +3373,68 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           severity: 'warning' | 'critical' | 'info';
         }> = [];
 
-        for (const s of schedules) {
-          if (isMaintenanceOverdue(s.nextDueDate, s.status, today)) {
+        const role = req.orgContext!.role;
+        const userEmail = req.authUser!.email.trim().toLowerCase();
+
+        if (hasPermission(role, 'maintenance:read')) {
+          for (const s of schedules) {
+            if (isMaintenanceOverdue(s.nextDueDate, s.status, today)) {
+              dynamicAlerts.push({
+                id: `sched-overdue-${s.id}`,
+                category: 'overdue_task',
+                title: `Overdue Maintenance: ${s.scheduleCode}`,
+                message: `"${s.title}" was due on ${s.nextDueDate}.`,
+                entityType: 'schedule',
+                entityId: String(s.id),
+                severity: 'critical',
+              });
+            } else if (isUpcomingMaintenance(s.nextDueDate, s.status, 7, today)) {
+              dynamicAlerts.push({
+                id: `sched-upcoming-${s.id}`,
+                category: 'upcoming_maintenance',
+                title: `Upcoming Maintenance: ${s.scheduleCode}`,
+                message: `"${s.title}" is due on ${s.nextDueDate}.`,
+                entityType: 'schedule',
+                entityId: String(s.id),
+                severity: 'info',
+              });
+            }
+          }
+
+          for (const w of wos) {
+            if (isMaintenanceOverdue(w.dueDate, w.status, today)) {
+              dynamicAlerts.push({
+                id: `wo-overdue-${w.id}`,
+                category: 'overdue_task',
+                title: `Overdue Work Order: ${w.workOrderCode}`,
+                message: `"${w.title}" deadline (${w.dueDate}) has passed.`,
+                entityType: 'work_order',
+                entityId: String(w.id),
+                severity: 'critical',
+              });
+            }
+          }
+        }
+
+        if (hasPermission(role, 'parts:read')) {
+          for (const p of lowStockParts) {
             dynamicAlerts.push({
-              id: `sched-overdue-${s.id}`,
-              category: 'overdue_task',
-              title: `Overdue Maintenance: ${s.scheduleCode}`,
-              message: `"${s.title}" was due on ${s.nextDueDate}.`,
-              entityType: 'schedule',
-              entityId: String(s.id),
-              severity: 'critical',
-            });
-          } else if (isUpcomingMaintenance(s.nextDueDate, s.status, 7, today)) {
-            dynamicAlerts.push({
-              id: `sched-upcoming-${s.id}`,
-              category: 'upcoming_maintenance',
-              title: `Upcoming Maintenance: ${s.scheduleCode}`,
-              message: `"${s.title}" is due on ${s.nextDueDate}.`,
-              entityType: 'schedule',
-              entityId: String(s.id),
-              severity: 'info',
+              id: `part-low-${p.id}`,
+              category: 'low_stock',
+              title: `Low Spare Part Stock: ${p.partCode}`,
+              message: `"${p.name}" has ${p.quantityOnHand} ${p.unit} remaining (min: ${p.minimumStockLevel}).`,
+              entityType: 'spare_part',
+              entityId: String(p.id),
+              severity: 'warning',
             });
           }
         }
 
-        for (const w of wos) {
-          if (isMaintenanceOverdue(w.dueDate, w.status, today)) {
-            dynamicAlerts.push({
-              id: `wo-overdue-${w.id}`,
-              category: 'overdue_task',
-              title: `Overdue Work Order: ${w.workOrderCode}`,
-              message: `"${w.title}" deadline (${w.dueDate}) has passed.`,
-              entityType: 'work_order',
-              entityId: String(w.id),
-              severity: 'critical',
-            });
-          }
-        }
-
-        for (const p of lowStockParts) {
-          dynamicAlerts.push({
-            id: `part-low-${p.id}`,
-            category: 'low_stock',
-            title: `Low Spare Part Stock: ${p.partCode}`,
-            message: `"${p.name}" has ${p.quantityOnHand} ${p.unit} remaining (min: ${p.minimumStockLevel}).`,
-            entityType: 'spare_part',
-            entityId: String(p.id),
-            severity: 'warning',
-          });
-        }
-
+        const canManageAssignments = hasPermission(role, 'assignments:manage');
         for (const asg of assignments) {
+          const isCustodian = asg.custodianEmail.trim().toLowerCase() === userEmail;
+          if (!canManageAssignments && !isCustodian) continue;
+
           if (isAssignmentReturnOverdue(asg.expectedReturnDate, asg.status, today)) {
             dynamicAlerts.push({
               id: `asg-overdue-${asg.id}`,
@@ -3437,7 +3458,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           }
         }
 
-        if (hasPermission(req.orgContext!.role, 'transfers:approve')) {
+        if (hasPermission(role, 'transfers:approve')) {
           for (const trf of transfers.filter((t) => t.status === 'pending')) {
             dynamicAlerts.push({
               id: `trf-pending-${trf.id}`,
@@ -3490,7 +3511,12 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
 
       try {
         const orgId = req.orgContext!.organisation.id;
-        const updated = await deps.markNotificationRead(orgId, notificationId);
+        const updated = await deps.markNotificationRead(
+          orgId,
+          notificationId,
+          req.authUser!.id,
+          req.orgContext!.role
+        );
         if (!updated) {
           res.status(404).json({ error: 'Notification not found.' });
           return;

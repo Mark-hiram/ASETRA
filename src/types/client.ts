@@ -20,6 +20,10 @@ export interface Organisation {
   currency: string;
   assetIdPrefix: string;
   subscriptionPlan: string;
+  status?: string;
+  suspensionReason?: string;
+  maxAssetsLimit?: number | null;
+  maxUsersLimit?: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -716,4 +720,421 @@ export interface AccountabilityDashboardPayload {
   }>;
   outstandingFindings: Array<AuditFindingRecord & { assetCode: string; assetName: string }>;
 }
+
+// ========================
+// Phase 4: Financial Management & Asset Intelligence
+// ========================
+export interface SupplierRecord {
+  id: number;
+  organisationId: number;
+  supplierCode: string;
+  name: string;
+  supplierType: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  address: string;
+  taxId: string;
+  suppliedProductsServices: string;
+  paymentTerms: string;
+  status: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupplierDirectoryRow {
+  supplier: SupplierRecord;
+  totalSpend: number;
+  transactionsCount: number;
+  warrantiesCount: number;
+  contractsCount: number;
+  policiesCount: number;
+}
+
+export interface AssetFinancialRecord {
+  id: number;
+  organisationId: number;
+  assetId: number;
+  supplierId: number | null;
+  fundingSource: string;
+  acquisitionMethod: string;
+  purchaseReference: string;
+  invoiceUrl: string;
+  usefulLifeYears: number;
+  residualValue: string;
+  depreciationStartDate: string;
+  depreciationMethod: string;
+  approvedBookValue: string | null;
+  approvedBookValueDate: string;
+  approvedByName: string;
+  isLocked: boolean;
+  replacementThresholdPercent: number;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FinancialTransactionRecord {
+  id: number;
+  organisationId: number;
+  transactionCode: string;
+  assetId: number | null;
+  workOrderId: number | null;
+  supplierId: number | null;
+  branchId: number | null;
+  departmentId: number | null;
+  categoryId: number | null;
+  transactionType: string;
+  amount: string;
+  currency: string;
+  transactionDate: string;
+  referenceNumber: string;
+  documentUrl: string;
+  description: string;
+  approvalStatus: string;
+  approvedByName: string;
+  approvedAt: string | null;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface FinancialTransactionRow {
+  transaction: FinancialTransactionRecord;
+  assetCode: string | null;
+  assetName: string | null;
+  supplierName: string | null;
+  workOrderCode: string | null;
+  branchName: string | null;
+  departmentName: string | null;
+  categoryName: string | null;
+}
+
+export interface DepreciationEntryRecord {
+  id: number;
+  organisationId: number;
+  assetId: number;
+  periodDate: string;
+  method: string;
+  openingBookValue: string;
+  depreciationExpense: string;
+  accumulatedDepreciation: string;
+  closingBookValue: string;
+  basisType: string;
+  notes: string;
+  recordedByName: string;
+  createdAt: string;
+}
+
+export interface AssetValuationSummary {
+  asset: AssetRecord;
+  categoryName: string | null;
+  branchName: string | null;
+  departmentName: string | null;
+  financial: AssetFinancialRecord | null;
+  supplierName: string | null;
+  depreciation: {
+    purchaseCost: number;
+    residualValue: number;
+    depreciableBase: number;
+    usefulLifeYears: number;
+    usefulLifeMonths: number;
+    elapsedMonths: number;
+    remainingUsefulMonths: number;
+    annualDepreciation: number;
+    monthlyDepreciation: number;
+    accumulatedDepreciation: number;
+    estimatedBookValue: number;
+    percentDepreciated: number;
+    isFullyDepreciated: boolean;
+    method: string;
+  };
+  approvedBookValue: number | null;
+  isLocked: boolean;
+  maintenanceSpend: number;
+  contractsAndInsuranceSpend: number;
+  totalLifecycleCost: number;
+}
+
+export interface FinanceOverviewPayload {
+  currency: string;
+  summary: {
+    totalAcquisitionValue: number;
+    totalEstimatedBookValue: number;
+    totalApprovedBookValue: number;
+    approvedValuationCount: number;
+    totalAccumulatedDepreciation: number;
+    totalMaintenanceExpenditure: number;
+    totalFinancialLedgerSpend: number;
+    totalLifecycleCost: number;
+    activeWarrantiesCount: number;
+    expiringWarrantiesCount: number;
+    expiredWarrantiesCount: number;
+    activeContractsCount: number;
+    expiringContractsCount: number;
+    activePoliciesCount: number;
+    expiringPoliciesCount: number;
+    replacementCandidateCount: number;
+    suppliersCount: number;
+  };
+  spendByCategory: Array<{ id: number; name: string; acquisitionValue: number; maintenanceSpend: number; assetCount: number }>;
+  spendByBranch: Array<{ id: number; name: string; acquisitionValue: number; maintenanceSpend: number; assetCount: number }>;
+  spendByDepartment: Array<{ id: number; name: string; acquisitionValue: number; maintenanceSpend: number; assetCount: number }>;
+  monthlyCostTrend: Array<{ month: string; amount: number; count: number }>;
+  valuations: AssetValuationSummary[];
+}
+
+export interface WarrantyRecord {
+  id: number;
+  organisationId: number;
+  warrantyCode: string;
+  assetId: number;
+  supplierId: number | null;
+  providerName: string;
+  coverageSummary: string;
+  startDate: string;
+  expiryDate: string;
+  documentUrl: string;
+  status: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WarrantyClaimRecord {
+  id: number;
+  organisationId: number;
+  claimCode: string;
+  warrantyId: number;
+  assetId: number;
+  workOrderId: number | null;
+  claimDate: string;
+  issueSummary: string;
+  claimAmount: string;
+  approvedAmount: string;
+  status: string;
+  resolutionNotes: string;
+  submittedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WarrantyRow {
+  warranty: WarrantyRecord;
+  assetCode: string | null;
+  assetName: string | null;
+  supplierName: string | null;
+  daysRemaining: number;
+  isExpiringSoon: boolean;
+  isExpired: boolean;
+  claims: WarrantyClaimRecord[];
+}
+
+export interface ServiceContractRecord {
+  id: number;
+  organisationId: number;
+  contractCode: string;
+  supplierId: number | null;
+  providerName: string;
+  title: string;
+  contractType: string;
+  coverageScope: string;
+  contractValue: string;
+  currency: string;
+  startDate: string;
+  renewalDate: string;
+  documentUrl: string;
+  status: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServiceContractRow {
+  contract: ServiceContractRecord;
+  supplierName: string | null;
+  daysToRenewal: number;
+  isExpiringSoon: boolean;
+  isExpired: boolean;
+}
+
+export interface InsurancePolicyRecord {
+  id: number;
+  organisationId: number;
+  policyCode: string;
+  supplierId: number | null;
+  insurerName: string;
+  policyNumber: string;
+  coverageType: string;
+  insuredValue: string;
+  premiumAmount: string;
+  currency: string;
+  startDate: string;
+  expiryDate: string;
+  documentUrl: string;
+  status: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InsurancePolicyRow {
+  policy: InsurancePolicyRecord;
+  supplierName: string | null;
+  daysRemaining: number;
+  isExpiringSoon: boolean;
+  isExpired: boolean;
+}
+
+export interface AssetIntelligenceItem {
+  assetId: number;
+  assetCode: string;
+  assetName: string;
+  categoryName: string | null;
+  branchName: string | null;
+  departmentName: string | null;
+  status: string;
+  condition: string;
+  purchaseCost: number;
+  estimatedBookValue: number;
+  totalMaintenanceCost: number;
+  totalLifecycleCost: number;
+  faultCount: number;
+  workOrderCount: number;
+  totalDowntimeHours: number;
+  overdueMaintenanceCount: number;
+  replacementThresholdPercent: number;
+  health: {
+    healthScore: number;
+    statusBand: 'healthy' | 'monitor' | 'at_risk' | 'critical';
+    recommendation: 'retain' | 'schedule_preventive' | 'review_for_replacement';
+    factors: {
+      conditionPoints: number;
+      agePoints: number;
+      faultFrequencyPoints: number;
+      repairCostPoints: number;
+      downtimePoints: number;
+      compliancePoints: number;
+    };
+    repairToCostPercent: number | null;
+    ageUsedPercent: number;
+    reasons: string[];
+    missingDataWarnings: string[];
+  };
+}
+
+export interface AssetIntelligencePayload {
+  currency: string;
+  summary: {
+    totalEvaluated: number;
+    healthyCount: number;
+    monitorCount: number;
+    atRiskCount: number;
+    criticalCount: number;
+    replacementReviewCount: number;
+    averageHealthScore: number;
+  };
+  items: AssetIntelligenceItem[];
+}
+
+// ========================
+// Phase 5: Offline Sync Types
+// ========================
+export type OfflineOperationType =
+  | 'qr_verification'
+  | 'fault_report'
+  | 'work_order_update'
+  | 'transfer_draft';
+
+export interface OfflineSyncOperationInput {
+  operationId: string;
+  operationType: OfflineOperationType;
+  clientBaseUpdatedAt?: string;
+  createdAt: string;
+  payload: Record<string, unknown>;
+}
+
+export interface OfflineSyncResultItem {
+  operationId: string;
+  status: 'applied' | 'duplicate' | 'conflict' | 'rejected';
+  message: string;
+  entityType?: string;
+  entityId?: string;
+  serverRecord?: Record<string, unknown>;
+}
+
+export interface OfflineBundlePayload {
+  organisationId: number;
+  organisationName: string;
+  currency: string;
+  syncedAt: string;
+  assets: AssetListRow[];
+  workOrders: WorkOrderRow[];
+  structure: {
+    branches: Branch[];
+    buildings: Building[];
+    departments: Department[];
+  };
+  categories: AssetCategory[];
+}
+
+// ========================
+// Phase 6: Enterprise Platform Administration
+// ========================
+export interface PlatformOrganisationSummary {
+  organisation: Organisation;
+  assetsCount: number;
+  membersCount: number;
+  branchesCount: number;
+  openWorkOrdersCount: number;
+  totalAssetValue: number;
+}
+
+export interface PlatformSettingsRecord {
+  id: number;
+  settingKey: string;
+  maintenanceMode: boolean;
+  allowPublicOrgRegistration: boolean;
+  defaultSubscriptionPlan: string;
+  supportEmail: string;
+  platformNotice: string;
+  webhookUrl: string;
+  updatedAt: string;
+}
+
+export interface BackgroundJobRecord {
+  id: number;
+  organisationId: number | null;
+  jobType: string;
+  status: string;
+  itemsProcessed: number;
+  summary: string;
+  triggeredByName: string;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface PlatformOverviewPayload {
+  stats: {
+    totalOrganisations: number;
+    activeOrganisations: number;
+    suspendedOrganisations: number;
+    onboardingOrganisations: number;
+    totalUsers: number;
+    totalAssets: number;
+    totalWorkOrders: number;
+    totalOfflineSyncOps: number;
+    planBreakdown: Record<string, number>;
+  };
+  health: {
+    databaseStatus: 'healthy' | 'degraded';
+    databaseLatencyMs: number;
+    firebaseAdminConfigured: boolean;
+    serverTimestamp: string;
+    nodeVersion: string;
+  };
+  settings: PlatformSettingsRecord;
+  recentJobs: BackgroundJobRecord[];
+}
+
 
