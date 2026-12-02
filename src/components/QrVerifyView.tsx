@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, CheckCircle2, QrCode, Search, XCircle } from 'lucide-react';
+import { AlertTriangle, Camera, CheckCircle2, QrCode, Search, XCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { ASSET_CONDITIONS, ASSET_STATUSES, getRoleLabel } from '../shared/asetra';
+import { ASSET_CONDITIONS, ASSET_STATUSES, getRoleLabel, hasPermission } from '../shared/asetra';
 import type { AssetRecord } from '../types/client';
 
 interface VerificationResult {
@@ -22,12 +22,14 @@ interface QrVerifyViewProps {
   initialToken?: string | null;
   onClearInitialToken?: () => void;
   onOpenAssetInOrg: (organisationId: number, assetId: number) => void;
+  onReportFault?: (organisationId: number, assetId: number) => void;
 }
 
 export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
   initialToken,
   onClearInitialToken,
   onOpenAssetInOrg,
+  onReportFault,
 }) => {
   const { getToken } = useAuth();
   const [query, setQuery] = useState(initialToken || '');
@@ -228,19 +230,36 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                onOpenAssetInOrg(
-                  result.verification.asset.organisationId,
-                  result.verification.asset.id
-                )
-              }
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F1E36] hover:bg-[#172b4d] rounded-md whitespace-nowrap cursor-pointer"
-            >
-              <QrCode className="w-3.5 h-3.5" />
-              <span>Open Full Record</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onReportFault && hasPermission(result.role, 'faults:create') && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onReportFault(
+                      result.verification.asset.organisationId,
+                      result.verification.asset.id
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap cursor-pointer"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>Report Fault</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenAssetInOrg(
+                    result.verification.asset.organisationId,
+                    result.verification.asset.id
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F1E36] hover:bg-[#172b4d] rounded-md whitespace-nowrap cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Open Full Record</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">

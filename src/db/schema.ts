@@ -1,6 +1,7 @@
 import { relations } from 'drizzle-orm';
 import {
   boolean,
+  index,
   integer,
   numeric,
   pgTable,
@@ -305,3 +306,521 @@ export const assetEventsRelations = relations(assetEvents, ({ one }) => ({
     references: [assets.id],
   }),
 }));
+
+export const maintenanceSchedules = pgTable(
+  'maintenance_schedules',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    scheduleCode: text('schedule_code').notNull(),
+    title: text('title').notNull(),
+    assetId: integer('asset_id').references(() => assets.id, { onDelete: 'cascade' }),
+    categoryId: integer('category_id').references(() => assetCategories.id, { onDelete: 'set null' }),
+    frequency: text('frequency').notNull().default('monthly'), // daily | weekly | monthly | quarterly | annual | custom
+    intervalDays: integer('interval_days').notNull().default(30),
+    nextDueDate: text('next_due_date').notNull(), // YYYY-MM-DD
+    lastCompletedDate: text('last_completed_date').notNull().default(''),
+    assignedTechnicianMembershipId: integer('assigned_technician_membership_id').references(
+      () => organisationMemberships.id,
+      { onDelete: 'set null' }
+    ),
+    assignedTechnicianName: text('assigned_technician_name').notNull().default(''),
+    estimatedHours: numeric('estimated_hours', { precision: 10, scale: 2 }).notNull().default('1.00'),
+    instructions: text('instructions').notNull().default(''),
+    status: text('status').notNull().default('active'), // active | paused | completed
+    createdByUserId: integer('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('schedules_org_code_idx').on(table.organisationId, table.scheduleCode),
+    index('schedules_org_due_idx').on(table.organisationId, table.nextDueDate),
+  ]
+);
+
+export const faultReports = pgTable(
+  'fault_reports',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    faultCode: text('fault_code').notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    severity: text('severity').notNull().default('medium'), // low | medium | high | critical
+    reportedDate: text('reported_date').notNull(), // YYYY-MM-DD
+    locationSummary: text('location_summary').notNull().default(''),
+    photoUrl: text('photo_url').notNull().default(''),
+    status: text('status').notNull().default('reported'), // reported | reviewed | assigned | in_progress | resolved | closed
+    reportedByUserId: integer('reported_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    reportedByName: text('reported_by_name').notNull().default(''),
+    reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    reviewedByName: text('reviewed_by_name').notNull().default(''),
+    assignedTechnicianMembershipId: integer('assigned_technician_membership_id').references(
+      () => organisationMemberships.id,
+      { onDelete: 'set null' }
+    ),
+    assignedTechnicianName: text('assigned_technician_name').notNull().default(''),
+    resolutionNotes: text('resolution_notes').notNull().default(''),
+    resolvedAt: timestamp('resolved_at'),
+    closedAt: timestamp('closed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('faults_org_code_idx').on(table.organisationId, table.faultCode),
+    index('faults_org_status_idx').on(table.organisationId, table.status),
+  ]
+);
+
+export const workOrders = pgTable(
+  'work_orders',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    workOrderCode: text('work_order_code').notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    faultReportId: integer('fault_report_id').references(() => faultReports.id, { onDelete: 'set null' }),
+    scheduleId: integer('schedule_id').references(() => maintenanceSchedules.id, { onDelete: 'set null' }),
+    maintenanceType: text('maintenance_type').notNull().default('corrective'), // corrective | preventive
+    title: text('title').notNull(),
+    diagnosis: text('diagnosis').notNull().default(''),
+    repairInstructions: text('repair_instructions').notNull().default(''),
+    priority: text('priority').notNull().default('medium'), // low | medium | high | critical
+    dueDate: text('due_date').notNull(), // YYYY-MM-DD
+    status: text('status').notNull().default('open'), // open | assigned | in_progress | pending_verification | completed | closed | cancelled
+    assignedTechnicianMembershipId: integer('assigned_technician_membership_id').references(
+      () => organisationMemberships.id,
+      { onDelete: 'set null' }
+    ),
+    assignedTechnicianName: text('assigned_technician_name').notNull().default(''),
+    maintenanceManagerMembershipId: integer('maintenance_manager_membership_id').references(
+      () => organisationMemberships.id,
+      { onDelete: 'set null' }
+    ),
+    maintenanceManagerName: text('maintenance_manager_name').notNull().default(''),
+    labourHours: numeric('labour_hours', { precision: 10, scale: 2 }).notNull().default('0.00'),
+    labourCost: numeric('labour_cost', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    partsCost: numeric('parts_cost', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    totalCost: numeric('total_cost', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    downtimeHours: numeric('downtime_hours', { precision: 10, scale: 2 }).notNull().default('0.00'),
+    completionNotes: text('completion_notes').notNull().default(''),
+    verifiedByUserId: integer('verified_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    verifiedByName: text('verified_by_name').notNull().default(''),
+    verifiedAt: timestamp('verified_at'),
+    completedAt: timestamp('completed_at'),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdByName: text('created_by_name').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('work_orders_org_code_idx').on(table.organisationId, table.workOrderCode),
+    index('work_orders_org_status_idx').on(table.organisationId, table.status),
+  ]
+);
+
+export const spareParts = pgTable(
+  'spare_parts',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    partCode: text('part_code').notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    category: text('category').notNull().default('General'),
+    supplierName: text('supplier_name').notNull().default(''),
+    unit: text('unit').notNull().default('pcs'),
+    unitCost: numeric('unit_cost', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    quantityOnHand: integer('quantity_on_hand').notNull().default(0),
+    minimumStockLevel: integer('minimum_stock_level').notNull().default(5),
+    storageLocation: text('storage_location').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('spare_parts_org_code_idx').on(table.organisationId, table.partCode)]
+);
+
+export const sparePartTransactions = pgTable(
+  'spare_part_transactions',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    sparePartId: integer('spare_part_id')
+      .references(() => spareParts.id, { onDelete: 'cascade' })
+      .notNull(),
+    workOrderId: integer('work_order_id').references(() => workOrders.id, { onDelete: 'set null' }),
+    transactionType: text('transaction_type').notNull(), // received | issued | consumed | adjustment
+    quantityDelta: integer('quantity_delta').notNull(),
+    quantityBefore: integer('quantity_before').notNull(),
+    quantityAfter: integer('quantity_after').notNull(),
+    unitCost: numeric('unit_cost', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    totalCost: numeric('total_cost', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    referenceNote: text('reference_note').notNull().default(''),
+    performedByUserId: integer('performed_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    performedByName: text('performed_by_name').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('spare_part_tx_org_part_idx').on(table.organisationId, table.sparePartId)]
+);
+
+export const assetMaintenanceHistory = pgTable(
+  'asset_maintenance_history',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    workOrderId: integer('work_order_id').references(() => workOrders.id, { onDelete: 'set null' }),
+    faultReportId: integer('fault_report_id').references(() => faultReports.id, { onDelete: 'set null' }),
+    scheduleId: integer('schedule_id').references(() => maintenanceSchedules.id, { onDelete: 'set null' }),
+    maintenanceType: text('maintenance_type').notNull().default('corrective'), // preventive | corrective | fault | inspection
+    summary: text('summary').notNull(),
+    reportedByName: text('reported_by_name').notNull().default(''),
+    assignedByName: text('assigned_by_name').notNull().default(''),
+    performedByName: text('performed_by_name').notNull().default(''),
+    approvedByName: text('approved_by_name').notNull().default(''),
+    downtimeHours: numeric('downtime_hours', { precision: 10, scale: 2 }).notNull().default('0.00'),
+    totalCost: numeric('total_cost', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    statusAtEvent: text('status_at_event').notNull().default(''),
+    occurredAt: timestamp('occurred_at').defaultNow().notNull(),
+  },
+  (table) => [index('asset_maint_hist_org_asset_idx').on(table.organisationId, table.assetId)]
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    recipientUserId: integer('recipient_user_id').references(() => users.id, { onDelete: 'cascade' }),
+    recipientRole: text('recipient_role'),
+    category: text('category').notNull(), // fault_reported | task_assigned | upcoming_maintenance | overdue_task | repair_completed | low_stock
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    entityType: text('entity_type').notNull().default(''),
+    entityId: text('entity_id').notNull().default(''),
+    isRead: boolean('is_read').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('notifications_org_created_idx').on(table.organisationId, table.createdAt)]
+);
+
+export const assetAssignments = pgTable(
+  'asset_assignments',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    assignmentCode: text('assignment_code').notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    assignmentType: text('assignment_type').notNull().default('issue'), // issue | handover | temporary_loan | reassignment
+    custodianType: text('custodian_type').notNull().default('staff'), // staff | department
+    custodianMembershipId: integer('custodian_membership_id').references(
+      () => organisationMemberships.id,
+      { onDelete: 'set null' }
+    ),
+    custodianDepartmentId: integer('custodian_department_id').references(() => departments.id, {
+      onDelete: 'set null',
+    }),
+    custodianName: text('custodian_name').notNull(),
+    custodianEmail: text('custodian_email').notNull().default(''),
+    previousCustodianName: text('previous_custodian_name').notNull().default(''),
+    issuingOfficerUserId: integer('issuing_officer_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    issuingOfficerName: text('issuing_officer_name').notNull().default(''),
+    receivingOfficerName: text('receiving_officer_name').notNull().default(''),
+    assignedDate: text('assigned_date').notNull(), // YYYY-MM-DD
+    expectedReturnDate: text('expected_return_date').notNull().default(''), // YYYY-MM-DD
+    returnedDate: text('returned_date').notNull().default(''), // YYYY-MM-DD
+    conditionOnIssue: text('condition_on_issue').notNull().default('good'),
+    conditionOnReturn: text('condition_on_return').notNull().default(''),
+    handoverNotes: text('handover_notes').notNull().default(''),
+    returnNotes: text('return_notes').notNull().default(''),
+    handoverPhotoUrl: text('handover_photo_url').notNull().default(''),
+    returnPhotoUrl: text('return_photo_url').notNull().default(''),
+    acknowledgementStatus: text('acknowledgement_status').notNull().default('pending'), // pending | acknowledged | returned | cancelled
+    acknowledgedByUserId: integer('acknowledged_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    acknowledgedByName: text('acknowledged_by_name').notNull().default(''),
+    acknowledgedSignature: text('acknowledged_signature').notNull().default(''),
+    acknowledgedAt: timestamp('acknowledged_at'),
+    returnReceivedByUserId: integer('return_received_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    returnReceivedByName: text('return_received_by_name').notNull().default(''),
+    returnedAt: timestamp('returned_at'),
+    status: text('status').notNull().default('active'), // active | returned | reassigned | cancelled
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('assignments_org_code_idx').on(table.organisationId, table.assignmentCode),
+    index('assignments_org_asset_idx').on(table.organisationId, table.assetId),
+    index('assignments_org_status_idx').on(table.organisationId, table.status),
+  ]
+);
+
+export const assetTransfers = pgTable(
+  'asset_transfers',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    transferCode: text('transfer_code').notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    fromBranchId: integer('from_branch_id').references(() => branches.id, { onDelete: 'set null' }),
+    fromBuildingId: integer('from_building_id').references(() => buildings.id, {
+      onDelete: 'set null',
+    }),
+    fromDepartmentId: integer('from_department_id').references(() => departments.id, {
+      onDelete: 'set null',
+    }),
+    fromLocationSummary: text('from_location_summary').notNull().default(''),
+    toBranchId: integer('to_branch_id').references(() => branches.id, { onDelete: 'set null' }),
+    toBuildingId: integer('to_building_id').references(() => buildings.id, { onDelete: 'set null' }),
+    toDepartmentId: integer('to_department_id').references(() => departments.id, {
+      onDelete: 'set null',
+    }),
+    toFloor: text('to_floor').notNull().default(''),
+    toRoom: text('to_room').notNull().default(''),
+    toLocationSummary: text('to_location_summary').notNull().default(''),
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('pending'), // pending | approved | rejected | dispatched | received | cancelled
+    requestedByUserId: integer('requested_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    requestedByName: text('requested_by_name').notNull().default(''),
+    approvedByUserId: integer('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    approvedByName: text('approved_by_name').notNull().default(''),
+    approvedAt: timestamp('approved_at'),
+    rejectionReason: text('rejection_reason').notNull().default(''),
+    dispatchedByUserId: integer('dispatched_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    dispatchedByName: text('dispatched_by_name').notNull().default(''),
+    dispatchedAt: timestamp('dispatched_at'),
+    receivedByUserId: integer('received_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    receivedByName: text('received_by_name').notNull().default(''),
+    receivedAt: timestamp('received_at'),
+    notes: text('notes').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('transfers_org_code_idx').on(table.organisationId, table.transferCode),
+    index('transfers_org_status_idx').on(table.organisationId, table.status),
+    index('transfers_org_asset_idx').on(table.organisationId, table.assetId),
+  ]
+);
+
+export const auditCampaigns = pgTable(
+  'audit_campaigns',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    campaignCode: text('campaign_code').notNull(),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    scopeType: text('scope_type').notNull().default('organisation'), // organisation | branch | department | category | custom
+    branchId: integer('branch_id').references(() => branches.id, { onDelete: 'set null' }),
+    departmentId: integer('department_id').references(() => departments.id, {
+      onDelete: 'set null',
+    }),
+    categoryId: integer('category_id').references(() => assetCategories.id, {
+      onDelete: 'set null',
+    }),
+    assignedAuditorMembershipId: integer('assigned_auditor_membership_id').references(
+      () => organisationMemberships.id,
+      { onDelete: 'set null' }
+    ),
+    assignedAuditorName: text('assigned_auditor_name').notNull().default(''),
+    startDate: text('start_date').notNull(), // YYYY-MM-DD
+    dueDate: text('due_date').notNull(), // YYYY-MM-DD
+    status: text('status').notNull().default('planned'), // planned | in_progress | pending_approval | approved | closed
+    totalTargetAssets: integer('total_target_assets').notNull().default(0),
+    verifiedAssetsCount: integer('verified_assets_count').notNull().default(0),
+    discrepancyCount: integer('discrepancy_count').notNull().default(0),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdByName: text('created_by_name').notNull().default(''),
+    approvedByUserId: integer('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    approvedByName: text('approved_by_name').notNull().default(''),
+    approvalNotes: text('approval_notes').notNull().default(''),
+    approvedAt: timestamp('approved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('audit_campaigns_org_code_idx').on(table.organisationId, table.campaignCode),
+    index('audit_campaigns_org_status_idx').on(table.organisationId, table.status),
+  ]
+);
+
+export const physicalVerifications = pgTable(
+  'physical_verifications',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    verificationCode: text('verification_code').notNull(),
+    assetId: integer('asset_id').references(() => assets.id, { onDelete: 'cascade' }),
+    auditCampaignId: integer('audit_campaign_id').references(() => auditCampaigns.id, {
+      onDelete: 'set null',
+    }),
+    verificationMethod: text('verification_method').notNull().default('qr_scan'), // qr_scan | manual
+    verificationOutcome: text('verification_outcome').notNull().default('verified'), // verified | location_mismatch | custodian_mismatch | damaged | missing | unregistered | duplicate
+    expectedLocationSummary: text('expected_location_summary').notNull().default(''),
+    observedBranchId: integer('observed_branch_id').references(() => branches.id, {
+      onDelete: 'set null',
+    }),
+    observedBuildingId: integer('observed_building_id').references(() => buildings.id, {
+      onDelete: 'set null',
+    }),
+    observedDepartmentId: integer('observed_department_id').references(() => departments.id, {
+      onDelete: 'set null',
+    }),
+    observedRoom: text('observed_room').notNull().default(''),
+    observedLocationSummary: text('observed_location_summary').notNull().default(''),
+    expectedCustodianName: text('expected_custodian_name').notNull().default(''),
+    observedCustodianName: text('observed_custodian_name').notNull().default(''),
+    expectedCondition: text('expected_condition').notNull().default(''),
+    observedCondition: text('observed_condition').notNull().default(''),
+    unregisteredAssetLabel: text('unregistered_asset_label').notNull().default(''),
+    findingsNotes: text('findings_notes').notNull().default(''),
+    photoUrl: text('photo_url').notNull().default(''),
+    verifiedByUserId: integer('verified_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    verifiedByName: text('verified_by_name').notNull().default(''),
+    verifiedDate: text('verified_date').notNull(), // YYYY-MM-DD
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('verifications_org_code_idx').on(table.organisationId, table.verificationCode),
+    index('verifications_org_asset_idx').on(table.organisationId, table.assetId),
+    index('verifications_org_campaign_idx').on(table.organisationId, table.auditCampaignId),
+  ]
+);
+
+export const auditCampaignItems = pgTable(
+  'audit_campaign_items',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    campaignId: integer('campaign_id')
+      .references(() => auditCampaigns.id, { onDelete: 'cascade' })
+      .notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'cascade' })
+      .notNull(),
+    verificationStatus: text('verification_status').notNull().default('pending'), // pending | verified | discrepancy | missing
+    lastVerificationId: integer('last_verification_id').references(() => physicalVerifications.id, {
+      onDelete: 'set null',
+    }),
+    verifiedByName: text('verified_by_name').notNull().default(''),
+    verifiedAt: timestamp('verified_at'),
+    notes: text('notes').notNull().default(''),
+  },
+  (table) => [
+    uniqueIndex('audit_campaign_items_unique_idx').on(
+      table.organisationId,
+      table.campaignId,
+      table.assetId
+    ),
+  ]
+);
+
+export const auditFindings = pgTable(
+  'audit_findings',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    findingCode: text('finding_code').notNull(),
+    auditCampaignId: integer('audit_campaign_id').references(() => auditCampaigns.id, {
+      onDelete: 'set null',
+    }),
+    verificationId: integer('verification_id').references(() => physicalVerifications.id, {
+      onDelete: 'set null',
+    }),
+    assetId: integer('asset_id').references(() => assets.id, { onDelete: 'set null' }),
+    findingType: text('finding_type').notNull(), // missing_asset | incorrect_location | condition_change | unregistered_asset | duplicate_asset | custodian_discrepancy
+    severity: text('severity').notNull().default('medium'), // low | medium | high | critical
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    evidenceUrl: text('evidence_url').notNull().default(''),
+    photoUrl: text('photo_url').notNull().default(''),
+    correctiveAction: text('corrective_action').notNull().default(''),
+    assignedToMembershipId: integer('assigned_to_membership_id').references(
+      () => organisationMemberships.id,
+      { onDelete: 'set null' }
+    ),
+    assignedToName: text('assigned_to_name').notNull().default(''),
+    dueDate: text('due_date').notNull().default(''),
+    status: text('status').notNull().default('open'), // open | in_progress | resolved | approved_closed
+    reportedByUserId: integer('reported_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reportedByName: text('reported_by_name').notNull().default(''),
+    resolutionNotes: text('resolution_notes').notNull().default(''),
+    resolvedByUserId: integer('resolved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    resolvedByName: text('resolved_by_name').notNull().default(''),
+    resolvedAt: timestamp('resolved_at'),
+    approvedByUserId: integer('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    approvedByName: text('approved_by_name').notNull().default(''),
+    approvedAt: timestamp('approved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('audit_findings_org_code_idx').on(table.organisationId, table.findingCode),
+    index('audit_findings_org_status_idx').on(table.organisationId, table.status),
+  ]
+);
+
+

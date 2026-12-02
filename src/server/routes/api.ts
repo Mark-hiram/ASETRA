@@ -17,6 +17,13 @@ import {
   organisations,
 } from '../../db/schema.ts';
 import {
+  TenantOwnershipError,
+  assertAssetInOrg,
+  assertBranchInOrg,
+  assertBuildingInOrg,
+  assertCategoryInOrg,
+  assertDepartmentInOrg,
+  assertMembershipInOrg,
   createOrganisationWithAdmin,
   generateNextAssetCode,
   getAssetDetails,
@@ -36,8 +43,11 @@ import {
   ORGANISATION_TYPES,
   SUBSCRIPTION_PLANS,
   USER_ROLES,
+  getDisallowedAssetFieldsForRole,
   hasPermission,
 } from '../../shared/asetra.ts';
+import { createMaintenanceRouter } from './maintenance.ts';
+import { createAccountabilityRouter } from './accountability.ts';
 
 const safeHttpUrlSchema = z
   .string()
@@ -118,59 +128,101 @@ const categorySchema = z.object({
   requiresSerialNumber: z.boolean().default(true),
 });
 
-const assetSchema = z.object({
-  assetCode: z
-    .string()
-    .trim()
-    .max(32)
-    .regex(/^[A-Za-z0-9-]*$/, 'Asset ID may only contain letters, numbers, and hyphens')
-    .optional()
-    .default(''),
-  name: z.string().trim().min(2, 'Asset name is required').max(160),
-  categoryId: z.number().int().positive(),
-  description: z.string().trim().max(1000).default(''),
-  serialNumber: z.string().trim().max(120).default(''),
-  manufacturer: z.string().trim().max(120).default(''),
-  model: z.string().trim().max(120).default(''),
-  purchaseDate: z.string().trim().max(20).default(''),
-  purchaseCost: z
-    .union([z.number(), z.string()])
-    .transform((v) => {
-      const n = Number(v);
-      return Number.isFinite(n) && n >= 0 ? n.toFixed(2) : '0.00';
-    })
-    .default('0.00'),
-  supplierName: z.string().trim().max(160).default(''),
-  warrantyExpiryDate: z.string().trim().max(20).default(''),
-  branchId: z.number().int().positive().nullable().optional(),
-  buildingId: z.number().int().positive().nullable().optional(),
-  departmentId: z.number().int().positive().nullable().optional(),
-  floor: z.string().trim().max(40).default(''),
-  room: z.string().trim().max(80).default(''),
-  custodianName: z.string().trim().max(120).default(''),
-  custodianEmail: z.string().trim().email('Invalid custodian email').or(z.literal('')).default(''),
-  condition: z.enum(assetConditionValues).default('good'),
-  status: z.enum(assetStatusValues).default('active'),
-  photoUrl: safeHttpUrlSchema.default(''),
-  documentUrl: safeHttpUrlSchema.default(''),
-});
+const assetSchema = z
+  .object({
+    assetCode: z
+      .string()
+      .trim()
+      .max(32)
+      .regex(/^[A-Za-z0-9-]*$/, 'Asset ID may only contain letters, numbers, and hyphens')
+      .optional()
+      .default(''),
+    name: z.string().trim().min(2, 'Asset name is required').max(160),
+    categoryId: z.number().int().positive(),
+    description: z.string().trim().max(1000).default(''),
+    serialNumber: z.string().trim().max(120).default(''),
+    manufacturer: z.string().trim().max(120).default(''),
+    model: z.string().trim().max(120).default(''),
+    purchaseDate: z.string().trim().max(20).default(''),
+    purchaseCost: z
+      .union([z.number(), z.string()])
+      .transform((v) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 ? n.toFixed(2) : '0.00';
+      })
+      .default('0.00'),
+    supplierName: z.string().trim().max(160).default(''),
+    warrantyExpiryDate: z.string().trim().max(20).default(''),
+    branchId: z.number().int().positive().nullable().optional(),
+    buildingId: z.number().int().positive().nullable().optional(),
+    departmentId: z.number().int().positive().nullable().optional(),
+    floor: z.string().trim().max(40).default(''),
+    room: z.string().trim().max(80).default(''),
+    custodianName: z.string().trim().max(120).default(''),
+    custodianEmail: z.string().trim().email('Invalid custodian email').or(z.literal('')).default(''),
+    condition: z.enum(assetConditionValues).default('good'),
+    status: z.enum(assetStatusValues).default('active'),
+    photoUrl: safeHttpUrlSchema.default(''),
+    documentUrl: safeHttpUrlSchema.default(''),
+  })
+  .strict();
 
-const updateAssetSchema = assetSchema.partial();
+const updateAssetSchema = z
+  .object({
+    assetCode: z
+      .string()
+      .trim()
+      .max(32)
+      .regex(/^[A-Za-z0-9-]*$/, 'Asset ID may only contain letters, numbers, and hyphens')
+      .optional(),
+    name: z.string().trim().min(2, 'Asset name is required').max(160).optional(),
+    categoryId: z.number().int().positive().optional(),
+    description: z.string().trim().max(1000).optional(),
+    serialNumber: z.string().trim().max(120).optional(),
+    manufacturer: z.string().trim().max(120).optional(),
+    model: z.string().trim().max(120).optional(),
+    purchaseDate: z.string().trim().max(20).optional(),
+    purchaseCost: z
+      .union([z.number(), z.string()])
+      .transform((v) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 ? n.toFixed(2) : '0.00';
+      })
+      .optional(),
+    supplierName: z.string().trim().max(160).optional(),
+    warrantyExpiryDate: z.string().trim().max(20).optional(),
+    branchId: z.number().int().positive().nullable().optional(),
+    buildingId: z.number().int().positive().nullable().optional(),
+    departmentId: z.number().int().positive().nullable().optional(),
+    floor: z.string().trim().max(40).optional(),
+    room: z.string().trim().max(80).optional(),
+    custodianName: z.string().trim().max(120).optional(),
+    custodianEmail: z.string().trim().email('Invalid custodian email').or(z.literal('')).optional(),
+    condition: z.enum(assetConditionValues).optional(),
+    status: z.enum(assetStatusValues).optional(),
+    photoUrl: safeHttpUrlSchema.optional(),
+    documentUrl: safeHttpUrlSchema.optional(),
+  })
+  .strict();
 
-const memberInviteSchema = z.object({
-  email: z.string().trim().email('Valid email address is required'),
-  fullName: z.string().trim().max(120).default(''),
-  role: z.enum(roleValues),
-  branchId: z.number().int().positive().nullable().optional(),
-  departmentId: z.number().int().positive().nullable().optional(),
-});
+const memberInviteSchema = z
+  .object({
+    email: z.string().trim().email('Valid email address is required'),
+    fullName: z.string().trim().max(120).default(''),
+    role: z.enum(roleValues),
+    branchId: z.number().int().positive().nullable().optional(),
+    departmentId: z.number().int().positive().nullable().optional(),
+  })
+  .strict();
 
-const memberUpdateSchema = z.object({
-  role: z.enum(roleValues).optional(),
-  branchId: z.number().int().positive().nullable().optional(),
-  departmentId: z.number().int().positive().nullable().optional(),
-  status: z.enum(['active', 'invited', 'suspended']).optional(),
-});
+const memberUpdateSchema = z
+  .object({
+    role: z.enum(roleValues).optional(),
+    branchId: z.number().int().positive().nullable().optional(),
+    departmentId: z.number().int().positive().nullable().optional(),
+    status: z.enum(['active', 'invited', 'suspended']).optional(),
+  })
+  .strict();
 
 function buildAppUrl(req: AuthRequest): string {
   if (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL') {
@@ -189,13 +241,541 @@ function sendZodError(res: Response, parsedError: z.ZodError) {
   });
 }
 
-export const apiRouter = Router();
+function handleOwnershipError(res: Response, error: unknown, fallbackMessage: string) {
+  if (error instanceof TenantOwnershipError) {
+    res.status(error.statusCode).json({ error: error.message });
+    return;
+  }
+  if ((error as any)?.code === '23505') {
+    res.status(409).json({ error: 'Record already exists with the same unique identifier.' });
+    return;
+  }
+  console.error(fallbackMessage, error);
+  res.status(500).json({ error: fallbackMessage });
+}
+
+export interface ApiRouterDeps {
+  requireAuthMiddleware: typeof requireAuth;
+  requireOrgContextMiddleware: typeof requireOrgContext;
+  getUserOrganisations: typeof getUserOrganisations;
+  createOrganisationWithAdmin: typeof createOrganisationWithAdmin;
+  generateNextAssetCode: typeof generateNextAssetCode;
+  queryAssets: typeof queryAssets;
+  getAssetDetails: typeof getAssetDetails;
+  recordAuditLog: typeof recordAuditLog;
+  assertAssetInOrg: typeof assertAssetInOrg;
+  assertCategoryInOrg: typeof assertCategoryInOrg;
+  assertBranchInOrg: typeof assertBranchInOrg;
+  assertBuildingInOrg: typeof assertBuildingInOrg;
+  assertDepartmentInOrg: typeof assertDepartmentInOrg;
+  assertMembershipInOrg: typeof assertMembershipInOrg;
+  createAssetInOrg: (input: {
+    organisationId: number;
+    assetCode: string;
+    qrToken: string;
+    name: string;
+    categoryId: number;
+    description: string;
+    serialNumber: string;
+    manufacturer: string;
+    model: string;
+    purchaseDate: string;
+    purchaseCost: string;
+    supplierName: string;
+    warrantyExpiryDate: string;
+    branchId: number | null;
+    buildingId: number | null;
+    departmentId: number | null;
+    floor: string;
+    room: string;
+    custodianName: string;
+    custodianEmail: string;
+    condition: string;
+    status: string;
+    photoUrl: string;
+    documentUrl: string;
+    registeredByUserId: number;
+    actorName: string;
+  }) => Promise<typeof assets.$inferSelect>;
+  updateAssetInOrg: (
+    organisationId: number,
+    assetId: number,
+    existing: typeof assets.$inferSelect,
+    updates: Record<string, unknown>,
+    changes: string[],
+    actorUserId: number,
+    actorName: string
+  ) => Promise<typeof assets.$inferSelect>;
+  insertMemberInOrg: (values: {
+    organisationId: number;
+    invitedEmail: string;
+    fullName: string;
+    role: string;
+    branchId: number | null;
+    departmentId: number | null;
+    status: string;
+  }) => Promise<typeof organisationMemberships.$inferSelect>;
+  updateMemberInOrg: (
+    organisationId: number,
+    membershipId: number,
+    updates: Record<string, unknown>
+  ) => Promise<typeof organisationMemberships.$inferSelect | null>;
+  getOrganisationProfile: (organisationId: number) => Promise<typeof organisations.$inferSelect | null>;
+  updateOrganisationProfile: (
+    organisationId: number,
+    updatePayload: Record<string, unknown>
+  ) => Promise<typeof organisations.$inferSelect>;
+  getDashboardSnapshot: (organisationId: number) => Promise<{
+    allAssets: Array<typeof assets.$inferSelect>;
+    allCategories: Array<typeof assetCategories.$inferSelect>;
+    allBranches: Array<typeof branches.$inferSelect>;
+    allDepartments: Array<typeof departments.$inferSelect>;
+    recentEvents: Array<{
+      id: number;
+      assetId: number;
+      eventType: string;
+      summary: string;
+      actorName: string;
+      createdAt: Date;
+      assetCode: string;
+      assetName: string;
+    }>;
+  }>;
+  getOrgStructure: (organisationId: number) => Promise<{
+    branches: Array<typeof branches.$inferSelect>;
+    buildings: Array<typeof buildings.$inferSelect>;
+    departments: Array<typeof departments.$inferSelect>;
+  }>;
+  createBranchInOrg: (
+    organisationId: number,
+    data: z.infer<typeof branchSchema>
+  ) => Promise<typeof branches.$inferSelect>;
+  deleteBranchInOrg: (
+    organisationId: number,
+    branchId: number
+  ) => Promise<typeof branches.$inferSelect | null>;
+  createBuildingInOrg: (
+    organisationId: number,
+    data: z.infer<typeof buildingSchema>
+  ) => Promise<typeof buildings.$inferSelect>;
+  deleteBuildingInOrg: (
+    organisationId: number,
+    buildingId: number
+  ) => Promise<typeof buildings.$inferSelect | null>;
+  createDepartmentInOrg: (
+    organisationId: number,
+    data: z.infer<typeof departmentSchema>
+  ) => Promise<typeof departments.$inferSelect>;
+  deleteDepartmentInOrg: (
+    organisationId: number,
+    deptId: number
+  ) => Promise<typeof departments.$inferSelect | null>;
+  listCategoriesInOrg: (organisationId: number) => Promise<Array<typeof assetCategories.$inferSelect>>;
+  createCategoryInOrg: (
+    organisationId: number,
+    data: z.infer<typeof categorySchema>
+  ) => Promise<typeof assetCategories.$inferSelect>;
+  deleteCategoryInOrg: (
+    organisationId: number,
+    categoryId: number
+  ) => Promise<'deleted' | 'in_use' | 'not_found'>;
+  findAssetForVerification: (
+    allowedOrgIds: number[],
+    codeOrToken: string
+  ) => Promise<{
+    asset: typeof assets.$inferSelect;
+    organisationName: string;
+    organisationCurrency: string;
+    categoryName: string | null;
+    branchName: string | null;
+    buildingName: string | null;
+    departmentName: string | null;
+  } | null>;
+  recordAssetVerificationEvent: (input: {
+    organisationId: number;
+    assetId: number;
+    actorUserId: number;
+    actorName: string;
+  }) => Promise<void>;
+  listMembersInOrg: (
+    organisationId: number
+  ) => Promise<Array<typeof organisationMemberships.$inferSelect>>;
+  listAuditLogsInOrg: (organisationId: number) => Promise<Array<typeof auditLogs.$inferSelect>>;
+}
+
+const defaultDeps: ApiRouterDeps = {
+  requireAuthMiddleware: requireAuth,
+  requireOrgContextMiddleware: requireOrgContext,
+  getUserOrganisations,
+  createOrganisationWithAdmin,
+  generateNextAssetCode,
+  queryAssets,
+  getAssetDetails,
+  recordAuditLog,
+  assertAssetInOrg,
+  assertCategoryInOrg,
+  assertBranchInOrg,
+  assertBuildingInOrg,
+  assertDepartmentInOrg,
+  assertMembershipInOrg,
+  async createAssetInOrg(input) {
+    return db.transaction(async (tx) => {
+      const [asset] = await tx
+        .insert(assets)
+        .values({
+          organisationId: input.organisationId,
+          assetCode: input.assetCode,
+          qrToken: input.qrToken,
+          name: input.name,
+          categoryId: input.categoryId,
+          description: input.description,
+          serialNumber: input.serialNumber,
+          manufacturer: input.manufacturer,
+          model: input.model,
+          purchaseDate: input.purchaseDate,
+          purchaseCost: input.purchaseCost,
+          supplierName: input.supplierName,
+          warrantyExpiryDate: input.warrantyExpiryDate,
+          branchId: input.branchId,
+          buildingId: input.buildingId,
+          departmentId: input.departmentId,
+          floor: input.floor,
+          room: input.room,
+          custodianName: input.custodianName,
+          custodianEmail: input.custodianEmail,
+          condition: input.condition,
+          status: input.status,
+          photoUrl: input.photoUrl,
+          documentUrl: input.documentUrl,
+          registeredByUserId: input.registeredByUserId,
+        })
+        .returning();
+
+      await tx.insert(assetEvents).values({
+        organisationId: input.organisationId,
+        assetId: asset.id,
+        eventType: 'registered',
+        summary: `Asset registered with ID ${asset.assetCode}${asset.custodianName ? ` and assigned to ${asset.custodianName}` : ''}.`,
+        actorUserId: input.registeredByUserId,
+        actorName: input.actorName,
+      });
+
+      return asset;
+    });
+  },
+  async updateAssetInOrg(
+    organisationId,
+    assetId,
+    existing,
+    updates,
+    changes,
+    actorUserId,
+    actorName
+  ) {
+    return db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(assets)
+        .set(updates)
+        .where(and(eq(assets.id, assetId), eq(assets.organisationId, organisationId)))
+        .returning();
+
+      await tx.insert(assetEvents).values({
+        organisationId,
+        assetId,
+        eventType:
+          updates.status && updates.status !== existing.status ? 'status_changed' : 'updated',
+        summary:
+          changes.length > 0
+            ? `Updated ${row.assetCode}: ${changes.join('; ')}.`
+            : `Updated asset record ${row.assetCode}.`,
+        actorUserId,
+        actorName,
+      });
+
+      return row;
+    });
+  },
+  async insertMemberInOrg(values) {
+    const [member] = await db.insert(organisationMemberships).values(values).returning();
+    return member;
+  },
+  async updateMemberInOrg(organisationId, membershipId, updates) {
+    return db.transaction(async (tx) => {
+      // Serialize concurrent administrator modifications per organisation
+      await tx
+        .select({ id: organisations.id })
+        .from(organisations)
+        .where(eq(organisations.id, organisationId))
+        .for('update');
+
+      const [existing] = await tx
+        .select()
+        .from(organisationMemberships)
+        .where(
+          and(
+            eq(organisationMemberships.id, membershipId),
+            eq(organisationMemberships.organisationId, organisationId)
+          )
+        )
+        .for('update')
+        .limit(1);
+
+      if (!existing) return null;
+
+      const nextRole = typeof updates.role === 'string' ? updates.role : existing.role;
+      const nextStatus = typeof updates.status === 'string' ? updates.status : existing.status;
+
+      const wasActiveAdmin =
+        existing.role === 'organisation_admin' && existing.status === 'active';
+      const staysActiveAdmin =
+        nextRole === 'organisation_admin' && nextStatus === 'active';
+
+      if (wasActiveAdmin && !staysActiveAdmin) {
+        const activeAdmins = await tx
+          .select({ id: organisationMemberships.id })
+          .from(organisationMemberships)
+          .where(
+            and(
+              eq(organisationMemberships.organisationId, organisationId),
+              eq(organisationMemberships.role, 'organisation_admin'),
+              eq(organisationMemberships.status, 'active')
+            )
+          )
+          .for('update');
+
+        if (activeAdmins.length <= 1) {
+          throw new TenantOwnershipError(
+            409,
+            'Cannot demote or suspend the last active Organisation Administrator. Appoint another active Organisation Administrator first.'
+          );
+        }
+      }
+
+      const [updated] = await tx
+        .update(organisationMemberships)
+        .set(updates)
+        .where(
+          and(
+            eq(organisationMemberships.id, membershipId),
+            eq(organisationMemberships.organisationId, organisationId)
+          )
+        )
+        .returning();
+      return updated ?? null;
+    });
+  },
+  async getOrganisationProfile(organisationId) {
+    const [org] = await db
+      .select()
+      .from(organisations)
+      .where(eq(organisations.id, organisationId))
+      .limit(1);
+    return org ?? null;
+  },
+  async updateOrganisationProfile(organisationId, updatePayload) {
+    const [updated] = await db
+      .update(organisations)
+      .set(updatePayload)
+      .where(eq(organisations.id, organisationId))
+      .returning();
+    return updated;
+  },
+  async getDashboardSnapshot(organisationId) {
+    const [allAssets, allCategories, allBranches, allDepartments, recentEvents] = await Promise.all([
+      db.select().from(assets).where(eq(assets.organisationId, organisationId)),
+      db.select().from(assetCategories).where(eq(assetCategories.organisationId, organisationId)),
+      db.select().from(branches).where(eq(branches.organisationId, organisationId)),
+      db.select().from(departments).where(eq(departments.organisationId, organisationId)),
+      db
+        .select({
+          id: assetEvents.id,
+          assetId: assetEvents.assetId,
+          eventType: assetEvents.eventType,
+          summary: assetEvents.summary,
+          actorName: assetEvents.actorName,
+          createdAt: assetEvents.createdAt,
+          assetCode: assets.assetCode,
+          assetName: assets.name,
+        })
+        .from(assetEvents)
+        .innerJoin(assets, and(eq(assetEvents.assetId, assets.id), eq(assets.organisationId, organisationId)))
+        .where(eq(assetEvents.organisationId, organisationId))
+        .orderBy(desc(assetEvents.createdAt))
+        .limit(10),
+    ]);
+    return { allAssets, allCategories, allBranches, allDepartments, recentEvents };
+  },
+  async getOrgStructure(organisationId) {
+    const [branchRows, buildingRows, departmentRows] = await Promise.all([
+      db.select().from(branches).where(eq(branches.organisationId, organisationId)).orderBy(branches.name),
+      db.select().from(buildings).where(eq(buildings.organisationId, organisationId)).orderBy(buildings.name),
+      db.select().from(departments).where(eq(departments.organisationId, organisationId)).orderBy(departments.name),
+    ]);
+    return { branches: branchRows, buildings: buildingRows, departments: departmentRows };
+  },
+  async createBranchInOrg(organisationId, data) {
+    const [created] = await db
+      .insert(branches)
+      .values({
+        ...data,
+        code: data.code.toUpperCase(),
+        organisationId,
+      })
+      .returning();
+    return created;
+  },
+  async deleteBranchInOrg(organisationId, branchId) {
+    const [deleted] = await db
+      .delete(branches)
+      .where(and(eq(branches.id, branchId), eq(branches.organisationId, organisationId)))
+      .returning();
+    return deleted ?? null;
+  },
+  async createBuildingInOrg(organisationId, data) {
+    const [created] = await db
+      .insert(buildings)
+      .values({
+        ...data,
+        code: data.code.toUpperCase(),
+        organisationId,
+      })
+      .returning();
+    return created;
+  },
+  async deleteBuildingInOrg(organisationId, buildingId) {
+    const [deleted] = await db
+      .delete(buildings)
+      .where(and(eq(buildings.id, buildingId), eq(buildings.organisationId, organisationId)))
+      .returning();
+    return deleted ?? null;
+  },
+  async createDepartmentInOrg(organisationId, data) {
+    const [created] = await db
+      .insert(departments)
+      .values({
+        ...data,
+        branchId: data.branchId ?? null,
+        code: data.code.toUpperCase(),
+        organisationId,
+      })
+      .returning();
+    return created;
+  },
+  async deleteDepartmentInOrg(organisationId, deptId) {
+    const [deleted] = await db
+      .delete(departments)
+      .where(and(eq(departments.id, deptId), eq(departments.organisationId, organisationId)))
+      .returning();
+    return deleted ?? null;
+  },
+  async listCategoriesInOrg(organisationId) {
+    return db
+      .select()
+      .from(assetCategories)
+      .where(eq(assetCategories.organisationId, organisationId))
+      .orderBy(assetCategories.name);
+  },
+  async createCategoryInOrg(organisationId, data) {
+    const [created] = await db
+      .insert(assetCategories)
+      .values({
+        ...data,
+        code: data.code.toUpperCase(),
+        organisationId,
+      })
+      .returning();
+    return created;
+  },
+  async deleteCategoryInOrg(organisationId, categoryId) {
+    const [inUse] = await db
+      .select({ id: assets.id })
+      .from(assets)
+      .where(and(eq(assets.organisationId, organisationId), eq(assets.categoryId, categoryId)))
+      .limit(1);
+    if (inUse) return 'in_use';
+
+    const [deleted] = await db
+      .delete(assetCategories)
+      .where(and(eq(assetCategories.id, categoryId), eq(assetCategories.organisationId, organisationId)))
+      .returning();
+    return deleted ? 'deleted' : 'not_found';
+  },
+  async findAssetForVerification(allowedOrgIds, codeOrToken) {
+    const matches = await db
+      .select({
+        asset: assets,
+        organisationName: organisations.name,
+        organisationCurrency: organisations.currency,
+        categoryName: assetCategories.name,
+        branchName: branches.name,
+        buildingName: buildings.name,
+        departmentName: departments.name,
+      })
+      .from(assets)
+      .innerJoin(organisations, eq(assets.organisationId, organisations.id))
+      .leftJoin(
+        assetCategories,
+        and(eq(assets.categoryId, assetCategories.id), eq(assetCategories.organisationId, assets.organisationId))
+      )
+      .leftJoin(
+        branches,
+        and(eq(assets.branchId, branches.id), eq(branches.organisationId, assets.organisationId))
+      )
+      .leftJoin(
+        buildings,
+        and(eq(assets.buildingId, buildings.id), eq(buildings.organisationId, assets.organisationId))
+      )
+      .leftJoin(
+        departments,
+        and(eq(assets.departmentId, departments.id), eq(departments.organisationId, assets.organisationId))
+      )
+      .where(
+        and(
+          inArray(assets.organisationId, allowedOrgIds),
+          or(eq(assets.qrToken, codeOrToken), eq(assets.assetCode, codeOrToken.toUpperCase()))!
+        )
+      )
+      .limit(1);
+    return matches[0] ?? null;
+  },
+  async recordAssetVerificationEvent(input) {
+    await db.insert(assetEvents).values({
+      organisationId: input.organisationId,
+      assetId: input.assetId,
+      eventType: 'qr_verified',
+      summary: `QR / Asset ID verified by ${input.actorName}.`,
+      actorUserId: input.actorUserId,
+      actorName: input.actorName,
+    });
+  },
+  async listMembersInOrg(organisationId) {
+    return db
+      .select()
+      .from(organisationMemberships)
+      .where(eq(organisationMemberships.organisationId, organisationId))
+      .orderBy(organisationMemberships.createdAt);
+  },
+  async listAuditLogsInOrg(organisationId) {
+    return db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.organisationId, organisationId))
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(50);
+  },
+};
+
+export function createApiRouter(overrides: Partial<ApiRouterDeps> = {}) {
+  const deps: ApiRouterDeps = { ...defaultDeps, ...overrides };
+  const authGuard = deps.requireAuthMiddleware;
+  const orgGuard = deps.requireOrgContextMiddleware;
+  const apiRouter = Router();
 
 // Session bootstrap & user organisations
-apiRouter.get('/me', requireAuth, async (req: AuthRequest, res: Response) => {
+apiRouter.get('/me', authGuard, async (req: AuthRequest, res: Response) => {
   try {
     const user = req.authUser!;
-    const memberships = await getUserOrganisations(user.id, user.isPlatformSuperAdmin);
+    const memberships = await deps.getUserOrganisations(user.id, user.isPlatformSuperAdmin);
     res.json({ user, memberships });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to load profile.' });
@@ -203,7 +783,7 @@ apiRouter.get('/me', requireAuth, async (req: AuthRequest, res: Response) => {
 });
 
 // Register new organisation (creates isolated tenant + assigns creator as Organisation Administrator)
-apiRouter.post('/organisations', requireAuth, async (req: AuthRequest, res: Response) => {
+apiRouter.post('/organisations', authGuard, async (req: AuthRequest, res: Response) => {
   const parsed = createOrgSchema.safeParse(req.body);
   if (!parsed.success) {
     sendZodError(res, parsed.error);
@@ -212,7 +792,7 @@ apiRouter.post('/organisations', requireAuth, async (req: AuthRequest, res: Resp
 
   try {
     const user = req.authUser!;
-    const created = await createOrganisationWithAdmin({
+    const created = await deps.createOrganisationWithAdmin({
       ...parsed.data,
       creatorUserId: user.id,
       creatorEmail: user.email,
@@ -227,16 +807,12 @@ apiRouter.post('/organisations', requireAuth, async (req: AuthRequest, res: Resp
 // Active organisation profile
 apiRouter.get(
   '/organisation',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('org:read'),
   async (req: AuthRequest, res: Response) => {
     try {
-      const [org] = await db
-        .select()
-        .from(organisations)
-        .where(eq(organisations.id, req.orgContext!.organisation.id))
-        .limit(1);
+      const org = await deps.getOrganisationProfile(req.orgContext!.organisation.id);
       res.json({ organisation: org, role: req.orgContext!.role });
     } catch (error: any) {
       res.status(500).json({ error: 'Failed to load organisation details.' });
@@ -246,8 +822,8 @@ apiRouter.get(
 
 apiRouter.patch(
   '/organisation',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('org:update'),
   async (req: AuthRequest, res: Response) => {
     const parsed = updateOrgSchema.safeParse(req.body);
@@ -265,13 +841,9 @@ apiRouter.patch(
       if (parsed.data.assetIdPrefix) {
         updatePayload.assetIdPrefix = parsed.data.assetIdPrefix.toUpperCase();
       }
-      const [updated] = await db
-        .update(organisations)
-        .set(updatePayload)
-        .where(eq(organisations.id, orgId))
-        .returning();
+      const updated = await deps.updateOrganisationProfile(orgId, updatePayload);
 
-      await recordAuditLog({
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -291,34 +863,14 @@ apiRouter.patch(
 // Dashboard metrics
 apiRouter.get(
   '/dashboard',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('assets:read'),
   async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [allAssets, allCategories, allBranches, allDepartments, recentEvents] = await Promise.all([
-        db.select().from(assets).where(eq(assets.organisationId, orgId)),
-        db.select().from(assetCategories).where(eq(assetCategories.organisationId, orgId)),
-        db.select().from(branches).where(eq(branches.organisationId, orgId)),
-        db.select().from(departments).where(eq(departments.organisationId, orgId)),
-        db
-          .select({
-            id: assetEvents.id,
-            assetId: assetEvents.assetId,
-            eventType: assetEvents.eventType,
-            summary: assetEvents.summary,
-            actorName: assetEvents.actorName,
-            createdAt: assetEvents.createdAt,
-            assetCode: assets.assetCode,
-            assetName: assets.name,
-          })
-          .from(assetEvents)
-          .innerJoin(assets, eq(assetEvents.assetId, assets.id))
-          .where(eq(assetEvents.organisationId, orgId))
-          .orderBy(desc(assetEvents.createdAt))
-          .limit(10),
-      ]);
+      const { allAssets, allCategories, allBranches, allDepartments, recentEvents } =
+        await deps.getDashboardSnapshot(orgId);
 
       let totalValue = 0;
       const statusCounts: Record<string, number> = {};
@@ -398,18 +950,14 @@ apiRouter.get(
 // Branches, Buildings, Departments
 apiRouter.get(
   '/structure',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('org:read'),
   async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [branchRows, buildingRows, departmentRows] = await Promise.all([
-        db.select().from(branches).where(eq(branches.organisationId, orgId)).orderBy(branches.name),
-        db.select().from(buildings).where(eq(buildings.organisationId, orgId)).orderBy(buildings.name),
-        db.select().from(departments).where(eq(departments.organisationId, orgId)).orderBy(departments.name),
-      ]);
-      res.json({ branches: branchRows, buildings: buildingRows, departments: departmentRows });
+      const structure = await deps.getOrgStructure(orgId);
+      res.json(structure);
     } catch (error) {
       res.status(500).json({ error: 'Failed to load organisation structure.' });
     }
@@ -418,8 +966,8 @@ apiRouter.get(
 
 apiRouter.post(
   '/branches',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('structure:manage'),
   async (req: AuthRequest, res: Response) => {
     const parsed = branchSchema.safeParse(req.body);
@@ -430,16 +978,9 @@ apiRouter.post(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [created] = await db
-        .insert(branches)
-        .values({
-          ...parsed.data,
-          code: parsed.data.code.toUpperCase(),
-          organisationId: orgId,
-        })
-        .returning();
+      const created = await deps.createBranchInOrg(orgId, parsed.data);
 
-      await recordAuditLog({
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -462,8 +1003,8 @@ apiRouter.post(
 
 apiRouter.delete(
   '/branches/:id',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('structure:manage'),
   async (req: AuthRequest, res: Response) => {
     const branchId = Number(req.params.id);
@@ -474,17 +1015,14 @@ apiRouter.delete(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [deleted] = await db
-        .delete(branches)
-        .where(and(eq(branches.id, branchId), eq(branches.organisationId, orgId)))
-        .returning();
+      const deleted = await deps.deleteBranchInOrg(orgId, branchId);
 
       if (!deleted) {
         res.status(404).json({ error: 'Branch not found.' });
         return;
       }
 
-      await recordAuditLog({
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -503,8 +1041,8 @@ apiRouter.delete(
 
 apiRouter.post(
   '/buildings',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('structure:manage'),
   async (req: AuthRequest, res: Response) => {
     const parsed = buildingSchema.safeParse(req.body);
@@ -515,26 +1053,10 @@ apiRouter.post(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [branch] = await db
-        .select()
-        .from(branches)
-        .where(and(eq(branches.id, parsed.data.branchId), eq(branches.organisationId, orgId)))
-        .limit(1);
-      if (!branch) {
-        res.status(404).json({ error: 'Selected branch not found in this organisation.' });
-        return;
-      }
+      const branch = await deps.assertBranchInOrg(orgId, parsed.data.branchId);
+      const created = await deps.createBuildingInOrg(orgId, parsed.data);
 
-      const [created] = await db
-        .insert(buildings)
-        .values({
-          ...parsed.data,
-          code: parsed.data.code.toUpperCase(),
-          organisationId: orgId,
-        })
-        .returning();
-
-      await recordAuditLog({
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -550,15 +1072,15 @@ apiRouter.post(
         res.status(409).json({ error: 'A building with this code already exists.' });
         return;
       }
-      res.status(500).json({ error: 'Failed to add building.' });
+      handleOwnershipError(res, error, 'Failed to add building.');
     }
   }
 );
 
 apiRouter.delete(
   '/buildings/:id',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('structure:manage'),
   async (req: AuthRequest, res: Response) => {
     const buildingId = Number(req.params.id);
@@ -569,10 +1091,7 @@ apiRouter.delete(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [deleted] = await db
-        .delete(buildings)
-        .where(and(eq(buildings.id, buildingId), eq(buildings.organisationId, orgId)))
-        .returning();
+      const deleted = await deps.deleteBuildingInOrg(orgId, buildingId);
       if (!deleted) {
         res.status(404).json({ error: 'Building not found.' });
         return;
@@ -586,8 +1105,8 @@ apiRouter.delete(
 
 apiRouter.post(
   '/departments',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('structure:manage'),
   async (req: AuthRequest, res: Response) => {
     const parsed = departmentSchema.safeParse(req.body);
@@ -599,28 +1118,12 @@ apiRouter.post(
     try {
       const orgId = req.orgContext!.organisation.id;
       if (parsed.data.branchId) {
-        const [branch] = await db
-          .select({ id: branches.id })
-          .from(branches)
-          .where(and(eq(branches.id, parsed.data.branchId), eq(branches.organisationId, orgId)))
-          .limit(1);
-        if (!branch) {
-          res.status(404).json({ error: 'Selected branch not found in this organisation.' });
-          return;
-        }
+        await deps.assertBranchInOrg(orgId, parsed.data.branchId);
       }
 
-      const [created] = await db
-        .insert(departments)
-        .values({
-          ...parsed.data,
-          branchId: parsed.data.branchId ?? null,
-          code: parsed.data.code.toUpperCase(),
-          organisationId: orgId,
-        })
-        .returning();
+      const created = await deps.createDepartmentInOrg(orgId, parsed.data);
 
-      await recordAuditLog({
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -636,15 +1139,15 @@ apiRouter.post(
         res.status(409).json({ error: 'A department with this code already exists.' });
         return;
       }
-      res.status(500).json({ error: 'Failed to create department.' });
+      handleOwnershipError(res, error, 'Failed to create department.');
     }
   }
 );
 
 apiRouter.delete(
   '/departments/:id',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('structure:manage'),
   async (req: AuthRequest, res: Response) => {
     const deptId = Number(req.params.id);
@@ -655,10 +1158,7 @@ apiRouter.delete(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [deleted] = await db
-        .delete(departments)
-        .where(and(eq(departments.id, deptId), eq(departments.organisationId, orgId)))
-        .returning();
+      const deleted = await deps.deleteDepartmentInOrg(orgId, deptId);
       if (!deleted) {
         res.status(404).json({ error: 'Department not found.' });
         return;
@@ -673,16 +1173,12 @@ apiRouter.delete(
 // Asset Categories
 apiRouter.get(
   '/categories',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('categories:read'),
   async (req: AuthRequest, res: Response) => {
     try {
-      const rows = await db
-        .select()
-        .from(assetCategories)
-        .where(eq(assetCategories.organisationId, req.orgContext!.organisation.id))
-        .orderBy(assetCategories.name);
+      const rows = await deps.listCategoriesInOrg(req.orgContext!.organisation.id);
       res.json({ categories: rows });
     } catch {
       res.status(500).json({ error: 'Failed to load asset categories.' });
@@ -692,8 +1188,8 @@ apiRouter.get(
 
 apiRouter.post(
   '/categories',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('categories:manage'),
   async (req: AuthRequest, res: Response) => {
     const parsed = categorySchema.safeParse(req.body);
@@ -704,16 +1200,9 @@ apiRouter.post(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [created] = await db
-        .insert(assetCategories)
-        .values({
-          ...parsed.data,
-          code: parsed.data.code.toUpperCase(),
-          organisationId: orgId,
-        })
-        .returning();
+      const created = await deps.createCategoryInOrg(orgId, parsed.data);
 
-      await recordAuditLog({
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -736,8 +1225,8 @@ apiRouter.post(
 
 apiRouter.delete(
   '/categories/:id',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('categories:manage'),
   async (req: AuthRequest, res: Response) => {
     const categoryId = Number(req.params.id);
@@ -748,23 +1237,14 @@ apiRouter.delete(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [inUse] = await db
-        .select({ id: assets.id })
-        .from(assets)
-        .where(and(eq(assets.organisationId, orgId), eq(assets.categoryId, categoryId)))
-        .limit(1);
-      if (inUse) {
+      const result = await deps.deleteCategoryInOrg(orgId, categoryId);
+      if (result === 'in_use') {
         res.status(409).json({
           error: 'Cannot delete this category while assets are assigned to it.',
         });
         return;
       }
-
-      const [deleted] = await db
-        .delete(assetCategories)
-        .where(and(eq(assetCategories.id, categoryId), eq(assetCategories.organisationId, orgId)))
-        .returning();
-      if (!deleted) {
+      if (result === 'not_found') {
         res.status(404).json({ error: 'Category not found.' });
         return;
       }
@@ -778,13 +1258,13 @@ apiRouter.delete(
 // Assets: list, create, detail, update, QR label, verify
 apiRouter.get(
   '/assets',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('assets:read'),
   async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.orgContext!.organisation.id;
-      const rows = await queryAssets(orgId, {
+      const rows = await deps.queryAssets(orgId, {
         search: typeof req.query.search === 'string' ? req.query.search : undefined,
         categoryId: req.query.categoryId ? Number(req.query.categoryId) : undefined,
         branchId: req.query.branchId ? Number(req.query.branchId) : undefined,
@@ -803,8 +1283,8 @@ apiRouter.get(
 
 apiRouter.post(
   '/assets',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('assets:create'),
   async (req: AuthRequest, res: Response) => {
     const parsed = assetSchema.safeParse(req.body);
@@ -817,16 +1297,7 @@ apiRouter.post(
       const org = req.orgContext!.organisation;
       const orgId = org.id;
 
-      // Verify category belongs to org
-      const [category] = await db
-        .select()
-        .from(assetCategories)
-        .where(and(eq(assetCategories.id, parsed.data.categoryId), eq(assetCategories.organisationId, orgId)))
-        .limit(1);
-      if (!category) {
-        res.status(404).json({ error: 'Selected asset category not found in this organisation.' });
-        return;
-      }
+      const category = await deps.assertCategoryInOrg(orgId, parsed.data.categoryId);
 
       if (category.requiresSerialNumber && !parsed.data.serialNumber.trim()) {
         res.status(400).json({
@@ -836,93 +1307,55 @@ apiRouter.post(
       }
 
       let branchCode = 'HQ';
-      if (parsed.data.branchId) {
-        const [branch] = await db
-          .select()
-          .from(branches)
-          .where(and(eq(branches.id, parsed.data.branchId), eq(branches.organisationId, orgId)))
-          .limit(1);
-        if (!branch) {
-          res.status(404).json({ error: 'Selected branch not found in this organisation.' });
-          return;
-        }
+      const branchId = parsed.data.branchId ?? null;
+      if (branchId !== null) {
+        const branch = await deps.assertBranchInOrg(orgId, branchId);
         branchCode = branch.code;
       }
 
       if (parsed.data.buildingId) {
-        const [building] = await db
-          .select({ id: buildings.id })
-          .from(buildings)
-          .where(and(eq(buildings.id, parsed.data.buildingId), eq(buildings.organisationId, orgId)))
-          .limit(1);
-        if (!building) {
-          res.status(404).json({ error: 'Selected building not found in this organisation.' });
-          return;
-        }
+        await deps.assertBuildingInOrg(orgId, parsed.data.buildingId, branchId);
       }
 
       if (parsed.data.departmentId) {
-        const [dept] = await db
-          .select({ id: departments.id })
-          .from(departments)
-          .where(and(eq(departments.id, parsed.data.departmentId), eq(departments.organisationId, orgId)))
-          .limit(1);
-        if (!dept) {
-          res.status(404).json({ error: 'Selected department not found in this organisation.' });
-          return;
-        }
+        await deps.assertDepartmentInOrg(orgId, parsed.data.departmentId, branchId);
       }
 
       const assetCode = parsed.data.assetCode
         ? parsed.data.assetCode.toUpperCase()
-        : await generateNextAssetCode(orgId, org.assetIdPrefix, branchCode);
+        : await deps.generateNextAssetCode(orgId, org.assetIdPrefix, branchCode);
       const qrToken = crypto.randomUUID();
 
-      const created = await db.transaction(async (tx) => {
-        const [asset] = await tx
-          .insert(assets)
-          .values({
-            organisationId: orgId,
-            assetCode,
-            qrToken,
-            name: parsed.data.name,
-            categoryId: parsed.data.categoryId,
-            description: parsed.data.description,
-            serialNumber: parsed.data.serialNumber,
-            manufacturer: parsed.data.manufacturer,
-            model: parsed.data.model,
-            purchaseDate: parsed.data.purchaseDate,
-            purchaseCost: parsed.data.purchaseCost,
-            supplierName: parsed.data.supplierName,
-            warrantyExpiryDate: parsed.data.warrantyExpiryDate,
-            branchId: parsed.data.branchId ?? null,
-            buildingId: parsed.data.buildingId ?? null,
-            departmentId: parsed.data.departmentId ?? null,
-            floor: parsed.data.floor,
-            room: parsed.data.room,
-            custodianName: parsed.data.custodianName,
-            custodianEmail: parsed.data.custodianEmail,
-            condition: parsed.data.condition,
-            status: parsed.data.status,
-            photoUrl: parsed.data.photoUrl,
-            documentUrl: parsed.data.documentUrl,
-            registeredByUserId: req.authUser!.id,
-          })
-          .returning();
-
-        await tx.insert(assetEvents).values({
-          organisationId: orgId,
-          assetId: asset.id,
-          eventType: 'registered',
-          summary: `Asset registered with ID ${asset.assetCode}${asset.custodianName ? ` and assigned to ${asset.custodianName}` : ''}.`,
-          actorUserId: req.authUser!.id,
-          actorName: req.authUser!.fullName || req.authUser!.email,
-        });
-
-        return asset;
+      const created = await deps.createAssetInOrg({
+        organisationId: orgId,
+        assetCode,
+        qrToken,
+        name: parsed.data.name,
+        categoryId: parsed.data.categoryId,
+        description: parsed.data.description,
+        serialNumber: parsed.data.serialNumber,
+        manufacturer: parsed.data.manufacturer,
+        model: parsed.data.model,
+        purchaseDate: parsed.data.purchaseDate,
+        purchaseCost: parsed.data.purchaseCost,
+        supplierName: parsed.data.supplierName,
+        warrantyExpiryDate: parsed.data.warrantyExpiryDate,
+        branchId,
+        buildingId: parsed.data.buildingId ?? null,
+        departmentId: parsed.data.departmentId ?? null,
+        floor: parsed.data.floor,
+        room: parsed.data.room,
+        custodianName: parsed.data.custodianName,
+        custodianEmail: parsed.data.custodianEmail,
+        condition: parsed.data.condition,
+        status: parsed.data.status,
+        photoUrl: parsed.data.photoUrl,
+        documentUrl: parsed.data.documentUrl,
+        registeredByUserId: req.authUser!.id,
+        actorName: req.authUser!.fullName || req.authUser!.email,
       });
 
-      await recordAuditLog({
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -938,14 +1371,13 @@ apiRouter.post(
         res.status(409).json({ error: 'An asset with this Asset ID already exists in this organisation.' });
         return;
       }
-      console.error('Asset creation error:', error);
-      res.status(500).json({ error: 'Failed to register asset.' });
+      handleOwnershipError(res, error, 'Failed to register asset.');
     }
   }
 );
 
 // Cross-authorised-org QR or Asset Code Verification lookup
-apiRouter.get('/assets/verify/:codeOrToken', requireAuth, async (req: AuthRequest, res: Response) => {
+apiRouter.get('/assets/verify/:codeOrToken', authGuard, async (req: AuthRequest, res: Response) => {
   const codeOrToken = String(req.params.codeOrToken || '').trim();
   if (!codeOrToken) {
     res.status(400).json({ error: 'Verification code or QR token is required.' });
@@ -953,45 +1385,39 @@ apiRouter.get('/assets/verify/:codeOrToken', requireAuth, async (req: AuthReques
   }
 
   try {
-    const userOrgs = await getUserOrganisations(req.authUser!.id, req.authUser!.isPlatformSuperAdmin);
-    const allowedOrgIds = userOrgs.map((o) => o.organisation.id);
+    const userOrgs = await deps.getUserOrganisations(req.authUser!.id, req.authUser!.isPlatformSuperAdmin);
+    let allowedOrgIds = userOrgs.map((o) => o.organisation.id);
     if (allowedOrgIds.length === 0) {
       res.status(403).json({ error: 'You do not belong to any registered organisation.' });
       return;
     }
 
-    const matches = await db
-      .select({
-        asset: assets,
-        organisationName: organisations.name,
-        organisationCurrency: organisations.currency,
-        categoryName: assetCategories.name,
-        branchName: branches.name,
-        buildingName: buildings.name,
-        departmentName: departments.name,
-      })
-      .from(assets)
-      .innerJoin(organisations, eq(assets.organisationId, organisations.id))
-      .leftJoin(assetCategories, eq(assets.categoryId, assetCategories.id))
-      .leftJoin(branches, eq(assets.branchId, branches.id))
-      .leftJoin(buildings, eq(assets.buildingId, buildings.id))
-      .leftJoin(departments, eq(assets.departmentId, departments.id))
-      .where(
-        and(
-          inArray(assets.organisationId, allowedOrgIds),
-          or(eq(assets.qrToken, codeOrToken), eq(assets.assetCode, codeOrToken.toUpperCase()))!
-        )
-      )
-      .limit(1);
+    const rawOrgHeader = req.headers['x-organisation-id'];
+    const orgHeaderStr = Array.isArray(rawOrgHeader) ? rawOrgHeader[0] : rawOrgHeader;
+    if (orgHeaderStr) {
+      const requestedOrgId = Number(orgHeaderStr);
+      if (!Number.isInteger(requestedOrgId) || requestedOrgId <= 0) {
+        res.status(400).json({ error: 'Valid X-Organisation-Id header is required.' });
+        return;
+      }
+      if (!allowedOrgIds.includes(requestedOrgId)) {
+        res.status(403).json({
+          error: 'Access denied: you are not an active member of this organisation.',
+        });
+        return;
+      }
+      allowedOrgIds = [requestedOrgId];
+    }
 
-    if (!matches.length) {
+    const match = await deps.findAssetForVerification(allowedOrgIds, codeOrToken);
+
+    if (!match) {
       res.status(404).json({
         error: 'No matching asset found within your authorised organisations.',
       });
       return;
     }
 
-    const match = matches[0];
     const orgMembership = userOrgs.find((o) => o.organisation.id === match.asset.organisationId);
     const role = orgMembership?.role;
 
@@ -1000,11 +1426,9 @@ apiRouter.get('/assets/verify/:codeOrToken', requireAuth, async (req: AuthReques
       return;
     }
 
-    await db.insert(assetEvents).values({
+    await deps.recordAssetVerificationEvent({
       organisationId: match.asset.organisationId,
       assetId: match.asset.id,
-      eventType: 'qr_verified',
-      summary: `QR / Asset ID verified by ${req.authUser!.fullName || req.authUser!.email}.`,
       actorUserId: req.authUser!.id,
       actorName: req.authUser!.fullName || req.authUser!.email,
     });
@@ -1021,8 +1445,8 @@ apiRouter.get('/assets/verify/:codeOrToken', requireAuth, async (req: AuthReques
 
 apiRouter.get(
   '/assets/:id',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('assets:read'),
   async (req: AuthRequest, res: Response) => {
     const assetId = Number(req.params.id);
@@ -1032,22 +1456,29 @@ apiRouter.get(
     }
 
     try {
-      const details = await getAssetDetails(req.orgContext!.organisation.id, assetId);
+      const orgId = req.orgContext!.organisation.id;
+      const owned = await deps.assertAssetInOrg(orgId, assetId);
+      if (!owned) {
+        res.status(404).json({ error: 'Asset not found.' });
+        return;
+      }
+
+      const details = await deps.getAssetDetails(orgId, assetId);
       if (!details) {
         res.status(404).json({ error: 'Asset not found.' });
         return;
       }
       res.json(details);
     } catch (error: any) {
-      res.status(500).json({ error: error.message || 'Failed to load asset.' });
+      handleOwnershipError(res, error, error.message || 'Failed to load asset.');
     }
   }
 );
 
 apiRouter.patch(
   '/assets/:id',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('assets:update'),
   async (req: AuthRequest, res: Response) => {
     const assetId = Number(req.params.id);
@@ -1056,74 +1487,140 @@ apiRouter.patch(
       return;
     }
 
+    if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+      const disallowedSubmittedFields = getDisallowedAssetFieldsForRole(
+        req.orgContext!.role,
+        Object.keys(req.body)
+      );
+      if (disallowedSubmittedFields.length > 0) {
+        res.status(403).json({
+          error: `Permission denied: technicians cannot modify restricted asset field(s): ${disallowedSubmittedFields.join(', ')}.`,
+        });
+        return;
+      }
+    }
+
     const parsed = updateAssetSchema.safeParse(req.body);
     if (!parsed.success) {
       sendZodError(res, parsed.error);
       return;
     }
 
+    const disallowedParsedFields = getDisallowedAssetFieldsForRole(
+      req.orgContext!.role,
+      Object.keys(parsed.data)
+    );
+    if (disallowedParsedFields.length > 0) {
+      res.status(403).json({
+        error: `Permission denied: technicians cannot modify restricted asset field(s): ${disallowedParsedFields.join(', ')}.`,
+      });
+      return;
+    }
+
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [existing] = await db
-        .select()
-        .from(assets)
-        .where(and(eq(assets.id, assetId), eq(assets.organisationId, orgId)))
-        .limit(1);
-
+      const existing = await deps.assertAssetInOrg(orgId, assetId);
       if (!existing) {
         res.status(404).json({ error: 'Asset not found.' });
         return;
       }
 
-      const updates: Record<string, unknown> = {
-        ...parsed.data,
-        updatedAt: new Date(),
-      };
-      if (parsed.data.assetCode) {
-        updates.assetCode = parsed.data.assetCode.toUpperCase();
+      const data = parsed.data;
+      const effectiveCategoryId = data.categoryId !== undefined ? data.categoryId : existing.categoryId;
+      const effectiveSerial =
+        data.serialNumber !== undefined ? data.serialNumber : existing.serialNumber;
+
+      if (data.categoryId !== undefined || data.serialNumber !== undefined) {
+        const category = await deps.assertCategoryInOrg(orgId, effectiveCategoryId);
+        if (category.requiresSerialNumber && !effectiveSerial.trim()) {
+          res.status(400).json({
+            error: `Serial number is required for category "${category.name}".`,
+          });
+          return;
+        }
       }
 
-      const updated = await db.transaction(async (tx) => {
-        const [row] = await tx
-          .update(assets)
-          .set(updates)
-          .where(and(eq(assets.id, assetId), eq(assets.organisationId, orgId)))
-          .returning();
+      const effectiveBranchId = data.branchId !== undefined ? data.branchId : existing.branchId;
+      if (data.branchId !== undefined && data.branchId !== null) {
+        await deps.assertBranchInOrg(orgId, data.branchId);
+      }
 
-        const changes: string[] = [];
-        if (parsed.data.status && parsed.data.status !== existing.status) {
-          changes.push(`status changed from "${existing.status}" to "${parsed.data.status}"`);
-        }
-        if (parsed.data.condition && parsed.data.condition !== existing.condition) {
-          changes.push(`condition changed from "${existing.condition}" to "${parsed.data.condition}"`);
-        }
-        if (
-          parsed.data.custodianName !== undefined &&
-          parsed.data.custodianName !== existing.custodianName
-        ) {
-          changes.push(
-            parsed.data.custodianName
-              ? `custodian assigned to ${parsed.data.custodianName}`
-              : 'custodian unassigned'
-          );
-        }
-
-        await tx.insert(assetEvents).values({
-          organisationId: orgId,
-          assetId,
-          eventType: parsed.data.status && parsed.data.status !== existing.status ? 'status_changed' : 'updated',
-          summary:
-            changes.length > 0
-              ? `Updated ${row.assetCode}: ${changes.join('; ')}.`
-              : `Updated asset record ${row.assetCode}.`,
-          actorUserId: req.authUser!.id,
-          actorName: req.authUser!.fullName || req.authUser!.email,
+      const effectiveBuildingId =
+        data.buildingId !== undefined ? data.buildingId : existing.buildingId;
+      if (data.branchId === null && effectiveBuildingId !== null) {
+        res.status(400).json({
+          error: 'Cannot clear branch while a building is assigned.',
         });
+        return;
+      }
+      if (
+        effectiveBuildingId !== null &&
+        (data.buildingId !== undefined || data.branchId !== undefined)
+      ) {
+        await deps.assertBuildingInOrg(orgId, effectiveBuildingId, effectiveBranchId);
+      }
 
-        return row;
-      });
+      const effectiveDepartmentId =
+        data.departmentId !== undefined ? data.departmentId : existing.departmentId;
+      if (
+        effectiveDepartmentId !== null &&
+        (data.departmentId !== undefined || data.branchId !== undefined)
+      ) {
+        await deps.assertDepartmentInOrg(orgId, effectiveDepartmentId, effectiveBranchId);
+      }
 
-      await recordAuditLog({
+      const updates: Record<string, unknown> = {
+        updatedAt: new Date(),
+      };
+      if (data.assetCode) updates.assetCode = data.assetCode.toUpperCase();
+      if (data.name !== undefined) updates.name = data.name;
+      if (data.categoryId !== undefined) updates.categoryId = data.categoryId;
+      if (data.description !== undefined) updates.description = data.description;
+      if (data.serialNumber !== undefined) updates.serialNumber = data.serialNumber;
+      if (data.manufacturer !== undefined) updates.manufacturer = data.manufacturer;
+      if (data.model !== undefined) updates.model = data.model;
+      if (data.purchaseDate !== undefined) updates.purchaseDate = data.purchaseDate;
+      if (data.purchaseCost !== undefined) updates.purchaseCost = data.purchaseCost;
+      if (data.supplierName !== undefined) updates.supplierName = data.supplierName;
+      if (data.warrantyExpiryDate !== undefined) updates.warrantyExpiryDate = data.warrantyExpiryDate;
+      if (data.branchId !== undefined) updates.branchId = data.branchId;
+      if (data.buildingId !== undefined) updates.buildingId = data.buildingId;
+      if (data.departmentId !== undefined) updates.departmentId = data.departmentId;
+      if (data.floor !== undefined) updates.floor = data.floor;
+      if (data.room !== undefined) updates.room = data.room;
+      if (data.custodianName !== undefined) updates.custodianName = data.custodianName;
+      if (data.custodianEmail !== undefined) updates.custodianEmail = data.custodianEmail;
+      if (data.condition !== undefined) updates.condition = data.condition;
+      if (data.status !== undefined) updates.status = data.status;
+      if (data.photoUrl !== undefined) updates.photoUrl = data.photoUrl;
+      if (data.documentUrl !== undefined) updates.documentUrl = data.documentUrl;
+
+      const changes: string[] = [];
+      if (data.status && data.status !== existing.status) {
+        changes.push(`status changed from "${existing.status}" to "${data.status}"`);
+      }
+      if (data.condition && data.condition !== existing.condition) {
+        changes.push(`condition changed from "${existing.condition}" to "${data.condition}"`);
+      }
+      if (data.custodianName !== undefined && data.custodianName !== existing.custodianName) {
+        changes.push(
+          data.custodianName
+            ? `custodian assigned to ${data.custodianName}`
+            : 'custodian unassigned'
+        );
+      }
+
+      const updated = await deps.updateAssetInOrg(
+        orgId,
+        assetId,
+        existing,
+        updates,
+        changes,
+        req.authUser!.id,
+        req.authUser!.fullName || req.authUser!.email
+      );
+
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -1139,15 +1636,15 @@ apiRouter.patch(
         res.status(409).json({ error: 'Asset ID already exists in this organisation.' });
         return;
       }
-      res.status(500).json({ error: 'Failed to update asset.' });
+      handleOwnershipError(res, error, 'Failed to update asset.');
     }
   }
 );
 
 apiRouter.get(
   '/assets/:id/qr',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('assets:read'),
   async (req: AuthRequest, res: Response) => {
     const assetId = Number(req.params.id);
@@ -1158,11 +1655,7 @@ apiRouter.get(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [asset] = await db
-        .select()
-        .from(assets)
-        .where(and(eq(assets.id, assetId), eq(assets.organisationId, orgId)))
-        .limit(1);
+      const asset = await deps.assertAssetInOrg(orgId, assetId);
 
       if (!asset) {
         res.status(404).json({ error: 'Asset not found.' });
@@ -1194,8 +1687,7 @@ apiRouter.get(
         qrDataUrl,
       });
     } catch (error) {
-      console.error('QR generation failed:', error);
-      res.status(500).json({ error: 'Failed to generate QR label.' });
+      handleOwnershipError(res, error, 'Failed to generate QR label.');
     }
   }
 );
@@ -1203,17 +1695,13 @@ apiRouter.get(
 // Organisation members & role assignments
 apiRouter.get(
   '/members',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('users:read'),
   async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.orgContext!.organisation.id;
-      const rows = await db
-        .select()
-        .from(organisationMemberships)
-        .where(eq(organisationMemberships.organisationId, orgId))
-        .orderBy(organisationMemberships.createdAt);
+      const rows = await deps.listMembersInOrg(orgId);
       res.json({ members: rows });
     } catch {
       res.status(500).json({ error: 'Failed to load organisation members.' });
@@ -1223,8 +1711,8 @@ apiRouter.get(
 
 apiRouter.post(
   '/members',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('users:manage'),
   async (req: AuthRequest, res: Response) => {
     const parsed = memberInviteSchema.safeParse(req.body);
@@ -1240,22 +1728,29 @@ apiRouter.post(
 
     try {
       const orgId = req.orgContext!.organisation.id;
+      const branchId = parsed.data.branchId ?? null;
+      const departmentId = parsed.data.departmentId ?? null;
+
+      if (branchId !== null) {
+        await deps.assertBranchInOrg(orgId, branchId);
+      }
+      if (departmentId !== null) {
+        await deps.assertDepartmentInOrg(orgId, departmentId, branchId);
+      }
+
       const normalizedEmail = parsed.data.email.toLowerCase();
 
-      const [member] = await db
-        .insert(organisationMemberships)
-        .values({
-          organisationId: orgId,
-          invitedEmail: normalizedEmail,
-          fullName: parsed.data.fullName,
-          role: parsed.data.role,
-          branchId: parsed.data.branchId ?? null,
-          departmentId: parsed.data.departmentId ?? null,
-          status: 'invited',
-        })
-        .returning();
+      const member = await deps.insertMemberInOrg({
+        organisationId: orgId,
+        invitedEmail: normalizedEmail,
+        fullName: parsed.data.fullName,
+        role: parsed.data.role,
+        branchId,
+        departmentId,
+        status: 'invited',
+      });
 
-      await recordAuditLog({
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -1271,15 +1766,15 @@ apiRouter.post(
         res.status(409).json({ error: 'This email is already registered in this organisation.' });
         return;
       }
-      res.status(500).json({ error: 'Failed to add member.' });
+      handleOwnershipError(res, error, 'Failed to add member.');
     }
   }
 );
 
 apiRouter.patch(
   '/members/:id',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('users:manage'),
   async (req: AuthRequest, res: Response) => {
     const membershipId = Number(req.params.id);
@@ -1301,26 +1796,42 @@ apiRouter.patch(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const [updated] = await db
-        .update(organisationMemberships)
-        .set({
-          ...parsed.data,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(organisationMemberships.id, membershipId),
-            eq(organisationMemberships.organisationId, orgId)
-          )
-        )
-        .returning();
+      const existing = await deps.assertMembershipInOrg(orgId, membershipId);
+      if (!existing) {
+        res.status(404).json({ error: 'Member not found.' });
+        return;
+      }
 
+      const data = parsed.data;
+      const effectiveBranchId = data.branchId !== undefined ? data.branchId : existing.branchId;
+      if (data.branchId !== undefined && data.branchId !== null) {
+        await deps.assertBranchInOrg(orgId, data.branchId);
+      }
+
+      const effectiveDepartmentId =
+        data.departmentId !== undefined ? data.departmentId : existing.departmentId;
+      if (
+        effectiveDepartmentId !== null &&
+        (data.departmentId !== undefined || data.branchId !== undefined)
+      ) {
+        await deps.assertDepartmentInOrg(orgId, effectiveDepartmentId, effectiveBranchId);
+      }
+
+      const updates: Record<string, unknown> = {
+        updatedAt: new Date(),
+      };
+      if (data.role !== undefined) updates.role = data.role;
+      if (data.branchId !== undefined) updates.branchId = data.branchId;
+      if (data.departmentId !== undefined) updates.departmentId = data.departmentId;
+      if (data.status !== undefined) updates.status = data.status;
+
+      const updated = await deps.updateMemberInOrg(orgId, membershipId, updates);
       if (!updated) {
         res.status(404).json({ error: 'Member not found.' });
         return;
       }
 
-      await recordAuditLog({
+      await deps.recordAuditLog({
         organisationId: orgId,
         actorUserId: req.authUser!.id,
         actorEmail: req.authUser!.email,
@@ -1331,8 +1842,8 @@ apiRouter.patch(
       });
 
       res.json({ member: updated });
-    } catch {
-      res.status(500).json({ error: 'Failed to update member.' });
+    } catch (error) {
+      handleOwnershipError(res, error, 'Failed to update member.');
     }
   }
 );
@@ -1340,21 +1851,48 @@ apiRouter.patch(
 // Audit logs
 apiRouter.get(
   '/audit-logs',
-  requireAuth,
-  requireOrgContext,
+  authGuard,
+  orgGuard,
   requirePermission('audit_logs:read'),
   async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.orgContext!.organisation.id;
-      const rows = await db
-        .select()
-        .from(auditLogs)
-        .where(eq(auditLogs.organisationId, orgId))
-        .orderBy(desc(auditLogs.createdAt))
-        .limit(50);
+      const rows = await deps.listAuditLogsInOrg(orgId);
       res.json({ logs: rows });
     } catch {
       res.status(500).json({ error: 'Failed to load audit logs.' });
     }
   }
 );
+
+  apiRouter.use(
+    '/maintenance',
+    createMaintenanceRouter({
+      requireAuthMiddleware: authGuard,
+      requireOrgContextMiddleware: orgGuard,
+      assertAssetInOrg: deps.assertAssetInOrg,
+      assertCategoryInOrg: deps.assertCategoryInOrg,
+      assertMembershipInOrg: deps.assertMembershipInOrg,
+      recordAuditLog: deps.recordAuditLog,
+    })
+  );
+
+  apiRouter.use(
+    '/accountability',
+    createAccountabilityRouter({
+      requireAuthMiddleware: authGuard,
+      requireOrgContextMiddleware: orgGuard,
+      assertAssetInOrg: deps.assertAssetInOrg,
+      assertBranchInOrg: deps.assertBranchInOrg,
+      assertBuildingInOrg: deps.assertBuildingInOrg,
+      assertDepartmentInOrg: deps.assertDepartmentInOrg,
+      assertCategoryInOrg: deps.assertCategoryInOrg,
+      assertMembershipInOrg: deps.assertMembershipInOrg,
+      recordAuditLog: deps.recordAuditLog,
+    })
+  );
+
+  return apiRouter;
+}
+
+export const apiRouter = createApiRouter();

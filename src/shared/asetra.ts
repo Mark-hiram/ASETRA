@@ -65,7 +65,29 @@ export type Permission =
   | 'assets:create'
   | 'assets:update'
   | 'assets:verify'
-  | 'audit_logs:read';
+  | 'audit_logs:read'
+  | 'faults:read'
+  | 'faults:create'
+  | 'faults:manage'
+  | 'maintenance:read'
+  | 'maintenance:manage'
+  | 'maintenance:execute'
+  | 'parts:read'
+  | 'parts:manage'
+  | 'parts:consume'
+  | 'reports:maintenance'
+  | 'assignments:read'
+  | 'assignments:manage'
+  | 'assignments:acknowledge'
+  | 'transfers:read'
+  | 'transfers:request'
+  | 'transfers:approve'
+  | 'transfers:complete'
+  | 'audits:read'
+  | 'audits:manage'
+  | 'audits:verify'
+  | 'audits:approve'
+  | 'reports:accountability';
 
 const ALL_PERMISSIONS: Permission[] = [
   'org:read',
@@ -80,6 +102,28 @@ const ALL_PERMISSIONS: Permission[] = [
   'assets:update',
   'assets:verify',
   'audit_logs:read',
+  'faults:read',
+  'faults:create',
+  'faults:manage',
+  'maintenance:read',
+  'maintenance:manage',
+  'maintenance:execute',
+  'parts:read',
+  'parts:manage',
+  'parts:consume',
+  'reports:maintenance',
+  'assignments:read',
+  'assignments:manage',
+  'assignments:acknowledge',
+  'transfers:read',
+  'transfers:request',
+  'transfers:approve',
+  'transfers:complete',
+  'audits:read',
+  'audits:manage',
+  'audits:verify',
+  'audits:approve',
+  'reports:accountability',
 ];
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
@@ -96,6 +140,28 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'assets:update',
     'assets:verify',
     'audit_logs:read',
+    'faults:read',
+    'faults:create',
+    'faults:manage',
+    'maintenance:read',
+    'maintenance:manage',
+    'maintenance:execute',
+    'parts:read',
+    'parts:manage',
+    'parts:consume',
+    'reports:maintenance',
+    'assignments:read',
+    'assignments:manage',
+    'assignments:acknowledge',
+    'transfers:read',
+    'transfers:request',
+    'transfers:approve',
+    'transfers:complete',
+    'audits:read',
+    'audits:manage',
+    'audits:verify',
+    'audits:approve',
+    'reports:accountability',
   ],
   ict_manager: [
     'org:read',
@@ -106,6 +172,25 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'assets:create',
     'assets:update',
     'assets:verify',
+    'faults:read',
+    'faults:create',
+    'faults:manage',
+    'maintenance:read',
+    'maintenance:manage',
+    'maintenance:execute',
+    'parts:read',
+    'parts:consume',
+    'reports:maintenance',
+    'assignments:read',
+    'assignments:manage',
+    'assignments:acknowledge',
+    'transfers:read',
+    'transfers:request',
+    'transfers:approve',
+    'transfers:complete',
+    'audits:read',
+    'audits:verify',
+    'reports:accountability',
   ],
   maintenance_manager: [
     'org:read',
@@ -114,13 +199,155 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'assets:read',
     'assets:update',
     'assets:verify',
+    'faults:read',
+    'faults:create',
+    'faults:manage',
+    'maintenance:read',
+    'maintenance:manage',
+    'maintenance:execute',
+    'parts:read',
+    'parts:manage',
+    'parts:consume',
+    'reports:maintenance',
+    'assignments:read',
+    'assignments:acknowledge',
+    'transfers:read',
+    'transfers:request',
+    'audits:read',
+    'audits:verify',
+    'reports:accountability',
   ],
-  technician: ['org:read', 'categories:read', 'assets:read', 'assets:update', 'assets:verify'],
-  department_head: ['org:read', 'users:read', 'categories:read', 'assets:read', 'assets:verify'],
-  staff_member: ['org:read', 'categories:read', 'assets:read', 'assets:verify'],
-  auditor: ['org:read', 'users:read', 'categories:read', 'assets:read', 'assets:verify', 'audit_logs:read'],
-  management: ['org:read', 'users:read', 'categories:read', 'assets:read', 'audit_logs:read'],
+  technician: [
+    'org:read',
+    'categories:read',
+    'assets:read',
+    'assets:update',
+    'assets:verify',
+    'faults:read',
+    'faults:create',
+    'maintenance:read',
+    'maintenance:execute',
+    'parts:read',
+    'parts:consume',
+    'reports:maintenance',
+    'assignments:read',
+    'assignments:acknowledge',
+    'transfers:read',
+    'transfers:request',
+    'audits:read',
+    'audits:verify',
+  ],
+  department_head: [
+    'org:read',
+    'users:read',
+    'categories:read',
+    'assets:read',
+    'assets:verify',
+    'faults:read',
+    'faults:create',
+    'maintenance:read',
+    'reports:maintenance',
+    'assignments:read',
+    'assignments:manage',
+    'assignments:acknowledge',
+    'transfers:read',
+    'transfers:request',
+    'transfers:complete',
+    'audits:read',
+    'audits:verify',
+    'audits:approve',
+    'reports:accountability',
+  ],
+  staff_member: [
+    'org:read',
+    'categories:read',
+    'assets:read',
+    'assets:verify',
+    'faults:read',
+    'faults:create',
+    'assignments:read',
+    'assignments:acknowledge',
+    'transfers:read',
+    'transfers:request',
+    'audits:read',
+    'audits:verify',
+  ],
+  auditor: [
+    'org:read',
+    'users:read',
+    'categories:read',
+    'assets:read',
+    'assets:verify',
+    'audit_logs:read',
+    'faults:read',
+    'maintenance:read',
+    'parts:read',
+    'reports:maintenance',
+    'assignments:read',
+    'transfers:read',
+    'audits:read',
+    'audits:manage',
+    'audits:verify',
+    'reports:accountability',
+  ],
+  management: [
+    'org:read',
+    'users:read',
+    'categories:read',
+    'assets:read',
+    'audit_logs:read',
+    'faults:read',
+    'maintenance:read',
+    'parts:read',
+    'reports:maintenance',
+    'assignments:read',
+    'transfers:read',
+    'audits:read',
+    'reports:accountability',
+  ],
 };
+
+export const TECHNICIAN_UPDATABLE_ASSET_FIELDS = [
+  'condition',
+  'status',
+  'description',
+  'photoUrl',
+] as const;
+
+export type TechnicianUpdatableAssetField = (typeof TECHNICIAN_UPDATABLE_ASSET_FIELDS)[number];
+
+export function getDisallowedAssetFieldsForRole(
+  role: string | undefined,
+  payloadKeys: string[]
+): string[] {
+  if (role !== 'technician') return [];
+  const allowed = new Set<string>(TECHNICIAN_UPDATABLE_ASSET_FIELDS);
+  return payloadKeys.filter((key) => !allowed.has(key));
+}
+
+export const TECHNICIAN_UPDATABLE_WORK_ORDER_FIELDS = [
+  'diagnosis',
+  'completionNotes',
+  'labourHours',
+  'labourCost',
+  'downtimeHours',
+  'status',
+] as const;
+
+export const TECHNICIAN_ALLOWED_WORK_ORDER_STATUSES = [
+  'in_progress',
+  'pending_verification',
+  'completed',
+] as const;
+
+export function getDisallowedWorkOrderFieldsForRole(
+  role: string | undefined,
+  payloadKeys: string[]
+): string[] {
+  if (hasPermission(role, 'maintenance:manage')) return [];
+  const allowed = new Set<string>(TECHNICIAN_UPDATABLE_WORK_ORDER_FIELDS);
+  return payloadKeys.filter((key) => !allowed.has(key));
+}
 
 export function hasPermission(role: string | undefined, permission: Permission): boolean {
   if (!role) return false;
@@ -159,6 +386,218 @@ export const ASSET_CONDITIONS = [
 
 export type AssetCondition = (typeof ASSET_CONDITIONS)[number]['value'];
 
+export const MAINTENANCE_FREQUENCIES = [
+  { value: 'daily', label: 'Daily', defaultDays: 1 },
+  { value: 'weekly', label: 'Weekly', defaultDays: 7 },
+  { value: 'monthly', label: 'Monthly', defaultDays: 30 },
+  { value: 'quarterly', label: 'Quarterly', defaultDays: 90 },
+  { value: 'annual', label: 'Annual', defaultDays: 365 },
+  { value: 'custom', label: 'Custom Interval', defaultDays: 14 },
+] as const;
+
+export type MaintenanceFrequency = (typeof MAINTENANCE_FREQUENCIES)[number]['value'];
+
+export const SCHEDULE_STATUSES = [
+  { value: 'active', label: 'Active' },
+  { value: 'paused', label: 'Paused' },
+  { value: 'completed', label: 'Completed' },
+] as const;
+
+export const FAULT_SEVERITIES = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'critical', label: 'Critical' },
+] as const;
+
+export const FAULT_STATUSES = [
+  { value: 'reported', label: 'Reported' },
+  { value: 'reviewed', label: 'Reviewed' },
+  { value: 'assigned', label: 'Assigned' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'resolved', label: 'Resolved' },
+  { value: 'closed', label: 'Closed' },
+] as const;
+
+export const WORK_ORDER_PRIORITIES = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'critical', label: 'Critical' },
+] as const;
+
+export const WORK_ORDER_STATUSES = [
+  { value: 'open', label: 'Open' },
+  { value: 'assigned', label: 'Assigned' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'pending_verification', label: 'Pending Verification' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'closed', label: 'Closed' },
+  { value: 'cancelled', label: 'Cancelled' },
+] as const;
+
+export const SPARE_PART_TX_TYPES = [
+  { value: 'received', label: 'Stock Received' },
+  { value: 'issued', label: 'Issued' },
+  { value: 'consumed', label: 'Consumed on Repair' },
+  { value: 'adjustment', label: 'Inventory Adjustment' },
+] as const;
+
+export function getTodayIsoDate(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+export function computeNextDueDate(
+  baseDateStr: string,
+  frequency: string,
+  intervalDays?: number
+): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseDateStr.trim());
+  const baseDate = match
+    ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+    : new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()));
+
+  const result = new Date(baseDate.getTime());
+
+  switch (frequency) {
+    case 'daily':
+      result.setUTCDate(result.getUTCDate() + 1);
+      break;
+    case 'weekly':
+      result.setUTCDate(result.getUTCDate() + 7);
+      break;
+    case 'monthly':
+      result.setUTCMonth(result.getUTCMonth() + 1);
+      break;
+    case 'quarterly':
+      result.setUTCMonth(result.getUTCMonth() + 3);
+      break;
+    case 'annual':
+      result.setUTCFullYear(result.getUTCFullYear() + 1);
+      break;
+    case 'custom': {
+      const days = Number.isFinite(intervalDays) && (intervalDays as number) > 0 ? Math.floor(intervalDays as number) : 30;
+      result.setUTCDate(result.getUTCDate() + days);
+      break;
+    }
+    default: {
+      const days = Number.isFinite(intervalDays) && (intervalDays as number) > 0 ? Math.floor(intervalDays as number) : 30;
+      result.setUTCDate(result.getUTCDate() + days);
+      break;
+    }
+  }
+
+  return result.toISOString().slice(0, 10);
+}
+
+export function isMaintenanceOverdue(
+  dueDateStr: string,
+  status: string,
+  todayStr: string = getTodayIsoDate()
+): boolean {
+  if (!dueDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dueDateStr)) return false;
+  const closedStatuses = new Set(['completed', 'closed', 'cancelled', 'paused', 'resolved']);
+  if (closedStatuses.has(status)) return false;
+  return dueDateStr < todayStr;
+}
+
+export function isUpcomingMaintenance(
+  dueDateStr: string,
+  status: string,
+  windowDays = 14,
+  todayStr: string = getTodayIsoDate()
+): boolean {
+  if (!dueDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dueDateStr)) return false;
+  const closedStatuses = new Set(['completed', 'closed', 'cancelled', 'paused', 'resolved']);
+  if (closedStatuses.has(status)) return false;
+  if (dueDateStr < todayStr) return false;
+  const [y, m, d] = todayStr.split('-').map(Number);
+  const limit = new Date(Date.UTC(y, m - 1, d + windowDays)).toISOString().slice(0, 10);
+  return dueDateStr <= limit;
+}
+
+export const ASSIGNMENT_TYPES = [
+  { value: 'issue', label: 'Standard Issue' },
+  { value: 'handover', label: 'Custodian Handover' },
+  { value: 'temporary_loan', label: 'Temporary Loan' },
+  { value: 'reassignment', label: 'Reassignment' },
+] as const;
+
+export const ASSIGNMENT_STATUSES = [
+  { value: 'active', label: 'Active Custody' },
+  { value: 'returned', label: 'Returned' },
+  { value: 'reassigned', label: 'Reassigned' },
+  { value: 'cancelled', label: 'Cancelled' },
+] as const;
+
+export const ACKNOWLEDGEMENT_STATUSES = [
+  { value: 'pending', label: 'Pending Acknowledgement' },
+  { value: 'acknowledged', label: 'Acknowledged' },
+  { value: 'returned', label: 'Returned' },
+  { value: 'cancelled', label: 'Cancelled' },
+] as const;
+
+export const TRANSFER_STATUSES = [
+  { value: 'pending', label: 'Pending Approval' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'dispatched', label: 'Dispatched / In Transit' },
+  { value: 'received', label: 'Received / Completed' },
+  { value: 'cancelled', label: 'Cancelled' },
+] as const;
+
+export const VERIFICATION_OUTCOMES = [
+  { value: 'verified', label: 'Verified (Matched)' },
+  { value: 'location_mismatch', label: 'Incorrect Location' },
+  { value: 'custodian_mismatch', label: 'Custodian Discrepancy' },
+  { value: 'damaged', label: 'Damaged / Condition Change' },
+  { value: 'missing', label: 'Missing Asset' },
+  { value: 'unregistered', label: 'Unregistered Asset' },
+  { value: 'duplicate', label: 'Duplicate Asset / Tag' },
+] as const;
+
+export const AUDIT_CAMPAIGN_SCOPES = [
+  { value: 'organisation', label: 'Full Organisation' },
+  { value: 'branch', label: 'Specific Branch' },
+  { value: 'department', label: 'Specific Department' },
+  { value: 'category', label: 'Specific Category' },
+  { value: 'custom', label: 'Selected Individual Assets' },
+] as const;
+
+export const AUDIT_CAMPAIGN_STATUSES = [
+  { value: 'planned', label: 'Planned' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'pending_approval', label: 'Pending Supervisor Approval' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'closed', label: 'Closed' },
+] as const;
+
+export const AUDIT_FINDING_TYPES = [
+  { value: 'missing_asset', label: 'Missing Asset' },
+  { value: 'incorrect_location', label: 'Incorrect Location' },
+  { value: 'condition_change', label: 'Condition Change / Damage' },
+  { value: 'custodian_discrepancy', label: 'Custodian Discrepancy' },
+  { value: 'unregistered_asset', label: 'Unregistered Asset' },
+  { value: 'duplicate_asset', label: 'Duplicate Asset' },
+] as const;
+
+export const AUDIT_FINDING_STATUSES = [
+  { value: 'open', label: 'Open' },
+  { value: 'in_progress', label: 'Action In Progress' },
+  { value: 'resolved', label: 'Resolved (Pending Approval)' },
+  { value: 'approved_closed', label: 'Approved & Closed' },
+] as const;
+
+export function isAssignmentReturnOverdue(
+  expectedReturnDate: string,
+  status: string,
+  todayStr: string = getTodayIsoDate()
+): boolean {
+  if (!expectedReturnDate || !/^\d{4}-\d{2}-\d{2}$/.test(expectedReturnDate)) return false;
+  if (status !== 'active') return false;
+  return expectedReturnDate < todayStr;
+}
+
 export interface PlannedModuleInfo {
   id: string;
   title: string;
@@ -170,64 +609,16 @@ export interface PlannedModuleInfo {
 
 export const PLANNED_MODULES: PlannedModuleInfo[] = [
   {
-    id: 'maintenance',
-    title: 'Maintenance & Repairs',
-    phase: 'Phase 2',
-    summary: 'Preventive maintenance schedules, technician work orders, repair costs, and downtime tracking.',
-    capabilities: [
-      'Recurring preventive maintenance plans by category or asset',
-      'Corrective work order assignment and SLA tracking',
-      'Labor, spare-part cost attribution, and downtime logs',
-    ],
-    dataEntities: ['maintenance_schedules', 'work_orders', 'maintenance_logs'],
-  },
-  {
-    id: 'helpdesk',
-    title: 'Fault Reporting & Helpdesk',
-    phase: 'Phase 2',
-    summary: 'QR-triggered fault reporting with photo attachments, triage queues, and live ticket updates.',
-    capabilities: [
-      'Scan asset QR code to submit a fault ticket in under 30 seconds',
-      'Severity triage, technician routing, and resolution notes',
-      'Real-time status notifications for reporting staff',
-    ],
-    dataEntities: ['fault_tickets', 'ticket_comments', 'ticket_attachments'],
-  },
-  {
-    id: 'transfers',
-    title: 'Custodian Handovers & Transfers',
-    phase: 'Phase 2',
-    summary: 'Controlled inter-branch transfers, department reassignments, and electronic custodian sign-off.',
-    capabilities: [
-      'Multi-step transfer requests with Department Head & Asset Manager approval',
-      'Electronic custodian acknowledgement and handover receipts',
-      'Automated location and custodian history updates',
-    ],
-    dataEntities: ['asset_transfers', 'custodian_acknowledgements'],
-  },
-  {
-    id: 'audits',
-    title: 'Audit Campaigns & Verification',
+    id: 'contracts',
+    title: 'Suppliers & Service Contracts',
     phase: 'Phase 3',
-    summary: 'Scheduled physical verification campaigns, QR scan checklists, and discrepancy reporting.',
-    capabilities: [
-      'Branch or department-scoped audit campaigns',
-      'Mobile QR verification and physical condition re-grading',
-      'Missing asset escalation and signed audit reports',
-    ],
-    dataEntities: ['audit_campaigns', 'audit_scan_items', 'discrepancy_reports'],
-  },
-  {
-    id: 'inventory',
-    title: 'Suppliers, Warranties & Spare Parts',
-    phase: 'Phase 3',
-    summary: 'Supplier directory, service contracts, warranty expiry alerts, and spare parts stock control.',
+    summary: 'Vendor directory, external service level agreements, and automated warranty renewal alerts.',
     capabilities: [
       'Vendor contracts, SLA terms, and automated expiry reminders',
-      'Consumable and spare-part stock ledger with low-stock alerts',
-      'Direct parts consumption linked to repair work orders',
+      'Approved contractor directory linked to corrective repairs',
+      'Warranty claim tracking against suppliers',
     ],
-    dataEntities: ['suppliers', 'service_contracts', 'spare_parts', 'stock_movements'],
+    dataEntities: ['suppliers', 'service_contracts', 'warranty_claims'],
   },
   {
     id: 'finance',

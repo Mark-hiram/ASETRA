@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, count, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, ilike, isNull, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   assetCategories,
@@ -14,9 +14,401 @@ import {
   users,
 } from './schema.ts';
 
-export async function upsertUserByUid(uid: string, email: string, fullName: string, avatarUrl: string) {
+export const INVITATION_TTL_DAYS = 7;
+export const INVITATION_TTL_MS = INVITATION_TTL_DAYS * 24 * 60 * 60 * 1000;
+
+export class InvitationValidationError extends Error {
+  statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'InvitationValidationError';
+    this.statusCode = statusCode;
+  }
+}
+
+export class TenantOwnershipError extends Error {
+  statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'TenantOwnershipError';
+    this.statusCode = statusCode;
+  }
+}
+
+export async function assertAssetInOrg(organisationId: number, assetId: number) {
+  try {
+    const [asset] = await db
+      .select()
+      .from(assets)
+      .where(eq(assets.id, assetId))
+      .limit(1);
+
+    if (!asset) return null;
+    if (asset.organisationId !== organisationId) {
+      throw new TenantOwnershipError(
+        403,
+        'Access denied: referenced asset belongs to another organisation.'
+      );
+    }
+    return asset;
+  } catch (error) {
+    if (error instanceof TenantOwnershipError) throw error;
+    console.error('Failed to verify asset ownership:', error);
+    throw new Error('Failed to verify asset ownership.', { cause: error });
+  }
+}
+
+export async function assertCategoryInOrg(organisationId: number, categoryId: number) {
+  try {
+    const [category] = await db
+      .select()
+      .from(assetCategories)
+      .where(eq(assetCategories.id, categoryId))
+      .limit(1);
+
+    if (!category) {
+      throw new TenantOwnershipError(400, 'Selected asset category does not exist.');
+    }
+    if (category.organisationId !== organisationId) {
+      throw new TenantOwnershipError(
+        403,
+        'Access denied: selected asset category belongs to another organisation.'
+      );
+    }
+    return category;
+  } catch (error) {
+    if (error instanceof TenantOwnershipError) throw error;
+    console.error('Failed to verify category ownership:', error);
+    throw new Error('Failed to verify asset category.', { cause: error });
+  }
+}
+
+export async function assertBranchInOrg(organisationId: number, branchId: number) {
+  try {
+    const [branch] = await db
+      .select()
+      .from(branches)
+      .where(eq(branches.id, branchId))
+      .limit(1);
+
+    if (!branch) {
+      throw new TenantOwnershipError(400, 'Selected branch does not exist.');
+    }
+    if (branch.organisationId !== organisationId) {
+      throw new TenantOwnershipError(
+        403,
+        'Access denied: selected branch belongs to another organisation.'
+      );
+    }
+    return branch;
+  } catch (error) {
+    if (error instanceof TenantOwnershipError) throw error;
+    console.error('Failed to verify branch ownership:', error);
+    throw new Error('Failed to verify branch.', { cause: error });
+  }
+}
+
+export async function assertBuildingInOrg(
+  organisationId: number,
+  buildingId: number,
+  expectedBranchId?: number | null
+) {
+  try {
+    const [building] = await db
+      .select()
+      .from(buildings)
+      .where(eq(buildings.id, buildingId))
+      .limit(1);
+
+    if (!building) {
+      throw new TenantOwnershipError(400, 'Selected building does not exist.');
+    }
+    if (building.organisationId !== organisationId) {
+      throw new TenantOwnershipError(
+        403,
+        'Access denied: selected building belongs to another organisation.'
+      );
+    }
+    if (
+      expectedBranchId !== undefined &&
+      expectedBranchId !== null &&
+      building.branchId !== expectedBranchId
+    ) {
+      throw new TenantOwnershipError(
+        400,
+        'Selected building does not belong to the selected branch.'
+      );
+    }
+    return building;
+  } catch (error) {
+    if (error instanceof TenantOwnershipError) throw error;
+    console.error('Failed to verify building ownership:', error);
+    throw new Error('Failed to verify building.', { cause: error });
+  }
+}
+
+export async function assertDepartmentInOrg(
+  organisationId: number,
+  departmentId: number,
+  expectedBranchId?: number | null
+) {
+  try {
+    const [department] = await db
+      .select()
+      .from(departments)
+      .where(eq(departments.id, departmentId))
+      .limit(1);
+
+    if (!department) {
+      throw new TenantOwnershipError(400, 'Selected department does not exist.');
+    }
+    if (department.organisationId !== organisationId) {
+      throw new TenantOwnershipError(
+        403,
+        'Access denied: selected department belongs to another organisation.'
+      );
+    }
+    if (
+      expectedBranchId !== undefined &&
+      expectedBranchId !== null &&
+      department.branchId !== null &&
+      department.branchId !== expectedBranchId
+    ) {
+      throw new TenantOwnershipError(
+        400,
+        'Selected department does not belong to the selected branch.'
+      );
+    }
+    return department;
+  } catch (error) {
+    if (error instanceof TenantOwnershipError) throw error;
+    console.error('Failed to verify department ownership:', error);
+    throw new Error('Failed to verify department.', { cause: error });
+  }
+}
+
+export async function assertMembershipInOrg(organisationId: number, membershipId: number) {
+  try {
+    const [membership] = await db
+      .select()
+      .from(organisationMemberships)
+      .where(eq(organisationMemberships.id, membershipId))
+      .limit(1);
+
+    if (!membership) return null;
+    if (membership.organisationId !== organisationId) {
+      throw new TenantOwnershipError(
+        403,
+        'Access denied: target membership belongs to another organisation.'
+      );
+    }
+    return membership;
+  } catch (error) {
+    if (error instanceof TenantOwnershipError) throw error;
+    console.error('Failed to verify membership ownership:', error);
+    throw new Error('Failed to verify membership.', { cause: error });
+  }
+}
+
+export function isInvitationExpired(createdAt: Date | string, now: Date = new Date()): boolean {
+  const createdMs = createdAt instanceof Date ? createdAt.getTime() : new Date(createdAt).getTime();
+  if (!Number.isFinite(createdMs)) return true;
+  return now.getTime() - createdMs > INVITATION_TTL_MS;
+}
+
+export function validateInvitationRecord(
+  invitation: {
+    id: number;
+    organisationId: number;
+    userId: number | null;
+    invitedEmail: string;
+    status: string;
+    createdAt: Date | string;
+  },
+  options: {
+    verifiedEmail: string;
+    emailVerified: boolean;
+    expectedOrganisationId?: number;
+    now?: Date;
+  }
+): void {
+  if (options.emailVerified !== true) {
+    throw new InvitationValidationError(
+      403,
+      'Verified email address is required before accepting an invitation.'
+    );
+  }
+
+  const normalizedEmail = options.verifiedEmail.trim().toLowerCase();
+  if (!normalizedEmail || !normalizedEmail.includes('@') || normalizedEmail.endsWith('.asetra.local')) {
+    throw new InvitationValidationError(403, 'A verified email address is required.');
+  }
+
+  if (
+    options.expectedOrganisationId !== undefined &&
+    invitation.organisationId !== options.expectedOrganisationId
+  ) {
+    throw new InvitationValidationError(
+      403,
+      'Access denied: invitation belongs to another organisation.'
+    );
+  }
+
+  if (invitation.invitedEmail.trim().toLowerCase() !== normalizedEmail) {
+    throw new InvitationValidationError(
+      403,
+      'Access denied: invitation email does not match your verified account email.'
+    );
+  }
+
+  if (invitation.userId !== null || invitation.status === 'active') {
+    throw new InvitationValidationError(409, 'Invitation has already been accepted or used.');
+  }
+
+  if (invitation.status === 'cancelled') {
+    throw new InvitationValidationError(400, 'Invitation has been cancelled.');
+  }
+
+  if (invitation.status === 'suspended') {
+    throw new InvitationValidationError(403, 'Invitation has been suspended.');
+  }
+
+  if (invitation.status === 'expired') {
+    throw new InvitationValidationError(400, 'Invitation has expired.');
+  }
+
+  if (invitation.status !== 'invited') {
+    throw new InvitationValidationError(400, 'Invitation is no longer valid.');
+  }
+
+  if (isInvitationExpired(invitation.createdAt, options.now ?? new Date())) {
+    throw new InvitationValidationError(400, 'Invitation has expired.');
+  }
+}
+
+export function buildLinkInvitationsQuery(input: {
+  userId: number;
+  normalizedEmail: string;
+  fullName?: string;
+  organisationId?: number;
+  invitationId?: number;
+  now?: Date;
+}) {
+  const now = input.now ?? new Date();
+  const cutoffDate = new Date(now.getTime() - INVITATION_TTL_MS);
+
+  const conditions = [
+    sql`LOWER(${organisationMemberships.invitedEmail}) = ${input.normalizedEmail}`,
+    eq(organisationMemberships.status, 'invited'),
+    isNull(organisationMemberships.userId),
+    gte(organisationMemberships.createdAt, cutoffDate),
+  ];
+
+  if (input.organisationId !== undefined) {
+    conditions.push(eq(organisationMemberships.organisationId, input.organisationId));
+  }
+
+  if (input.invitationId !== undefined) {
+    conditions.push(eq(organisationMemberships.id, input.invitationId));
+  }
+
+  return db
+    .update(organisationMemberships)
+    .set({
+      userId: input.userId,
+      fullName: input.fullName || undefined,
+      status: 'active',
+      updatedAt: now,
+    })
+    .where(and(...conditions))
+    .returning();
+}
+
+export async function linkPendingInvitations(input: {
+  userId: number;
+  email: string;
+  emailVerified: boolean;
+  fullName?: string;
+  organisationId?: number;
+  invitationId?: number;
+  now?: Date;
+}) {
+  if (input.emailVerified !== true) {
+    throw new InvitationValidationError(
+      403,
+      'Verified email address is required before accepting an invitation.'
+    );
+  }
+
+  const normalizedEmail = input.email.trim().toLowerCase();
+  if (!normalizedEmail || !normalizedEmail.includes('@') || normalizedEmail.endsWith('.asetra.local')) {
+    throw new InvitationValidationError(403, 'A verified email address is required.');
+  }
+
+  const now = input.now ?? new Date();
+
+  if (input.invitationId !== undefined) {
+    const [invitation] = await db
+      .select()
+      .from(organisationMemberships)
+      .where(eq(organisationMemberships.id, input.invitationId))
+      .limit(1);
+
+    if (!invitation) {
+      throw new InvitationValidationError(404, 'Invitation not found.');
+    }
+
+    validateInvitationRecord(invitation, {
+      verifiedEmail: normalizedEmail,
+      emailVerified: input.emailVerified,
+      expectedOrganisationId: input.organisationId,
+      now,
+    });
+
+    const linked = await buildLinkInvitationsQuery({
+      userId: input.userId,
+      normalizedEmail,
+      fullName: input.fullName,
+      organisationId: input.organisationId,
+      invitationId: input.invitationId,
+      now,
+    });
+
+    if (linked.length === 0) {
+      throw new InvitationValidationError(409, 'Invitation could not be linked.');
+    }
+
+    return linked;
+  }
+
+  return await buildLinkInvitationsQuery({
+    userId: input.userId,
+    normalizedEmail,
+    fullName: input.fullName,
+    organisationId: input.organisationId,
+    now,
+  });
+}
+
+export async function upsertUserByUid(
+  uid: string,
+  email: string,
+  fullName: string,
+  avatarUrl: string,
+  options: {
+    emailVerified?: boolean;
+    organisationId?: number;
+    skipInvitationLinking?: boolean;
+  } = {}
+) {
   try {
     const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || !normalizedEmail.includes('@') || normalizedEmail.endsWith('.asetra.local')) {
+      throw new InvitationValidationError(403, 'A verified email address is required.');
+    }
+
     const [user] = await db
       .insert(users)
       .values({
@@ -37,27 +429,24 @@ export async function upsertUserByUid(uid: string, email: string, fullName: stri
       })
       .returning();
 
-    // Link any pending invitations for this email address
-    if (user && normalizedEmail) {
-      await db
-        .update(organisationMemberships)
-        .set({
-          userId: user.id,
-          fullName: user.fullName || undefined,
-          status: 'active',
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            sql`LOWER(${organisationMemberships.invitedEmail}) = ${normalizedEmail}`,
-            sql`${organisationMemberships.userId} IS NULL`
-          )
-        );
+    // Only link pending invitations when Firebase verified the email and status is strictly 'invited'
+    if (user && options.emailVerified === true && !options.skipInvitationLinking) {
+      await linkPendingInvitations({
+        userId: user.id,
+        email: normalizedEmail,
+        emailVerified: true,
+        fullName: user.fullName || undefined,
+        organisationId: options.organisationId,
+      });
     }
 
     return user;
   } catch (error) {
-    console.error('Failed to upsert user:', error);
+    if (error instanceof InvitationValidationError) throw error;
+    const code = typeof (error as { code?: unknown })?.code === 'string'
+      ? (error as { code: string }).code
+      : 'unknown';
+    console.error(`Failed to upsert user (${code}).`);
     throw new Error('Failed to synchronize user account.', { cause: error });
   }
 }
@@ -342,6 +731,71 @@ export async function generateNextAssetCode(organisationId: number, prefix: stri
   }
 }
 
+export function buildAssetsQuery(
+  organisationId: number,
+  filters: {
+    search?: string;
+    categoryId?: number;
+    branchId?: number;
+    departmentId?: number;
+    status?: string;
+    condition?: string;
+  }
+) {
+  const conditions = [eq(assets.organisationId, organisationId)];
+
+  if (filters.categoryId) conditions.push(eq(assets.categoryId, filters.categoryId));
+  if (filters.branchId) conditions.push(eq(assets.branchId, filters.branchId));
+  if (filters.departmentId) conditions.push(eq(assets.departmentId, filters.departmentId));
+  if (filters.status) conditions.push(eq(assets.status, filters.status));
+  if (filters.condition) conditions.push(eq(assets.condition, filters.condition));
+
+  if (filters.search && filters.search.trim()) {
+    const pattern = `%${filters.search.trim()}%`;
+    conditions.push(
+      or(
+        ilike(assets.assetCode, pattern),
+        ilike(assets.name, pattern),
+        ilike(assets.serialNumber, pattern),
+        ilike(assets.manufacturer, pattern),
+        ilike(assets.model, pattern),
+        ilike(assets.custodianName, pattern),
+        ilike(assets.room, pattern)
+      )!
+    );
+  }
+
+  return db
+    .select({
+      asset: assets,
+      categoryName: assetCategories.name,
+      categoryCode: assetCategories.code,
+      branchName: branches.name,
+      branchCode: branches.code,
+      buildingName: buildings.name,
+      departmentName: departments.name,
+    })
+    .from(assets)
+    .leftJoin(
+      assetCategories,
+      and(eq(assets.categoryId, assetCategories.id), eq(assetCategories.organisationId, organisationId))
+    )
+    .leftJoin(
+      branches,
+      and(eq(assets.branchId, branches.id), eq(branches.organisationId, organisationId))
+    )
+    .leftJoin(
+      buildings,
+      and(eq(assets.buildingId, buildings.id), eq(buildings.organisationId, organisationId))
+    )
+    .leftJoin(
+      departments,
+      and(eq(assets.departmentId, departments.id), eq(departments.organisationId, organisationId))
+    )
+    .where(and(...conditions))
+    .orderBy(desc(assets.createdAt));
+}
+
 export async function queryAssets(
   organisationId: number,
   filters: {
@@ -354,73 +808,48 @@ export async function queryAssets(
   }
 ) {
   try {
-    const conditions = [eq(assets.organisationId, organisationId)];
-
-    if (filters.categoryId) conditions.push(eq(assets.categoryId, filters.categoryId));
-    if (filters.branchId) conditions.push(eq(assets.branchId, filters.branchId));
-    if (filters.departmentId) conditions.push(eq(assets.departmentId, filters.departmentId));
-    if (filters.status) conditions.push(eq(assets.status, filters.status));
-    if (filters.condition) conditions.push(eq(assets.condition, filters.condition));
-
-    if (filters.search && filters.search.trim()) {
-      const pattern = `%${filters.search.trim()}%`;
-      conditions.push(
-        or(
-          ilike(assets.assetCode, pattern),
-          ilike(assets.name, pattern),
-          ilike(assets.serialNumber, pattern),
-          ilike(assets.manufacturer, pattern),
-          ilike(assets.model, pattern),
-          ilike(assets.custodianName, pattern),
-          ilike(assets.room, pattern)
-        )!
-      );
-    }
-
-    const rows = await db
-      .select({
-        asset: assets,
-        categoryName: assetCategories.name,
-        categoryCode: assetCategories.code,
-        branchName: branches.name,
-        branchCode: branches.code,
-        buildingName: buildings.name,
-        departmentName: departments.name,
-      })
-      .from(assets)
-      .leftJoin(assetCategories, eq(assets.categoryId, assetCategories.id))
-      .leftJoin(branches, eq(assets.branchId, branches.id))
-      .leftJoin(buildings, eq(assets.buildingId, buildings.id))
-      .leftJoin(departments, eq(assets.departmentId, departments.id))
-      .where(and(...conditions))
-      .orderBy(desc(assets.createdAt));
-
-    return rows;
+    return await buildAssetsQuery(organisationId, filters);
   } catch (error) {
     console.error('Failed to query assets:', error);
     throw new Error('Failed to fetch asset register.', { cause: error });
   }
 }
 
+export function buildAssetDetailQuery(organisationId: number, assetId: number) {
+  return db
+    .select({
+      asset: assets,
+      categoryName: assetCategories.name,
+      categoryCode: assetCategories.code,
+      branchName: branches.name,
+      branchCode: branches.code,
+      buildingName: buildings.name,
+      departmentName: departments.name,
+    })
+    .from(assets)
+    .leftJoin(
+      assetCategories,
+      and(eq(assets.categoryId, assetCategories.id), eq(assetCategories.organisationId, organisationId))
+    )
+    .leftJoin(
+      branches,
+      and(eq(assets.branchId, branches.id), eq(branches.organisationId, organisationId))
+    )
+    .leftJoin(
+      buildings,
+      and(eq(assets.buildingId, buildings.id), eq(buildings.organisationId, organisationId))
+    )
+    .leftJoin(
+      departments,
+      and(eq(assets.departmentId, departments.id), eq(departments.organisationId, organisationId))
+    )
+    .where(and(eq(assets.organisationId, organisationId), eq(assets.id, assetId)))
+    .limit(1);
+}
+
 export async function getAssetDetails(organisationId: number, assetId: number) {
   try {
-    const [row] = await db
-      .select({
-        asset: assets,
-        categoryName: assetCategories.name,
-        categoryCode: assetCategories.code,
-        branchName: branches.name,
-        branchCode: branches.code,
-        buildingName: buildings.name,
-        departmentName: departments.name,
-      })
-      .from(assets)
-      .leftJoin(assetCategories, eq(assets.categoryId, assetCategories.id))
-      .leftJoin(branches, eq(assets.branchId, branches.id))
-      .leftJoin(buildings, eq(assets.buildingId, buildings.id))
-      .leftJoin(departments, eq(assets.departmentId, departments.id))
-      .where(and(eq(assets.organisationId, organisationId), eq(assets.id, assetId)))
-      .limit(1);
+    const [row] = await buildAssetDetailQuery(organisationId, assetId);
 
     if (!row) return null;
 

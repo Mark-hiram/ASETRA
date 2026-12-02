@@ -1,6 +1,12 @@
 import type { NextFunction, Request, Response } from 'express';
+import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { getOrganisationById, getOrganisationMembership, upsertUserByUid } from '../db/queries.ts';
+import {
+  InvitationValidationError,
+  getOrganisationById,
+  getOrganisationMembership,
+  upsertUserByUid,
+} from '../db/queries.ts';
 import { hasPermission } from '../shared/asetra.ts';
 import type { Permission } from '../shared/asetra.ts';
 
@@ -32,91 +38,198 @@ export interface AuthRequest extends Request {
   orgContext?: OrganisationContext;
 }
 
-export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    return;
-  }
+export interface AuthMiddlewareDeps {
+  verifyIdToken: (token: string, checkRevoked?: boolean) => Promise<DecodedIdToken>;
+  upsertUserByUid: typeof upsertUserByUid;
+  getOrganisationById: typeof getOrganisationById;
+  getOrganisationMembership: typeof getOrganisationMembership;
+}
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Authentication token is missing.' });
-    return;
-  }
-
-  try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    const email = decoded.email || `${decoded.uid}@users.asetra.local`;
-    const fullName = typeof decoded.name === 'string' ? decoded.name : '';
-    const avatarUrl = typeof decoded.picture === 'string' ? decoded.picture : '';
-
-    const dbUser = await upsertUserByUid(decoded.uid, email, fullName, avatarUrl);
-    req.authUser = {
-      id: dbUser.id,
-      uid: dbUser.uid,
-      email: dbUser.email,
-      fullName: dbUser.fullName,
-      avatarUrl: dbUser.avatarUrl,
-      isPlatformSuperAdmin: dbUser.isPlatformSuperAdmin,
-    };
-    next();
-  } catch (error) {
-    console.error('Firebase token verification failed:', error);
-    res.status(401).json({ error: 'Invalid or expired authentication session.' });
-  }
+const defaultAuthDeps: AuthMiddlewareDeps = {
+  verifyIdToken: (token: string, checkRevoked = true) => adminAuth.verifyIdToken(token, checkRevoked),
+  upsertUserByUid,
+  getOrganisationById,
+  getOrganisationMembership,
 };
 
-export const requireOrgContext = async (req: AuthRequest, res: Response, next: NextFunction) => {
-  if (!req.authUser) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
+function parseActiveOrgScope(rawHeader: string | string[] | undefined): {
+  organisationId?: number;
+  skipInvitationLinking: boolean;
+} {
+  const headerVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  if (headerVal === undefined || String(headerVal).trim() === '') {
+    return { organisationId: undefined, skipInvitationLinking: false };
   }
-
-  const rawOrgId = req.headers['x-organisation-id'];
-  const orgIdStr = Array.isArray(rawOrgId) ? rawOrgId[0] : rawOrgId;
-  const organisationId = Number(orgIdStr);
-
-  if (!orgIdStr || !Number.isInteger(organisationId) || organisationId <= 0) {
-    res.status(400).json({ error: 'Valid X-Organisation-Id header is required.' });
-    return;
+  const parsed = Number(headerVal);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    return { organisationId: undefined, skipInvitationLinking: true };
   }
+  return { organisationId: parsed, skipInvitationLinking: false };
+}
 
-  try {
-    if (req.authUser.isPlatformSuperAdmin) {
-      const org = await getOrganisationById(organisationId);
-      if (!org) {
-        res.status(404).json({ error: 'Organisation not found.' });
-        return;
-      }
-      req.orgContext = {
-        organisation: org,
-        role: 'platform_super_admin',
-        membershipId: null,
-      };
-      next();
+export function createRequireAuth(overrides: Partial<AuthMiddlewareDeps> = {}) {
+  const deps: AuthMiddlewareDeps = { ...defaultAuthDeps, ...overrides };
+
+  return async (req: AuthRequest, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
       return;
     }
 
-    const membershipRow = await getOrganisationMembership(organisationId, req.authUser.id);
-    if (!membershipRow) {
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token) {
+      res.status(401).json({ error: 'Authentication token is missing.' });
+      return;
+    }
+
+    let decoded: DecodedIdToken;
+    try {
+      try {
+        decoded = await deps.verifyIdToken(token, true);
+      } catch (revokedCheckError: unknown) {
+        const revokedCheckCode =
+          typeof (revokedCheckError as { code?: unknown })?.code === 'string'
+            ? (revokedCheckError as { code: string }).code
+            : '';
+
+        if (
+          revokedCheckCode === 'auth/internal-error' ||
+          revokedCheckCode === 'auth/insufficient-permission'
+        ) {
+          decoded = await deps.verifyIdToken(token, false);
+        } else {
+          throw revokedCheckError;
+        }
+      }
+    } catch (error: unknown) {
+      const code =
+        typeof (error as { code?: unknown })?.code === 'string'
+          ? (error as { code: string }).code
+          : 'auth/invalid-token';
+      console.warn(`Firebase token verification rejected (${code}).`);
+
+      if (code === 'auth/id-token-revoked') {
+        res.status(401).json({
+          error: 'Authentication session has been revoked. Please sign in again.',
+        });
+        return;
+      }
+      if (code === 'auth/id-token-expired') {
+        res.status(401).json({
+          error: 'Authentication session has expired. Please sign in again.',
+        });
+        return;
+      }
+      if (code === 'auth/user-disabled') {
+        res.status(401).json({ error: 'User account has been disabled.' });
+        return;
+      }
+      res.status(401).json({ error: 'Invalid or expired authentication session.' });
+      return;
+    }
+
+    // Never trust client-supplied email headers/bodies; strictly use the verified token email
+    const verifiedEmail =
+      typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
+    if (!verifiedEmail || decoded.email_verified !== true) {
       res.status(403).json({
-        error: 'Access denied: you are not an active member of this organisation.',
+        error: 'Verified email address is required. Please verify your email and sign in again.',
       });
       return;
     }
 
-    req.orgContext = {
-      organisation: membershipRow.organisation,
-      role: membershipRow.membership.role,
-      membershipId: membershipRow.membership.id,
-    };
-    next();
-  } catch (error) {
-    console.error('Tenant context check failed:', error);
-    res.status(500).json({ error: 'Unable to verify organisation access.' });
-  }
-};
+    const fullName = typeof decoded.name === 'string' ? decoded.name : '';
+    const avatarUrl = typeof decoded.picture === 'string' ? decoded.picture : '';
+    const { organisationId, skipInvitationLinking } = parseActiveOrgScope(
+      req.headers['x-organisation-id']
+    );
+
+    try {
+      const dbUser = await deps.upsertUserByUid(decoded.uid, verifiedEmail, fullName, avatarUrl, {
+        emailVerified: true,
+        organisationId,
+        skipInvitationLinking,
+      });
+
+      req.authUser = {
+        id: dbUser.id,
+        uid: dbUser.uid,
+        email: dbUser.email,
+        fullName: dbUser.fullName,
+        avatarUrl: dbUser.avatarUrl,
+        isPlatformSuperAdmin: dbUser.isPlatformSuperAdmin,
+      };
+      next();
+    } catch (error: unknown) {
+      if (error instanceof InvitationValidationError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      console.error('Failed to establish authenticated user session.');
+      res.status(500).json({ error: 'Unable to establish authenticated session.' });
+    }
+  };
+}
+
+export const requireAuth = createRequireAuth();
+
+export function createRequireOrgContext(overrides: Partial<AuthMiddlewareDeps> = {}) {
+  const deps: AuthMiddlewareDeps = { ...defaultAuthDeps, ...overrides };
+
+  return async (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.authUser) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const rawOrgId = req.headers['x-organisation-id'];
+    const orgIdStr = Array.isArray(rawOrgId) ? rawOrgId[0] : rawOrgId;
+    const organisationId = Number(orgIdStr);
+
+    if (!orgIdStr || !Number.isInteger(organisationId) || organisationId <= 0) {
+      res.status(400).json({ error: 'Valid X-Organisation-Id header is required.' });
+      return;
+    }
+
+    try {
+      if (req.authUser.isPlatformSuperAdmin) {
+        const org = await deps.getOrganisationById(organisationId);
+        if (!org) {
+          res.status(404).json({ error: 'Organisation not found.' });
+          return;
+        }
+        req.orgContext = {
+          organisation: org,
+          role: 'platform_super_admin',
+          membershipId: null,
+        };
+        next();
+        return;
+      }
+
+      const membershipRow = await deps.getOrganisationMembership(organisationId, req.authUser.id);
+      if (!membershipRow) {
+        res.status(403).json({
+          error: 'Access denied: you are not an active member of this organisation.',
+        });
+        return;
+      }
+
+      req.orgContext = {
+        organisation: membershipRow.organisation,
+        role: membershipRow.membership.role,
+        membershipId: membershipRow.membership.id,
+      };
+      next();
+    } catch {
+      console.error('Tenant context check failed.');
+      res.status(500).json({ error: 'Unable to verify organisation access.' });
+    }
+  };
+}
+
+export const requireOrgContext = createRequireOrgContext();
 
 export const requirePermission = (permission: Permission) => {
   return (req: AuthRequest, res: Response, next: NextFunction) => {

@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, Edit3, ExternalLink, Printer, QrCode, Search, X } from 'lucide-react';
+import { AlertTriangle, ClipboardCheck, Download, Edit3, ExternalLink, Printer, QrCode, Search, UserCheck, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { ASSET_CONDITIONS, ASSET_STATUSES, hasPermission } from '../shared/asetra';
 import type {
+  AssetAccountabilityHistoryPayload,
   AssetCategory,
   AssetEventItem,
   AssetListRow,
+  AssetMaintenanceHistoryPayload,
   AssetRecord,
   Branch,
   Building,
@@ -18,6 +20,9 @@ interface AssetsViewProps {
   onRegisterModalHandled?: () => void;
   selectedAssetIdExternal?: number | null;
   onClearExternalSelection?: () => void;
+  onReportFault?: (assetId: number) => void;
+  onAssignAsset?: (assetId: number) => void;
+  onVerifyAsset?: (assetId: number) => void;
 }
 
 interface QrPayload {
@@ -55,6 +60,9 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
   onRegisterModalHandled,
   selectedAssetIdExternal,
   onClearExternalSelection,
+  onReportFault,
+  onAssignAsset,
+  onVerifyAsset,
 }) => {
   const { activeOrg, getToken } = useAuth();
   const [rows, setRows] = useState<AssetListRow[]>([]);
@@ -76,6 +84,11 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
   const [editingAsset, setEditingAsset] = useState<AssetRecord | null>(null);
   const [detailRow, setDetailRow] = useState<AssetListRow | null>(null);
   const [detailEvents, setDetailEvents] = useState<AssetEventItem[]>([]);
+  const [detailMaintHistory, setDetailMaintHistory] = useState<AssetMaintenanceHistoryPayload | null>(
+    null
+  );
+  const [detailAccountability, setDetailAccountability] =
+    useState<AssetAccountabilityHistoryPayload | null>(null);
   const [qrPayload, setQrPayload] = useState<QrPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
@@ -83,6 +96,9 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
   const currency = activeOrg?.organisation.currency || 'USD';
   const canCreate = hasPermission(activeOrg?.role, 'assets:create');
   const canUpdate = hasPermission(activeOrg?.role, 'assets:update');
+  const canReportFault = hasPermission(activeOrg?.role, 'faults:create');
+  const canAssignAsset = hasPermission(activeOrg?.role, 'assignments:manage');
+  const canVerifyAsset = hasPermission(activeOrg?.role, 'audits:verify');
 
   const loadMetadata = useCallback(async () => {
     if (!orgId) return;
@@ -146,9 +162,11 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
       if (!orgId) return;
       setDetailLoading(true);
       setQrPayload(null);
+      setDetailMaintHistory(null);
+      setDetailAccountability(null);
       try {
         const token = await getToken();
-        const [detailRes, qrRes] = await Promise.all([
+        const [detailRes, qrRes, maintRes, accRes] = await Promise.all([
           apiRequest<AssetListRow & { events: AssetEventItem[] }>(`/api/assets/${assetId}`, {
             token,
             organisationId: orgId,
@@ -157,10 +175,23 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
             token,
             organisationId: orgId,
           }),
+          apiRequest<AssetMaintenanceHistoryPayload>(`/api/maintenance/assets/${assetId}/history`, {
+            token,
+            organisationId: orgId,
+          }).catch(() => null),
+          apiRequest<AssetAccountabilityHistoryPayload>(
+            `/api/accountability/assets/${assetId}/history`,
+            {
+              token,
+              organisationId: orgId,
+            }
+          ).catch(() => null),
         ]);
         setDetailRow(detailRes);
         setDetailEvents(detailRes.events);
         setQrPayload(qrRes);
+        setDetailMaintHistory(maintRes);
+        setDetailAccountability(accRes);
       } catch (err: any) {
         setError(err?.message || 'Failed to load asset details.');
       } finally {
@@ -393,7 +424,58 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
                   {detailRow?.asset.name || 'Loading asset record'}
                 </h2>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {canAssignAsset && onAssignAsset && detailRow && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = detailRow.asset.id;
+                      setDetailRow(null);
+                      setQrPayload(null);
+                      setDetailMaintHistory(null);
+                      setDetailAccountability(null);
+                      onAssignAsset(targetId);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 rounded-md hover:bg-teal-100 cursor-pointer"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>Assign / Handover</span>
+                  </button>
+                )}
+                {canVerifyAsset && onVerifyAsset && detailRow && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = detailRow.asset.id;
+                      setDetailRow(null);
+                      setQrPayload(null);
+                      setDetailMaintHistory(null);
+                      setDetailAccountability(null);
+                      onVerifyAsset(targetId);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F1E36] bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer"
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    <span>Physical Verify</span>
+                  </button>
+                )}
+                {canReportFault && onReportFault && detailRow && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = detailRow.asset.id;
+                      setDetailRow(null);
+                      setQrPayload(null);
+                      setDetailMaintHistory(null);
+                      setDetailAccountability(null);
+                      onReportFault(targetId);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 cursor-pointer"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>Report Fault</span>
+                  </button>
+                )}
                 {canUpdate && detailRow && (
                   <button
                     type="button"
@@ -412,6 +494,8 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
                   onClick={() => {
                     setDetailRow(null);
                     setQrPayload(null);
+                    setDetailMaintHistory(null);
+                    setDetailAccountability(null);
                   }}
                   aria-label="Close detail drawer"
                   className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 cursor-pointer"
@@ -593,6 +677,181 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
                     </div>
                   )}
 
+                  {/* Maintenance & Repair History */}
+                  {detailMaintHistory && (
+                    <div className="border-t border-slate-200 pt-5 no-print space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-[#0F1E36]">
+                          Maintenance & Repair History
+                        </h3>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-600">
+                          {detailMaintHistory.totals.workOrderCount} WOs ·{' '}
+                          {detailMaintHistory.totals.faultCount} Faults ·{' '}
+                          {detailMaintHistory.totals.totalDowntimeHours.toFixed(1)}h Downtime ·{' '}
+                          {currency} {detailMaintHistory.totals.totalMaintenanceCost.toFixed(2)}
+                        </div>
+                      </div>
+
+                      {detailMaintHistory.history.length === 0 ? (
+                        <p className="text-xs text-slate-500">
+                          No maintenance, fault, or repair history recorded for this asset yet.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 border border-slate-200 rounded-md">
+                          {detailMaintHistory.history.map((item) => (
+                            <div key={item.id} className="p-3 text-xs space-y-1">
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="font-medium text-slate-900">{item.summary}</div>
+                                <span className="font-mono tabular-nums text-slate-400 shrink-0 text-[11px]">
+                                  {new Date(item.occurredAt).toLocaleDateString()}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                                {item.reportedByName && <span>Reported: {item.reportedByName}</span>}
+                                {item.assignedByName && <span>Assigned: {item.assignedByName}</span>}
+                                {item.performedByName && (
+                                  <span>Performed: {item.performedByName}</span>
+                                )}
+                                {item.approvedByName && <span>Approved: {item.approvedByName}</span>}
+                                {Number(item.downtimeHours) > 0 && (
+                                  <span className="font-mono">Downtime: {item.downtimeHours}h</span>
+                                )}
+                                {Number(item.totalCost) > 0 && (
+                                  <span className="font-mono text-[#0F1E36] font-medium">
+                                    Cost: {currency} {item.totalCost}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Accountability, Custody & Audit History */}
+                  {detailAccountability && (
+                    <div className="border-t border-slate-200 pt-5 no-print space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-[#0F1E36]">
+                          Accountability, Custody & Audit History
+                        </h3>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-600">
+                          {detailAccountability.assignments.length} Assignments ·{' '}
+                          {detailAccountability.transfers.length} Transfers ·{' '}
+                          {detailAccountability.verifications.length} Verifications ·{' '}
+                          {detailAccountability.findings.length} Findings
+                        </div>
+                      </div>
+
+                      {detailAccountability.assignments.length === 0 &&
+                      detailAccountability.transfers.length === 0 &&
+                      detailAccountability.verifications.length === 0 &&
+                      detailAccountability.findings.length === 0 ? (
+                        <p className="text-xs text-slate-500">
+                          No custody assignments, transfers, physical verifications, or audit findings recorded for this asset yet.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 border border-slate-200 rounded-md">
+                          {detailAccountability.assignments.slice(0, 6).map((a) => (
+                            <div key={`assign-${a.id}`} className="p-3 text-xs space-y-1">
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="font-medium text-slate-900">
+                                  <span className="font-mono text-teal-700 mr-1.5">
+                                    {a.assignmentCode}
+                                  </span>
+                                  Custody ({a.assignmentType.replace('_', ' ')}):{' '}
+                                  {a.custodianName}
+                                </div>
+                                <span className="font-mono tabular-nums text-slate-400 shrink-0 text-[11px]">
+                                  {a.assignedDate}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                                <span>Status: {a.status}</span>
+                                <span>Ack: {a.acknowledgementStatus}</span>
+                                <span>Issued by: {a.issuingOfficerName}</span>
+                                {a.expectedReturnDate && (
+                                  <span>Expected return: {a.expectedReturnDate}</span>
+                                )}
+                                {a.returnedDate && (
+                                  <span>
+                                    Returned: {a.returnedDate} ({a.conditionOnReturn || 'n/a'})
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+
+                          {detailAccountability.transfers.slice(0, 4).map((t) => (
+                            <div key={`transfer-${t.id}`} className="p-3 text-xs space-y-1">
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="font-medium text-slate-900">
+                                  <span className="font-mono text-teal-700 mr-1.5">
+                                    {t.transferCode}
+                                  </span>
+                                  Transfer: {t.fromLocationSummary || 'Origin'} →{' '}
+                                  {t.toLocationSummary || 'Destination'}
+                                </div>
+                                <span className="font-mono tabular-nums text-slate-400 shrink-0 text-[11px]">
+                                  {new Date(t.createdAt).toLocaleDateString()}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                                <span>Status: {t.status}</span>
+                                <span>Requested by: {t.requestedByName}</span>
+                                {t.approvedByName && <span>Approved by: {t.approvedByName}</span>}
+                                {t.receivedByName && <span>Received by: {t.receivedByName}</span>}
+                              </div>
+                            </div>
+                          ))}
+
+                          {detailAccountability.verifications.slice(0, 4).map((v) => (
+                            <div key={`verify-${v.id}`} className="p-3 text-xs space-y-1">
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="font-medium text-slate-900">
+                                  <span className="font-mono text-teal-700 mr-1.5">
+                                    {v.verificationCode}
+                                  </span>
+                                  Physical Check: {v.verificationOutcome.replace('_', ' ')}
+                                </div>
+                                <span className="font-mono tabular-nums text-slate-400 shrink-0 text-[11px]">
+                                  {v.verifiedDate}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                                <span>By: {v.verifiedByName}</span>
+                                <span>Method: {v.verificationMethod}</span>
+                                {v.observedCondition && (
+                                  <span>Condition: {v.observedCondition}</span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+
+                          {detailAccountability.findings.slice(0, 4).map((f) => (
+                            <div key={`finding-${f.id}`} className="p-3 text-xs space-y-1">
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="font-medium text-red-800">
+                                  <span className="font-mono mr-1.5">{f.findingCode}</span>
+                                  Finding ({f.severity}): {f.title}
+                                </div>
+                                <span className="font-mono tabular-nums text-slate-400 shrink-0 text-[11px]">
+                                  {f.status.replace('_', ' ')}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                                <span>Reported by: {f.reportedByName}</span>
+                                {f.assignedToName && <span>Assigned: {f.assignedToName}</span>}
+                                {f.approvedByName && <span>Closed by: {f.approvedByName}</span>}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Lifecycle History */}
                   <div className="border-t border-slate-200 pt-5 no-print">
                     <h3 className="text-sm font-semibold text-[#0F1E36]">Asset Lifecycle History</h3>
@@ -697,6 +956,7 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isTechnicianEdit = Boolean(editingAsset && activeOrg?.role === 'technician');
   const selectedCategory = categories.find((c) => String(c.id) === categoryId);
   const filteredBuildings = branchId
     ? buildings.filter((b) => String(b.branchId) === branchId)
@@ -714,30 +974,37 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
     setSubmitting(true);
     try {
       const token = await getToken();
-      const payload = {
-        assetCode: assetCode.trim() || undefined,
-        name,
-        categoryId: Number(categoryId),
-        description,
-        serialNumber,
-        manufacturer,
-        model,
-        purchaseDate,
-        purchaseCost,
-        supplierName,
-        warrantyExpiryDate,
-        branchId: branchId ? Number(branchId) : null,
-        buildingId: buildingId ? Number(buildingId) : null,
-        departmentId: departmentId ? Number(departmentId) : null,
-        floor,
-        room,
-        custodianName,
-        custodianEmail,
-        condition,
-        status,
-        photoUrl,
-        documentUrl,
-      };
+      const payload = isTechnicianEdit
+        ? {
+            description,
+            condition,
+            status,
+            photoUrl,
+          }
+        : {
+            assetCode: assetCode.trim() || undefined,
+            name,
+            categoryId: Number(categoryId),
+            description,
+            serialNumber,
+            manufacturer,
+            model,
+            purchaseDate,
+            purchaseCost,
+            supplierName,
+            warrantyExpiryDate,
+            branchId: branchId ? Number(branchId) : null,
+            buildingId: buildingId ? Number(buildingId) : null,
+            departmentId: departmentId ? Number(departmentId) : null,
+            floor,
+            room,
+            custodianName,
+            custodianEmail,
+            condition,
+            status,
+            photoUrl,
+            documentUrl,
+          };
 
       const res = await apiRequest<{ asset: AssetRecord }>(
         editingAsset ? `/api/assets/${editingAsset.id}` : '/api/assets',
@@ -766,7 +1033,9 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               {editingAsset ? `Edit Asset ${editingAsset.assetCode}` : 'Register New Asset'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Leave Asset ID blank to auto-generate a unique structured ID and QR code.
+              {isTechnicianEdit
+                ? 'Technician access: only Status, Condition, Photo URL, and Description notes may be updated.'
+                : 'Leave Asset ID blank to auto-generate a unique structured ID and QR code.'}
             </p>
           </div>
           <button
@@ -792,10 +1061,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <input
                 type="text"
                 required
+                disabled={isTechnicianEdit}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Dell Latitude 5540 Workstation"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -805,10 +1075,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               </label>
               <input
                 type="text"
+                disabled={isTechnicianEdit}
                 value={assetCode}
                 onChange={(e) => setAssetCode(e.target.value.toUpperCase())}
                 placeholder="Auto-generated"
-                className="w-full px-3 py-2 text-sm font-mono uppercase border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm font-mono uppercase border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -816,9 +1087,10 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Category *</label>
               <select
                 required
+                disabled={isTechnicianEdit}
                 value={categoryId}
                 onChange={(e) => setCategoryId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               >
                 <option value="">Select category…</option>
                 {categories.map((c) => (
@@ -836,10 +1108,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <input
                 type="text"
                 required={Boolean(selectedCategory?.requiresSerialNumber)}
+                disabled={isTechnicianEdit}
                 value={serialNumber}
                 onChange={(e) => setSerialNumber(e.target.value)}
                 placeholder="Manufacturer S/N"
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -862,10 +1135,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Manufacturer</label>
               <input
                 type="text"
+                disabled={isTechnicianEdit}
                 value={manufacturer}
                 onChange={(e) => setManufacturer(e.target.value)}
                 placeholder="e.g. Dell, GE Healthcare"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -873,10 +1147,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Model</label>
               <input
                 type="text"
+                disabled={isTechnicianEdit}
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 placeholder="Model number"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -900,12 +1175,13 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Branch</label>
               <select
+                disabled={isTechnicianEdit}
                 value={branchId}
                 onChange={(e) => {
                   setBranchId(e.target.value);
                   setBuildingId('');
                 }}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               >
                 <option value="">Unassigned</option>
                 {branches.map((b) => (
@@ -919,9 +1195,10 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Building</label>
               <select
+                disabled={isTechnicianEdit}
                 value={buildingId}
                 onChange={(e) => setBuildingId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               >
                 <option value="">Unassigned</option>
                 {filteredBuildings.map((b) => (
@@ -935,9 +1212,10 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Department</label>
               <select
+                disabled={isTechnicianEdit}
                 value={departmentId}
                 onChange={(e) => setDepartmentId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               >
                 <option value="">Unassigned</option>
                 {departments.map((d) => (
@@ -952,10 +1230,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Floor</label>
               <input
                 type="text"
+                disabled={isTechnicianEdit}
                 value={floor}
                 onChange={(e) => setFloor(e.target.value)}
                 placeholder="e.g. 2nd Floor"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -963,10 +1242,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Room / Lab</label>
               <input
                 type="text"
+                disabled={isTechnicianEdit}
                 value={room}
                 onChange={(e) => setRoom(e.target.value)}
                 placeholder="e.g. Suite 204"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -976,10 +1256,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               </label>
               <input
                 type="text"
+                disabled={isTechnicianEdit}
                 value={custodianName}
                 onChange={(e) => setCustodianName(e.target.value)}
                 placeholder="Full name"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
           </div>
@@ -993,9 +1274,10 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
                 type="number"
                 min="0"
                 step="0.01"
+                disabled={isTechnicianEdit}
                 value={purchaseCost}
                 onChange={(e) => setPurchaseCost(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -1003,9 +1285,10 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Purchase Date</label>
               <input
                 type="date"
+                disabled={isTechnicianEdit}
                 value={purchaseDate}
                 onChange={(e) => setPurchaseDate(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -1015,9 +1298,10 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               </label>
               <input
                 type="date"
+                disabled={isTechnicianEdit}
                 value={warrantyExpiryDate}
                 onChange={(e) => setWarrantyExpiryDate(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -1025,10 +1309,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Supplier</label>
               <input
                 type="text"
+                disabled={isTechnicianEdit}
                 value={supplierName}
                 onChange={(e) => setSupplierName(e.target.value)}
                 placeholder="Vendor name"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -1038,10 +1323,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               </label>
               <input
                 type="email"
+                disabled={isTechnicianEdit}
                 value={custodianEmail}
                 onChange={(e) => setCustodianEmail(e.target.value)}
                 placeholder="staff@organisation.org"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
@@ -1064,10 +1350,11 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               </label>
               <input
                 type="url"
+                disabled={isTechnicianEdit}
                 value={documentUrl}
                 onChange={(e) => setDocumentUrl(e.target.value)}
                 placeholder="https://..."
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600 disabled:bg-slate-50 disabled:text-slate-500"
               />
             </div>
 
