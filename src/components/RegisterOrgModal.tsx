@@ -1,0 +1,316 @@
+import React, { useState } from 'react';
+import { X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { apiRequest } from '../lib/api';
+import { ORGANISATION_TYPES, SUBSCRIPTION_PLANS } from '../shared/asetra';
+
+interface RegisterOrgModalProps {
+  isOnboarding: boolean;
+  onClose?: () => void;
+}
+
+export const RegisterOrgModal: React.FC<RegisterOrgModalProps> = ({ isOnboarding, onClose }) => {
+  const { getToken, refreshSession, authUser, signOutUser } = useAuth();
+  const [name, setName] = useState('');
+  const [type, setType] = useState<string>('company');
+  const [registrationNumber, setRegistrationNumber] = useState('');
+  const [email, setEmail] = useState(authUser?.email || '');
+  const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [country, setCountry] = useState('');
+  const [currency, setCurrency] = useState('USD');
+  const [assetIdPrefix, setAssetIdPrefix] = useState('AST');
+  const [subscriptionPlan, setSubscriptionPlan] = useState('starter');
+  const [seedStarterStructure, setSeedStarterStructure] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+
+    try {
+      const token = await getToken();
+      const res = await apiRequest<{ organisation: { id: number } }>('/api/organisations', {
+        method: 'POST',
+        token,
+        body: {
+          name,
+          type,
+          registrationNumber,
+          email,
+          phone,
+          address,
+          country,
+          currency,
+          assetIdPrefix,
+          subscriptionPlan,
+          seedStarterStructure,
+        },
+      });
+      await refreshSession(res.organisation.id);
+      if (onClose) onClose();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to register organisation.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const formContent = (
+    <form onSubmit={handleSubmit} className="space-y-5">
+      {error && (
+        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-md text-sm text-red-800">
+          {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="sm:col-span-2">
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Organisation Name *
+          </label>
+          <input
+            type="text"
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. St. Jude Regional Hospital"
+            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Organisation Sector *
+          </label>
+          <select
+            value={type}
+            onChange={(e) => setType(e.target.value)}
+            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          >
+            {ORGANISATION_TYPES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Registration / Charter No.
+          </label>
+          <input
+            type="text"
+            value={registrationNumber}
+            onChange={(e) => setRegistrationNumber(e.target.value)}
+            placeholder="Optional official ID"
+            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Asset ID Prefix *
+          </label>
+          <input
+            type="text"
+            required
+            maxLength={6}
+            value={assetIdPrefix}
+            onChange={(e) => setAssetIdPrefix(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+            placeholder="AST"
+            className="w-full px-3 py-2 text-sm font-mono uppercase border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          />
+          <p className="mt-1 text-xs text-slate-500 font-mono">
+            Sample: {assetIdPrefix || 'AST'}-HQ-{new Date().getFullYear()}-0001
+          </p>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Reporting Currency *
+          </label>
+          <select
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value)}
+            className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          >
+            <option value="USD">USD ($)</option>
+            <option value="EUR">EUR (€)</option>
+            <option value="GBP">GBP (£)</option>
+            <option value="KES">KES (KSh)</option>
+            <option value="NGN">NGN (₦)</option>
+            <option value="ZAR">ZAR (R)</option>
+            <option value="CAD">CAD ($)</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Official Email
+          </label>
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="assets@organisation.org"
+            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Phone Number
+          </label>
+          <input
+            type="text"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder="+1 555 010 200"
+            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">Country</label>
+          <input
+            type="text"
+            value={country}
+            onChange={(e) => setCountry(e.target.value)}
+            placeholder="e.g. United Kingdom"
+            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Subscription Plan
+          </label>
+          <select
+            value={subscriptionPlan}
+            onChange={(e) => setSubscriptionPlan(e.target.value)}
+            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          >
+            {SUBSCRIPTION_PLANS.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label} ({p.assetLimit})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="sm:col-span-2">
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Headquarters Street Address
+          </label>
+          <input
+            type="text"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder="Street, suite, postal code"
+            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+          />
+        </div>
+      </div>
+
+      <label className="flex items-start gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-md cursor-pointer">
+        <input
+          type="checkbox"
+          checked={seedStarterStructure}
+          onChange={(e) => setSeedStarterStructure(e.target.checked)}
+          className="mt-0.5 h-4 w-4 text-teal-600 rounded border-slate-300"
+        />
+        <span className="text-xs text-slate-700 leading-relaxed">
+          <strong className="font-semibold text-slate-900 block">
+            Initialize starter branch, departments, and asset categories
+          </strong>
+          Creates Headquarters (HQ), Administration Block, 3 core departments (OPS, ICT, FIN), and
+          4 standard asset categories so you can register assets immediately.
+        </span>
+      </label>
+
+      <div className="flex items-center justify-end gap-3 pt-2">
+        {!isOnboarding && onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+          >
+            Cancel
+          </button>
+        )}
+        <button
+          type="submit"
+          disabled={submitting}
+          className="px-5 py-2.5 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+        >
+          {submitting ? 'Provisioning Tenant…' : 'Register Organisation'}
+        </button>
+      </div>
+    </form>
+  );
+
+  if (isOnboarding) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col">
+        <header className="bg-white border-b border-slate-200 px-6 h-16 flex items-center justify-between">
+          <div className="text-lg font-bold tracking-tight text-[#0F1E36] font-display">ASETRA</div>
+          <div className="flex items-center gap-4 text-sm">
+            <span className="text-slate-600 hidden sm:inline">{authUser?.email}</span>
+            <button
+              type="button"
+              onClick={signOutUser}
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 max-w-2xl w-full mx-auto px-6 py-12">
+          <div className="bg-white border border-slate-200 rounded-lg p-6 sm:p-8">
+            <p className="text-xs font-medium text-teal-700">Tenant Provisioning</p>
+            <h1 className="mt-1 text-2xl font-bold text-[#0F1E36]">
+              Register Your Organisation
+            </h1>
+            <p className="mt-2 text-sm text-slate-600">
+              Your account ({authUser?.email}) will be assigned as the{' '}
+              <span className="font-medium text-slate-900">Organisation Administrator</span> with
+              isolated data storage for your institution.
+            </p>
+            <div className="mt-6">{formContent}</div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white border border-slate-200 rounded-lg max-w-2xl w-full p-6 my-8">
+        <div className="flex items-center justify-between pb-4 border-b border-slate-200">
+          <div>
+            <h2 className="text-lg font-bold text-[#0F1E36]">Register New Organisation</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Creates a completely isolated tenant workspace in PostgreSQL.
+            </p>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close modal"
+              className="p-1.5 text-slate-500 hover:text-slate-800 rounded-md hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
+        </div>
+        <div className="mt-5">{formContent}</div>
+      </div>
+    </div>
+  );
+};

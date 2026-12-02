@@ -1,0 +1,6 @@
+{
+  "name": "ASETRA",
+  "description": "Smart Asset Management, Maintenance & Accountability System — Every Asset. Every Location. Every Responsibility.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
