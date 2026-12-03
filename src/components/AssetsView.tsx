@@ -3,6 +3,7 @@ import { AlertTriangle, ClipboardCheck, Download, Edit3, ExternalLink, Printer, 
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { ASSET_CONDITIONS, ASSET_STATUSES, hasPermission } from '../shared/asetra';
+import { BackButton } from './BackButton';
 import type {
   AssetAccountabilityHistoryPayload,
   AssetCategory,
@@ -415,14 +416,26 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
       {(detailRow || detailLoading) && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 flex justify-end">
           <div className="bg-white w-full max-w-2xl h-full overflow-y-auto border-l border-slate-200 p-6">
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200 no-print">
-              <div>
-                <p className="text-xs font-mono font-semibold text-teal-700">
-                  {detailRow?.asset.assetCode || 'Loading…'}
-                </p>
-                <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">
-                  {detailRow?.asset.name || 'Loading asset record'}
-                </h2>
+            <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-200 no-print">
+              <div className="flex items-start gap-3">
+                <BackButton
+                  onClick={() => {
+                    setDetailRow(null);
+                    setQrPayload(null);
+                    setDetailMaintHistory(null);
+                    setDetailAccountability(null);
+                  }}
+                  label="Back"
+                  destinationHint="Asset Register"
+                />
+                <div>
+                  <p className="text-xs font-mono font-semibold text-teal-700">
+                    {detailRow?.asset.assetCode || 'Loading…'}
+                  </p>
+                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">
+                    {detailRow?.asset.name || 'Loading asset record'}
+                  </h2>
+                </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {canAssignAsset && onAssignAsset && detailRow && (
@@ -953,6 +966,7 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
   const [description, setDescription] = useState(editingAsset?.description || '');
   const [photoUrl, setPhotoUrl] = useState(editingAsset?.photoUrl || '');
   const [documentUrl, setDocumentUrl] = useState(editingAsset?.documentUrl || '');
+  const [step, setStep] = useState<1 | 2>(1);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -962,8 +976,30 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
     ? buildings.filter((b) => String(b.branchId) === branchId)
     : buildings;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const validateStep1 = (): boolean => {
+    setError(null);
+    if (!name.trim() || name.trim().length < 2) {
+      setError('Asset name must be at least 2 characters.');
+      return false;
+    }
+    if (!categoryId) {
+      setError('Please select an asset category.');
+      return false;
+    }
+    if (selectedCategory?.requiresSerialNumber && !serialNumber.trim()) {
+      setError(`Serial number is required for ${selectedCategory.name}.`);
+      return false;
+    }
+    return true;
+  };
+
+  const handleNextStep = () => {
+    if (validateStep1()) {
+      setStep(2);
+    }
+  };
+
+  const submitAsset = async () => {
     if (!activeOrg) return;
     if (!categoryId) {
       setError('Please create an asset category before registering an asset.');
@@ -1024,19 +1060,44 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
     }
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isTechnicianEdit && step === 1) {
+      handleNextStep();
+      return;
+    }
+    await submitAsset();
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white border border-slate-200 rounded-lg max-w-3xl w-full p-6 my-8 max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-          <div>
-            <h2 className="text-lg font-bold text-[#0F1E36]">
-              {editingAsset ? `Edit Asset ${editingAsset.assetCode}` : 'Register New Asset'}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {isTechnicianEdit
-                ? 'Technician access: only Status, Condition, Photo URL, and Description notes may be updated.'
-                : 'Leave Asset ID blank to auto-generate a unique structured ID and QR code.'}
-            </p>
+        <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
+          <div className="flex items-start gap-3">
+            {!isTechnicianEdit && step === 2 ? (
+              <BackButton
+                onClick={() => {
+                  setError(null);
+                  setStep(1);
+                }}
+                label="Back"
+                destinationHint="Step 1: Identity & Specs"
+              />
+            ) : (
+              <BackButton onClick={onClose} label="Back" destinationHint="Asset Register" />
+            )}
+            <div>
+              <h2 className="text-lg font-bold text-[#0F1E36]">
+                {editingAsset ? `Edit Asset ${editingAsset.assetCode}` : 'Register New Asset'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {isTechnicianEdit
+                  ? 'Technician access: only Status, Condition, Photo URL, and Description notes may be updated.'
+                  : step === 1
+                  ? 'Step 1 of 2 · Asset Identity, Category & Specifications'
+                  : 'Step 2 of 2 · Location, Custody & Financial Metadata'}
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -1055,6 +1116,7 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
             </div>
           )}
 
+          {(isTechnicianEdit || step === 1) && (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700 mb-1">Asset Name *</label>
@@ -1170,7 +1232,10 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               </select>
             </div>
           </div>
+          )}
 
+          {(isTechnicianEdit || step === 2) && (
+          <>
           <div className="border-t border-slate-200 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Branch</label>
@@ -1371,22 +1436,61 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               />
             </div>
           </div>
+          </>
+          )}
 
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
-            >
-              {submitting ? 'Saving…' : editingAsset ? 'Save Changes' : 'Register Asset'}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+            <div className="flex items-center gap-2">
+              {!isTechnicianEdit && step === 2 && (
+                <BackButton
+                  onClick={() => {
+                    setError(null);
+                    setStep(1);
+                  }}
+                  label="Previous Step"
+                  destinationHint="Step 1"
+                />
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {!isTechnicianEdit && step === 1 ? (
+                <>
+                  {editingAsset && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={submitAsset}
+                      className="min-h-[40px] px-4 py-2 text-sm font-medium text-[#0F1E36] border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                    >
+                      {submitting ? 'Saving…' : 'Save Changes'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleNextStep}
+                    className="min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
+                  >
+                    Next: Location &amp; Finance
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
+                >
+                  {submitting ? 'Saving…' : editingAsset ? 'Save Changes' : 'Register Asset'}
+                </button>
+              )}
+            </div>
           </div>
         </form>
       </div>

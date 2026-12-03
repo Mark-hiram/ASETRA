@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { BackButton } from './BackButton';
 import {
   AUDIT_CAMPAIGN_SCOPES,
   AUDIT_CAMPAIGN_STATUSES,
@@ -331,21 +332,24 @@ export const AuditCampaignsView: React.FC<AuditCampaignsViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/45 flex justify-end">
           <div className="bg-white w-full max-w-3xl h-full overflow-y-auto border-l border-slate-200 p-6">
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-              <div>
-                <div className="text-xs font-mono font-semibold text-teal-700">
-                  {detail?.campaign.campaignCode || 'Loading…'}
+              <div className="flex items-start gap-3">
+                <BackButton onClick={() => setDetail(null)} label="Back" destinationHint="Audit Campaigns" />
+                <div>
+                  <div className="text-xs font-mono font-semibold text-teal-700">
+                    {detail?.campaign.campaignCode || 'Loading…'}
+                  </div>
+                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">
+                    {detail?.campaign.title || 'Loading audit checklist'}
+                  </h2>
+                  {detail && (
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Auditor: {detail.campaign.assignedAuditorName || 'Unassigned'} · Due{' '}
+                      {detail.campaign.dueDate} ·{' '}
+                      {detail.campaign.verifiedAssetsCount}/{detail.campaign.totalTargetAssets}{' '}
+                      verified
+                    </p>
+                  )}
                 </div>
-                <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">
-                  {detail?.campaign.title || 'Loading audit checklist'}
-                </h2>
-                {detail && (
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Auditor: {detail.campaign.assignedAuditorName || 'Unassigned'} · Due{' '}
-                    {detail.campaign.dueDate} ·{' '}
-                    {detail.campaign.verifiedAssetsCount}/{detail.campaign.totalTargetAssets}{' '}
-                    verified
-                  </p>
-                )}
               </div>
               <button
                 type="button"

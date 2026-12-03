@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -40,7 +40,16 @@ import {
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { OfflineSyncProvider } from './context/OfflineSyncContext';
 import { apiRequest } from './lib/api';
+import {
+  ROUTE_LABELS,
+  isRoutePermitted,
+  resolveBackDestination,
+} from './lib/navigation';
+import type { ActiveRoute } from './lib/navigation';
+import { BackButton } from './components/BackButton';
 import { SignInView } from './components/SignInView';
+import { WelcomeView } from './components/WelcomeView';
+import { GoodbyeView } from './components/GoodbyeView';
 import { RegisterOrgModal } from './components/RegisterOrgModal';
 import { DashboardView } from './components/DashboardView';
 import { AssetsView } from './components/AssetsView';
@@ -76,39 +85,6 @@ import {
 import { getRoleLabel, hasPermission } from './shared/asetra';
 import type { MaintenanceNotificationsPayload } from './types/client';
 
-type ActiveRoute =
-  | 'dashboard'
-  | 'assets'
-  | 'verify'
-  | 'categories'
-  | 'structure'
-  | 'team'
-  | 'maintenance'
-  | 'faults'
-  | 'work_orders'
-  | 'technicians'
-  | 'parts'
-  | 'maint_reports'
-  | 'assignments'
-  | 'handovers'
-  | 'transfers'
-  | 'physical_verify'
-  | 'audit_campaigns'
-  | 'audit_findings'
-  | 'accountability_reports'
-  | 'finance_overview'
-  | 'finance_valuation'
-  | 'finance_depreciation'
-  | 'finance_costs'
-  | 'finance_warranties'
-  | 'finance_suppliers'
-  | 'finance_contracts'
-  | 'finance_insurance'
-  | 'asset_intelligence'
-  | 'finance_reports'
-  | 'offline_sync'
-  | 'platform_admin';
-
 function WorkspaceShell() {
   const {
     firebaseUser,
@@ -119,6 +95,11 @@ function WorkspaceShell() {
     setActiveOrgId,
     signInWithGoogle,
     signOutUser,
+    showWelcome,
+    dismissWelcome,
+    showGoodbye,
+    dismissGoodbye,
+    sessionExpiredMessage,
     getToken,
     loading,
     authError,
@@ -132,6 +113,12 @@ function WorkspaceShell() {
   const [route, setRoute] = useState<ActiveRoute>(() =>
     pendingVerifyToken ? 'verify' : 'dashboard'
   );
+  const [routeHistory, setRouteHistory] = useState<ActiveRoute[]>([]);
+  const routeRef = useRef<ActiveRoute>(route);
+  routeRef.current = route;
+  const historyRef = useRef<ActiveRoute[]>(routeHistory);
+  historyRef.current = routeHistory;
+
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showNewOrgModal, setShowNewOrgModal] = useState(false);
   const [openRegisterAssetFlag, setOpenRegisterAssetFlag] = useState(false);
@@ -148,6 +135,90 @@ function WorkspaceShell() {
 
   const isOrgSuspended =
     Boolean(activeOrg?.organisation.status === 'suspended') && !authUser?.isPlatformSuperAdmin;
+
+  const navigate = useCallback(
+    (next: ActiveRoute, opts?: { replace?: boolean; skipBrowserPush?: boolean }) => {
+      const current = routeRef.current;
+      setSidebarOpen(false);
+      setShowNotificationsMenu(false);
+      if (next === current) return;
+
+      if (!opts?.replace) {
+        setRouteHistory((prev) => {
+          if (prev[prev.length - 1] === current) return prev;
+          const updated = [...prev, current];
+          return updated.length > 30 ? updated.slice(updated.length - 30) : updated;
+        });
+      }
+      setRoute(next);
+
+      if (typeof window !== 'undefined' && !opts?.skipBrowserPush) {
+        const currentUrl = window.location.pathname + window.location.search;
+        if (opts?.replace) {
+          window.history.replaceState({ asetraRoute: next }, '', currentUrl);
+        } else {
+          window.history.pushState({ asetraRoute: next }, '', currentUrl);
+        }
+      }
+    },
+    []
+  );
+
+  const goBack = useCallback(() => {
+    setSidebarOpen(false);
+    setShowNotificationsMenu(false);
+    const { target, remainingHistory } = resolveBackDestination(
+      routeRef.current,
+      historyRef.current,
+      activeOrg?.role,
+      Boolean(authUser?.isPlatformSuperAdmin)
+    );
+    setRouteHistory(remainingHistory);
+    setRoute(target);
+    if (typeof window !== 'undefined') {
+      const currentUrl = window.location.pathname + window.location.search;
+      window.history.replaceState({ asetraRoute: target }, '', currentUrl);
+    }
+  }, [activeOrg?.role, authUser?.isPlatformSuperAdmin]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.history.state?.asetraRoute) {
+      window.history.replaceState(
+        { asetraRoute: routeRef.current },
+        '',
+        window.location.pathname + window.location.search
+      );
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      const poppedRoute = event.state?.asetraRoute as ActiveRoute | undefined;
+      if (
+        poppedRoute &&
+        isRoutePermitted(poppedRoute, activeOrg?.role, Boolean(authUser?.isPlatformSuperAdmin))
+      ) {
+        setRouteHistory((prev) =>
+          prev[prev.length - 1] === poppedRoute ? prev.slice(0, -1) : prev
+        );
+        setRoute(poppedRoute);
+      } else if (routeRef.current !== 'dashboard') {
+        goBack();
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [activeOrg?.role, authUser?.isPlatformSuperAdmin, goBack]);
+
+  useEffect(() => {
+    if (
+      authUser &&
+      activeOrg &&
+      !isRoutePermitted(route, activeOrg.role, Boolean(authUser.isPlatformSuperAdmin))
+    ) {
+      navigate('dashboard', { replace: true });
+    }
+  }, [authUser, activeOrg, route, navigate]);
 
   const loadNotifications = useCallback(async () => {
     if (!firebaseUser || !authUser || !activeOrg || isOrgSuspended) return;
@@ -169,9 +240,27 @@ function WorkspaceShell() {
 
   useEffect(() => {
     if (pendingVerifyToken && activeOrg) {
-      setRoute('verify');
+      navigate('verify', { replace: true });
     }
-  }, [pendingVerifyToken, activeOrg]);
+  }, [pendingVerifyToken, activeOrg, navigate]);
+
+  useEffect(() => {
+    if (!authUser) {
+      setSidebarOpen(false);
+      setShowNewOrgModal(false);
+      setOpenRegisterAssetFlag(false);
+      setSelectedAssetId(null);
+      setPrefillFaultAssetId(null);
+      setPrefillAssignAssetId(null);
+      setPrefillVerifyCampaignId(null);
+      setPrefillVerifyAssetId(null);
+      setSelectedWorkOrderId(null);
+      setShowNotificationsMenu(false);
+      setNotificationsData(null);
+      setRouteHistory([]);
+      setRoute(pendingVerifyToken ? 'verify' : 'dashboard');
+    }
+  }, [authUser, pendingVerifyToken]);
 
   if (loading) {
     return (
@@ -185,12 +274,55 @@ function WorkspaceShell() {
   }
 
   if (!firebaseUser || !authUser) {
+    if (showGoodbye) {
+      return (
+        <GoodbyeView
+          onSignInAgain={signInWithGoogle}
+          onReturnToOverview={dismissGoodbye}
+          sessionExpiredNotice={sessionExpiredMessage}
+        />
+      );
+    }
+
     return (
       <SignInView
         onSignIn={signInWithGoogle}
         authError={authError}
         pendingVerifyToken={pendingVerifyToken}
       />
+    );
+  }
+
+  if (showWelcome) {
+    return (
+      <WelcomeView
+        user={authUser}
+        organisationName={activeOrg?.organisation.name ?? null}
+        onEnterWorkspace={dismissWelcome}
+        onSignOut={signOutUser}
+      />
+    );
+  }
+
+  if (authUser.isPlatformSuperAdmin && (route === 'platform_admin' || (memberships.length === 0 && !pendingVerifyToken))) {
+    return (
+      <>
+        <PlatformAdminView
+          hasOrgMemberships={memberships.length > 0 && Boolean(activeOrg)}
+          onOpenNewOrgModal={() => setShowNewOrgModal(true)}
+          onExitPlatformShell={() => navigate('dashboard')}
+          onInspectOrgWorkspace={(orgId) => {
+            setActiveOrgId(orgId);
+            navigate('dashboard');
+          }}
+        />
+        {showNewOrgModal && (
+          <RegisterOrgModal
+            isOnboarding={false}
+            onClose={() => setShowNewOrgModal(false)}
+          />
+        )}
+      </>
     );
   }
 
@@ -234,47 +366,16 @@ function WorkspaceShell() {
   const canSelfRegisterOrg =
     authUser.isPlatformSuperAdmin || (platformStatus?.allowPublicOrgRegistration ?? true);
 
-  const routeLabelMap: Record<ActiveRoute, string> = {
-    dashboard: 'Dashboard',
-    assets: 'Asset Register',
-    verify: 'QR Verification',
-    categories: 'Asset Categories',
-    structure: 'Branches & Departments',
-    team: 'Organisation & Team',
-    maintenance: 'Preventive Maintenance',
-    faults: 'Fault Reports',
-    work_orders: 'Work Orders & Repairs',
-    technicians: 'Technician Workload',
-    parts: 'Spare Parts Inventory',
-    maint_reports: 'Maintenance Reports',
-    assignments: 'Asset Assignments',
-    handovers: 'Handovers & Returns',
-    transfers: 'Asset Transfers',
-    physical_verify: 'Physical Verification',
-    audit_campaigns: 'Audit Campaigns',
-    audit_findings: 'Audit Findings',
-    accountability_reports: 'Accountability Reports',
-    finance_overview: 'Financial Overview',
-    finance_valuation: 'Asset Valuation & Approval',
-    finance_depreciation: 'Depreciation Register',
-    finance_costs: 'Maintenance & Repair Costs',
-    finance_warranties: 'Warranties & Claims',
-    finance_suppliers: 'Suppliers & Vendors',
-    finance_contracts: 'Service Contracts',
-    finance_insurance: 'Insurance Coverage',
-    asset_intelligence: 'Asset Health Intelligence',
-    finance_reports: 'Financial Reports & Exports',
-    offline_sync: 'Offline & Sync Center',
-    platform_admin: 'Platform Super Admin',
-  };
-
-  const currentBreadcrumb = routeLabelMap[route] || 'Dashboard';
-
-  const navigate = (next: ActiveRoute) => {
-    setRoute(next);
-    setSidebarOpen(false);
-    setShowNotificationsMenu(false);
-  };
+  const currentBreadcrumb = ROUTE_LABELS[route] || 'Dashboard';
+  const showPageBackBar = route !== 'dashboard' && route !== 'platform_admin' && !isOrgSuspended;
+  const backTargetInfo = showPageBackBar
+    ? resolveBackDestination(
+        route,
+        routeHistory,
+        activeOrg.role,
+        Boolean(authUser.isPlatformSuperAdmin)
+      )
+    : null;
 
   const handleMarkNotificationRead = async (id: number) => {
     if (!activeOrg) return;
@@ -912,7 +1013,7 @@ function WorkspaceShell() {
               <button
                 type="button"
                 onClick={() => {
-                  setRoute('assets');
+                  navigate('assets');
                   setOpenRegisterAssetFlag(true);
                 }}
                 className="px-3.5 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap cursor-pointer"
@@ -924,8 +1025,28 @@ function WorkspaceShell() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
+          {showPageBackBar && backTargetInfo && (
+            <div className="mb-4 flex items-center gap-3 no-print">
+              <BackButton
+                onClick={goBack}
+                destinationHint={ROUTE_LABELS[backTargetInfo.target]}
+              />
+              <span className="text-xs text-slate-500 truncate">
+                Return to {ROUTE_LABELS[backTargetInfo.target]}
+              </span>
+            </div>
+          )}
+
           {route === 'platform_admin' ? (
-            <PlatformAdminView onOpenNewOrgModal={() => setShowNewOrgModal(true)} />
+            <PlatformAdminView
+              hasOrgMemberships={memberships.length > 0 && Boolean(activeOrg)}
+              onOpenNewOrgModal={() => setShowNewOrgModal(true)}
+              onExitPlatformShell={() => navigate('dashboard')}
+              onInspectOrgWorkspace={(orgId) => {
+                setActiveOrgId(orgId);
+                navigate('dashboard');
+              }}
+            />
           ) : isOrgSuspended ? (
             <div className="bg-white border border-red-200 rounded-lg p-8 max-w-xl mx-auto my-8 text-center space-y-3">
               <ShieldAlert className="w-10 h-10 text-red-600 mx-auto" />
@@ -951,16 +1072,16 @@ function WorkspaceShell() {
             <>
               {route === 'dashboard' && (
                 <DashboardView
-                  onOpenAssets={() => setRoute('assets')}
+                  onOpenAssets={() => navigate('assets')}
                   onOpenRegisterAsset={() => {
-                    setRoute('assets');
+                    navigate('assets');
                     setOpenRegisterAssetFlag(true);
                   }}
                   onSelectAssetId={(id) => {
                     setSelectedAssetId(id);
-                    setRoute('assets');
+                    navigate('assets');
                   }}
-                  onOpenStructure={() => setRoute('structure')}
+                  onOpenStructure={() => navigate('structure')}
                 />
               )}
 
@@ -972,16 +1093,16 @@ function WorkspaceShell() {
                   onClearExternalSelection={() => setSelectedAssetId(null)}
                   onReportFault={(assetId) => {
                     setPrefillFaultAssetId(assetId);
-                    setRoute('faults');
+                    navigate('faults');
                   }}
                   onAssignAsset={(assetId) => {
                     setPrefillAssignAssetId(assetId);
-                    setRoute('assignments');
+                    navigate('assignments');
                   }}
                   onVerifyAsset={(assetId) => {
                     setPrefillVerifyAssetId(assetId);
                     setPrefillVerifyCampaignId(null);
-                    setRoute('physical_verify');
+                    navigate('physical_verify');
                   }}
                 />
               )}
@@ -993,14 +1114,14 @@ function WorkspaceShell() {
                   onOpenAssetInOrg={(orgId, assetId) => {
                     setActiveOrgId(orgId);
                     setSelectedAssetId(assetId);
-                    setRoute('assets');
+                    navigate('assets');
                   }}
                   onReportFault={(orgId, assetId) => {
                     setActiveOrgId(orgId);
                     setPrefillFaultAssetId(assetId);
-                    setRoute('faults');
+                    navigate('faults');
                   }}
-                  onOpenOfflineSync={() => setRoute('offline_sync')}
+                  onOpenOfflineSync={() => navigate('offline_sync')}
                 />
               )}
 
@@ -1010,8 +1131,8 @@ function WorkspaceShell() {
 
               {route === 'maintenance' && (
                 <MaintenanceOverviewView
-                  onOpenFaults={() => setRoute('faults')}
-                  onOpenWorkOrders={() => setRoute('work_orders')}
+                  onOpenFaults={() => navigate('faults')}
+                  onOpenWorkOrders={() => navigate('work_orders')}
                 />
               )}
 
@@ -1021,7 +1142,7 @@ function WorkspaceShell() {
                   onPrefillHandled={() => setPrefillFaultAssetId(null)}
                   onWorkOrderCreated={(woId) => {
                     setSelectedWorkOrderId(woId);
-                    setRoute('work_orders');
+                    navigate('work_orders');
                   }}
                 />
               )}
@@ -1037,9 +1158,9 @@ function WorkspaceShell() {
                 <TechniciansView
                   onOpenWorkOrder={(woId) => {
                     setSelectedWorkOrderId(woId);
-                    setRoute('work_orders');
+                    navigate('work_orders');
                   }}
-                  onOpenSchedules={() => setRoute('maintenance')}
+                  onOpenSchedules={() => navigate('maintenance')}
                 />
               )}
 
@@ -1080,7 +1201,7 @@ function WorkspaceShell() {
                   onVerifyInCampaign={(campaignId, assetId) => {
                     setPrefillVerifyCampaignId(campaignId);
                     setPrefillVerifyAssetId(assetId ?? null);
-                    setRoute('physical_verify');
+                    navigate('physical_verify');
                   }}
                 />
               )}
@@ -1093,9 +1214,9 @@ function WorkspaceShell() {
                   mode="overview"
                   onOpenAsset={(id) => {
                     setSelectedAssetId(id);
-                    setRoute('assets');
+                    navigate('assets');
                   }}
-                  onOpenReports={() => setRoute('finance_reports')}
+                  onOpenReports={() => navigate('finance_reports')}
                 />
               )}
               {route === 'finance_valuation' && (
@@ -1103,9 +1224,9 @@ function WorkspaceShell() {
                   mode="valuation"
                   onOpenAsset={(id) => {
                     setSelectedAssetId(id);
-                    setRoute('assets');
+                    navigate('assets');
                   }}
-                  onOpenReports={() => setRoute('finance_reports')}
+                  onOpenReports={() => navigate('finance_reports')}
                 />
               )}
               {route === 'finance_depreciation' && <DepreciationView />}

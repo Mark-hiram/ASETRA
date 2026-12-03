@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, ArrowRightLeft, Plus, Search, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { BackButton } from './BackButton';
 import {
   FAULT_SEVERITIES,
   FAULT_STATUSES,
@@ -564,16 +565,19 @@ export const FaultReportsView: React.FC<FaultReportsViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/45 flex justify-end">
           <div className="bg-white w-full max-w-xl h-full overflow-y-auto border-l border-slate-200 p-6 space-y-6">
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-              <div>
-                <div className="text-xs font-mono font-semibold text-teal-700">
-                  {selectedFault.fault.faultCode} · {selectedFault.assetCode}
+              <div className="flex items-start gap-3">
+                <BackButton onClick={() => setSelectedFault(null)} label="Back" destinationHint="Fault Reports" />
+                <div>
+                  <div className="text-xs font-mono font-semibold text-teal-700">
+                    {selectedFault.fault.faultCode} · {selectedFault.assetCode}
+                  </div>
+                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">
+                    {selectedFault.fault.title}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {selectedFault.assetName} · {selectedFault.fault.locationSummary}
+                  </p>
                 </div>
-                <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">
-                  {selectedFault.fault.title}
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {selectedFault.assetName} · {selectedFault.fault.locationSummary}
-                </p>
               </div>
               <button
                 type="button"

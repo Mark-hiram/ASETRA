@@ -1081,6 +1081,18 @@ export interface OfflineBundlePayload {
 // ========================
 // Phase 6: Enterprise Platform Administration
 // ========================
+export type PlatformCommandSection =
+  | 'overview'
+  | 'organisations'
+  | 'subscriptions'
+  | 'users'
+  | 'security'
+  | 'infrastructure'
+  | 'jobs'
+  | 'integrations'
+  | 'notifications'
+  | 'settings';
+
 export interface PlatformOrganisationSummary {
   organisation: Organisation;
   assetsCount: number;
@@ -1088,6 +1100,12 @@ export interface PlatformOrganisationSummary {
   branchesCount: number;
   openWorkOrdersCount: number;
   totalAssetValue: number;
+  adminCount?: number;
+  activeMembersCount?: number;
+  invitedMembersCount?: number;
+  suspendedMembersCount?: number;
+  lastActivityAt?: string | null;
+  healthIndicator?: 'healthy' | 'attention' | 'suspended';
 }
 
 export interface PlatformSettingsRecord {
@@ -1114,6 +1132,61 @@ export interface BackgroundJobRecord {
   createdAt: string;
 }
 
+export interface PlatformGrowthPoint {
+  month: string;
+  organisations: number;
+  users: number;
+  assets: number;
+}
+
+export interface PlatformActivityFeedItem {
+  id: string;
+  source: 'audit' | 'job';
+  action: string;
+  summary: string;
+  actor: string;
+  organisationId: number | null;
+  organisationName: string | null;
+  severity: 'info' | 'warning' | 'critical';
+  createdAt: string;
+}
+
+export interface PlatformCriticalAlert {
+  id: string;
+  severity: 'critical' | 'warning' | 'info';
+  category: string;
+  title: string;
+  detail: string;
+  targetSection:
+    | 'organisations'
+    | 'security'
+    | 'infrastructure'
+    | 'jobs'
+    | 'notifications'
+    | 'settings';
+}
+
+export interface PlatformApiTelemetry {
+  startedAt: string;
+  uptimeSeconds: number;
+  totalRequests: number;
+  status2xx: number;
+  status4xx: number;
+  status5xx: number;
+  avgLatencyMs: number;
+  maxLatencyMs: number;
+  availabilityPercent: number | null;
+  recentErrors: Array<{
+    id: string;
+    timestamp: string;
+    method: string;
+    path: string;
+    statusCode: number;
+    durationMs: number;
+    summary: string;
+  }>;
+}
+
 export interface PlatformOverviewPayload {
   stats: {
     totalOrganisations: number;
@@ -1133,8 +1206,191 @@ export interface PlatformOverviewPayload {
     serverTimestamp: string;
     nodeVersion: string;
   };
+  apiTelemetry?: PlatformApiTelemetry;
   settings: PlatformSettingsRecord;
   recentJobs: BackgroundJobRecord[];
+  growthTrend?: PlatformGrowthPoint[];
+  activityFeed?: PlatformActivityFeedItem[];
+  criticalAlerts?: PlatformCriticalAlert[];
 }
+
+export interface PlatformUserMembershipItem {
+  membershipId: number;
+  organisationId: number;
+  organisationName: string;
+  organisationStatus: string;
+  role: string;
+  status: string;
+  invitedEmail: string;
+  createdAt: string;
+}
+
+export interface PlatformUserRecord {
+  id: number;
+  uid: string;
+  email: string;
+  fullName: string;
+  avatarUrl: string;
+  isPlatformSuperAdmin: boolean;
+  createdAt: string;
+  updatedAt: string;
+  memberships: PlatformUserMembershipItem[];
+}
+
+export interface PlatformUsersPayload {
+  users: PlatformUserRecord[];
+  summary: {
+    totalUsers: number;
+    superAdminCount: number;
+    orgAdminCount: number;
+    activeMemberships: number;
+    invitedMemberships: number;
+    suspendedMemberships: number;
+    unassignedUsersCount: number;
+    roleDistribution: Record<string, number>;
+    singleOwnerEnforced?: boolean;
+    recoveryStatus?: {
+      recoveryEmailConfigured: boolean;
+      recoveryCodeConfigured: boolean;
+      bootstrapEmailConfigured: boolean;
+    };
+  };
+}
+
+export interface PlatformSecurityPayload {
+  auditLogs: Array<{
+    id: number;
+    organisationId: number | null;
+    organisationName: string | null;
+    actorUserId: number | null;
+    actorEmail: string;
+    action: string;
+    entityType: string;
+    entityId: string;
+    summary: string;
+    createdAt: string;
+  }>;
+  syncAnomalies: Array<{
+    id: number;
+    organisationId: number;
+    organisationName: string | null;
+    userId: number;
+    operationId: string;
+    operationType: string;
+    status: string;
+    summary: string;
+    createdAt: string;
+  }>;
+  orgSecurityPosture: Array<{
+    organisationId: number;
+    organisationName: string;
+    status: string;
+    activeMembers: number;
+    invitedMembers: number;
+    suspendedMembers: number;
+    adminCount: number;
+    rejectedSyncOps: number;
+    lastAuditAt: string | null;
+    flags: string[];
+  }>;
+  controls: {
+    firebaseTokenRevocationChecked: boolean;
+    verifiedEmailRequiredForInvites: boolean;
+    ssrfWebhookGuardEnabled: boolean;
+    orgIsolationEnforced: boolean;
+    platformAdminEmailsConfigured: boolean;
+    singleOwnerEnforced?: boolean;
+    soleOwnerCount?: number;
+  };
+}
+
+export interface PlatformInfrastructurePayload {
+  database: {
+    status: 'healthy' | 'degraded';
+    latencyMs: number;
+    engine: string;
+    version: string | null;
+    databaseSizeBytes: number | null;
+    activeConnections: number | null;
+    tableCounts: Array<{ table: string; count: number }>;
+  };
+  api: PlatformApiTelemetry;
+  runtime: {
+    nodeVersion: string;
+    platform: string;
+    arch: string;
+    pid: number;
+    memoryRssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+    serverTimestamp: string;
+  };
+  backups: {
+    configured: boolean;
+    provider: string;
+    statusLabel: string;
+    note: string;
+  };
+  recentJobs: BackgroundJobRecord[];
+}
+
+export interface PlatformIntegrationsPayload {
+  firebase: {
+    configured: boolean;
+    projectId: string | null;
+    checkRevokedEnabled: boolean;
+  };
+  webhook: {
+    url: string;
+    configured: boolean;
+    ssrfGuardActive: boolean;
+    allowedProtocols: string[];
+  };
+  offlineSync: {
+    totalOps: number;
+    appliedOps: number;
+    conflictOps: number;
+    rejectedOps: number;
+    recentOps: Array<{
+      id: number;
+      organisationId: number;
+      organisationName: string | null;
+      operationId: string;
+      operationType: string;
+      status: string;
+      summary: string;
+      createdAt: string;
+    }>;
+  };
+  endpoints: Array<{
+    path: string;
+    scope: string;
+    description: string;
+    status: 'mounted';
+  }>;
+}
+
+export interface PlatformNotificationsPayload {
+  settings: PlatformSettingsRecord;
+  recentNotifications: Array<{
+    id: number;
+    organisationId: number;
+    organisationName: string | null;
+    recipientRole: string;
+    category: string;
+    title: string;
+    message: string;
+    entityType: string;
+    entityId: string;
+    isRead: boolean;
+    createdAt: string;
+  }>;
+  summary: {
+    total: number;
+    unread: number;
+    byCategory: Record<string, number>;
+  };
+}
+
 
 

@@ -41,6 +41,13 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
+    if (response.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('asetra:session-expired', {
+          detail: { message: payload?.error || 'Session expired or revoked.' },
+        })
+      );
+    }
     throw new ApiError(
       payload?.error || `Request failed (${response.status})`,
       response.status

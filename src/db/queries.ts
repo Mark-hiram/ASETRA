@@ -513,6 +513,209 @@ export async function linkPendingInvitations(input: {
   });
 }
 
+function timingSafeStringMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    crypto.timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function getDesignatedBootstrapOwnerEmail(): string | null {
+  const primaryFromList = String(process.env.PLATFORM_ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .find((e) => e.includes('@'));
+  if (primaryFromList) return primaryFromList;
+
+  const recoveryEmail = String(process.env.PLATFORM_RECOVERY_EMAIL || '')
+    .trim()
+    .toLowerCase();
+  return recoveryEmail.includes('@') ? recoveryEmail : null;
+}
+
+export function getRecoveryConfigurationStatus() {
+  const recoveryEmail = String(process.env.PLATFORM_RECOVERY_EMAIL || '')
+    .trim()
+    .toLowerCase();
+  const hasRecoveryEmail = recoveryEmail.includes('@');
+  const hasRecoveryCode = Boolean(String(process.env.PLATFORM_RECOVERY_CODE || '').trim());
+  const hasBootstrapEmail = Boolean(getDesignatedBootstrapOwnerEmail());
+  return {
+    recoveryEmailConfigured: hasRecoveryEmail,
+    recoveryCodeConfigured: hasRecoveryCode,
+    bootstrapEmailConfigured: hasBootstrapEmail,
+  };
+}
+
+export async function transferPlatformOwnership(input: {
+  actorUserId: number;
+  targetUserId: number;
+  confirmTargetEmail: string;
+  reason: string;
+}) {
+  return await db.transaction(async (tx) => {
+    const [currentOwner] = await tx
+      .select()
+      .from(users)
+      .where(and(eq(users.id, input.actorUserId), eq(users.isPlatformSuperAdmin, true)))
+      .for('update')
+      .limit(1);
+
+    if (!currentOwner) {
+      return { status: 'not_owner' as const };
+    }
+
+    if (input.targetUserId === input.actorUserId) {
+      return { status: 'same_user' as const };
+    }
+
+    const [targetUser] = await tx
+      .select()
+      .from(users)
+      .where(eq(users.id, input.targetUserId))
+      .for('update')
+      .limit(1);
+
+    if (!targetUser) {
+      return { status: 'target_not_found' as const };
+    }
+
+    if (targetUser.email.trim().toLowerCase() !== input.confirmTargetEmail.trim().toLowerCase()) {
+      return { status: 'email_mismatch' as const };
+    }
+
+    // Demote current sole owner FIRST so the DB partial unique index never sees two active owners
+    await tx
+      .update(users)
+      .set({ isPlatformSuperAdmin: false, updatedAt: new Date() })
+      .where(eq(users.id, currentOwner.id));
+
+    const [promotedOwner] = await tx
+      .update(users)
+      .set({ isPlatformSuperAdmin: true, updatedAt: new Date() })
+      .where(eq(users.id, targetUser.id))
+      .returning();
+
+    await tx.insert(auditLogs).values({
+      organisationId: null,
+      actorUserId: currentOwner.id,
+      actorEmail: currentOwner.email,
+      action: 'platform.ownership_transferred',
+      entityType: 'user',
+      entityId: String(promotedOwner.id),
+      summary: `Sole Platform Super Administrator ownership atomically transferred from ${currentOwner.email} to ${promotedOwner.email}. Reason: ${input.reason}`,
+    });
+
+    return {
+      status: 'ok' as const,
+      previousOwnerId: currentOwner.id,
+      newOwner: promotedOwner,
+    };
+  });
+}
+
+export async function recoverPlatformOwnership(input: {
+  actorUserId: number;
+  actorEmail: string;
+  emailVerified: boolean;
+  recoveryCode?: string;
+  reason: string;
+}) {
+  if (!input.emailVerified) {
+    return { status: 'forbidden' as const, message: 'Verified email address is required.' };
+  }
+
+  const configuredRecoveryEmail = String(
+    process.env.PLATFORM_RECOVERY_EMAIL || getDesignatedBootstrapOwnerEmail() || ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (!configuredRecoveryEmail || !configuredRecoveryEmail.includes('@')) {
+    return {
+      status: 'not_configured' as const,
+      message: 'No server-side platform recovery email is configured.',
+    };
+  }
+
+  const normalizedActor = input.actorEmail.trim().toLowerCase();
+  if (!timingSafeStringMatch(normalizedActor, configuredRecoveryEmail)) {
+    return {
+      status: 'forbidden' as const,
+      message: 'Your verified account does not match the designated server recovery identity.',
+    };
+  }
+
+  const configuredRecoveryCode = String(process.env.PLATFORM_RECOVERY_CODE || '').trim();
+  if (configuredRecoveryCode) {
+    const providedCode = String(input.recoveryCode || '').trim();
+    if (!providedCode || !timingSafeStringMatch(providedCode, configuredRecoveryCode)) {
+      return {
+        status: 'forbidden' as const,
+        message: 'Invalid platform recovery verification code.',
+      };
+    }
+  }
+
+  return await db.transaction(async (tx) => {
+    const [targetUser] = await tx
+      .select()
+      .from(users)
+      .where(eq(users.id, input.actorUserId))
+      .for('update')
+      .limit(1);
+
+    if (!targetUser) {
+      return { status: 'forbidden' as const, message: 'User record not found.' };
+    }
+
+    const existingOwners = await tx
+      .select()
+      .from(users)
+      .where(eq(users.isPlatformSuperAdmin, true))
+      .for('update');
+
+    const previousOwnerEmails = existingOwners
+      .filter((o) => o.id !== targetUser.id)
+      .map((o) => o.email);
+
+    if (previousOwnerEmails.length > 0) {
+      await tx
+        .update(users)
+        .set({ isPlatformSuperAdmin: false, updatedAt: new Date() })
+        .where(eq(users.isPlatformSuperAdmin, true));
+    }
+
+    const [recoveredOwner] = await tx
+      .update(users)
+      .set({ isPlatformSuperAdmin: true, updatedAt: new Date() })
+      .where(eq(users.id, targetUser.id))
+      .returning();
+
+    await tx.insert(auditLogs).values({
+      organisationId: null,
+      actorUserId: recoveredOwner.id,
+      actorEmail: recoveredOwner.email,
+      action: 'platform.ownership_recovered',
+      entityType: 'user',
+      entityId: String(recoveredOwner.id),
+      summary: `Executed platform owner recovery to ${recoveredOwner.email}${
+        previousOwnerEmails.length > 0
+          ? ` (replaced ${previousOwnerEmails.join(', ')})`
+          : ''
+      }. Reason: ${input.reason}`,
+    });
+
+    return {
+      status: 'ok' as const,
+      owner: recoveredOwner,
+    };
+  });
+}
+
 export async function upsertUserByUid(
   uid: string,
   email: string,
@@ -530,35 +733,75 @@ export async function upsertUserByUid(
       throw new InvitationValidationError(403, 'A verified email address is required.');
     }
 
-    const adminEmails = new Set(
-      String(process.env.PLATFORM_ADMIN_EMAILS || '')
-        .split(',')
-        .map((e) => e.trim().toLowerCase())
-        .filter((e) => e.includes('@'))
-    );
-    const grantSuperAdmin = options.emailVerified === true && adminEmails.has(normalizedEmail);
+    const bootstrapOwnerEmail = getDesignatedBootstrapOwnerEmail();
+    const matchesBootstrapEmail =
+      options.emailVerified === true &&
+      bootstrapOwnerEmail !== null &&
+      normalizedEmail === bootstrapOwnerEmail;
 
-    const [user] = await db
-      .insert(users)
-      .values({
-        uid,
-        email: normalizedEmail,
-        fullName: fullName || normalizedEmail.split('@')[0] || 'User',
-        avatarUrl: avatarUrl || '',
-        ...(grantSuperAdmin ? { isPlatformSuperAdmin: true } : {}),
-        updatedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: {
+    let grantSoleOwner = false;
+    if (matchesBootstrapEmail) {
+      const [existingSoleOwner] = await db
+        .select({ id: users.id, uid: users.uid })
+        .from(users)
+        .where(eq(users.isPlatformSuperAdmin, true))
+        .limit(1);
+      // Only bootstrap if no sole Platform Super Administrator exists yet (or this exact uid already is the sole owner)
+      grantSoleOwner = !existingSoleOwner || existingSoleOwner.uid === uid;
+    }
+
+    let user: typeof users.$inferSelect;
+    try {
+      const [upserted] = await db
+        .insert(users)
+        .values({
+          uid,
           email: normalizedEmail,
-          fullName: fullName || undefined,
-          avatarUrl: avatarUrl || undefined,
-          ...(grantSuperAdmin ? { isPlatformSuperAdmin: true } : {}),
+          fullName: fullName || normalizedEmail.split('@')[0] || 'User',
+          avatarUrl: avatarUrl || '',
+          ...(grantSoleOwner ? { isPlatformSuperAdmin: true } : {}),
           updatedAt: new Date(),
-        },
-      })
-      .returning();
+        })
+        .onConflictDoUpdate({
+          target: users.uid,
+          set: {
+            email: normalizedEmail,
+            fullName: fullName || undefined,
+            avatarUrl: avatarUrl || undefined,
+            ...(grantSoleOwner ? { isPlatformSuperAdmin: true } : {}),
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+      user = upserted;
+    } catch (insertError: any) {
+      // If a concurrent bootstrap hit the single super-admin unique index, safely upsert without elevating
+      if (insertError?.code === '23505' && grantSoleOwner) {
+        const [upserted] = await db
+          .insert(users)
+          .values({
+            uid,
+            email: normalizedEmail,
+            fullName: fullName || normalizedEmail.split('@')[0] || 'User',
+            avatarUrl: avatarUrl || '',
+            isPlatformSuperAdmin: false,
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: users.uid,
+            set: {
+              email: normalizedEmail,
+              fullName: fullName || undefined,
+              avatarUrl: avatarUrl || undefined,
+              updatedAt: new Date(),
+            },
+          })
+          .returning();
+        user = upserted;
+      } else {
+        throw insertError;
+      }
+    }
 
     // Only link pending invitations when Firebase verified the email and status is strictly 'invited'
     if (user && options.emailVerified === true && !options.skipInvitationLinking) {

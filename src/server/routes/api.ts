@@ -31,6 +31,7 @@ import {
   getUserOrganisations,
   queryAssets,
   recordAuditLog,
+  recoverPlatformOwnership,
 } from '../../db/queries.ts';
 import {
   requireAuth,
@@ -268,6 +269,7 @@ export interface ApiRouterDeps {
   queryAssets: typeof queryAssets;
   getAssetDetails: typeof getAssetDetails;
   recordAuditLog: typeof recordAuditLog;
+  recoverPlatformOwnership: typeof recoverPlatformOwnership;
   assertAssetInOrg: typeof assertAssetInOrg;
   assertCategoryInOrg: typeof assertCategoryInOrg;
   assertBranchInOrg: typeof assertBranchInOrg;
@@ -425,6 +427,7 @@ const defaultDeps: ApiRouterDeps = {
   queryAssets,
   getAssetDetails,
   recordAuditLog,
+  recoverPlatformOwnership,
   assertAssetInOrg,
   assertCategoryInOrg,
   assertBranchInOrg,
@@ -826,6 +829,42 @@ apiRouter.get('/me', authGuard, async (req: AuthRequest, res: Response) => {
     res.json({ user, memberships, platformStatus });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to load profile.' });
+  }
+});
+
+// Audited single-owner recovery endpoint (requires verified identity matching server recovery configuration)
+apiRouter.post('/platform-recovery', authGuard, async (req: AuthRequest, res: Response) => {
+  const parsed = z
+    .object({
+      recoveryCode: z.string().trim().max(128).optional(),
+      reason: z.string().trim().min(8, 'Recovery audit reason is required (min 8 chars)').max(300),
+    })
+    .strict()
+    .safeParse(req.body ?? {});
+
+  if (!parsed.success) {
+    sendZodError(res, parsed.error);
+    return;
+  }
+
+  try {
+    const result = await deps.recoverPlatformOwnership({
+      actorUserId: req.authUser!.id,
+      actorEmail: req.authUser!.email,
+      emailVerified: true,
+      recoveryCode: parsed.data.recoveryCode,
+      reason: parsed.data.reason,
+    });
+
+    if (result.status !== 'ok') {
+      res.status(403).json({ error: result.message });
+      return;
+    }
+
+    res.json({ recovered: true, owner: result.owner });
+  } catch (error) {
+    console.error('Platform recovery failed:', error);
+    res.status(500).json({ error: 'Platform owner recovery could not be completed.' });
   }
 });
 
@@ -1797,8 +1836,10 @@ apiRouter.post(
       return;
     }
 
-    if (parsed.data.role === 'platform_super_admin' && !req.authUser!.isPlatformSuperAdmin) {
-      res.status(403).json({ error: 'Only a Platform Super Administrator can assign that role.' });
+    if (parsed.data.role === 'platform_super_admin') {
+      res.status(403).json({
+        error: 'Platform Super Administrator privileges cannot be invited or granted through organisation memberships.',
+      });
       return;
     }
 
@@ -1877,8 +1918,10 @@ apiRouter.patch(
       return;
     }
 
-    if (parsed.data.role === 'platform_super_admin' && !req.authUser!.isPlatformSuperAdmin) {
-      res.status(403).json({ error: 'Cannot assign Platform Super Administrator role.' });
+    if (parsed.data.role === 'platform_super_admin') {
+      res.status(403).json({
+        error: 'Platform Super Administrator privileges cannot be assigned through organisation memberships.',
+      });
       return;
     }
 

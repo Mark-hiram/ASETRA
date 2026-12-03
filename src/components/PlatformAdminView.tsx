@@ -1,46 +1,175 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  ArrowLeft,
+  Bell,
   Building2,
   CheckCircle2,
+  CreditCard,
   Database,
+  Globe,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Package,
   Play,
+  Plus,
   RefreshCw,
-  Settings,
-  ShieldAlert,
+  Server,
   ShieldCheck,
   Sliders,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { ORGANISATION_STATUSES, SUBSCRIPTION_PLANS } from '../shared/asetra';
-import type { PlatformOrganisationSummary, PlatformOverviewPayload } from '../types/client';
+import { resolvePlatformBackSection } from '../lib/navigation';
+import { BackButton } from './BackButton';
+import type {
+  PlatformCommandSection,
+  PlatformInfrastructurePayload,
+  PlatformIntegrationsPayload,
+  PlatformNotificationsPayload,
+  PlatformOrganisationSummary,
+  PlatformOverviewPayload,
+  PlatformSecurityPayload,
+  PlatformUsersPayload,
+} from '../types/client';
+import {
+  OrganisationsSection,
+  SecurityAuditSection,
+  SubscriptionsSection,
+  UsersAccessSection,
+} from './platform/PlatformGovernanceViews';
+import {
+  BackgroundJobsSection,
+  GlobalConfigSection,
+  InfrastructureSection,
+  IntegrationsSection,
+  NotificationsSection,
+} from './platform/PlatformOpsViews';
+import {
+  AccessRestrictedDark,
+  EmptyStateRow,
+  PlanDistributionVisual,
+  PlatformGrowthChart,
+  StatusLabel,
+  formatDateTime,
+} from './platform/PlatformVisuals';
 
 interface Props {
   onOpenNewOrgModal?: () => void;
+  onExitPlatformShell?: () => void;
+  onInspectOrgWorkspace?: (orgId: number) => void;
+  hasOrgMemberships?: boolean;
 }
 
-export const PlatformAdminView: React.FC<Props> = ({ onOpenNewOrgModal }) => {
-  const { authUser, getToken, refreshSession } = useAuth();
+const NAV_GROUPS: Array<{
+  heading: string;
+  items: Array<{
+    id: PlatformCommandSection;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }>;
+}> = [
+  {
+    heading: 'Command & Governance',
+    items: [
+      { id: 'overview', label: 'Platform Overview', icon: LayoutDashboard },
+      { id: 'organisations', label: 'Organisation Management', icon: Building2 },
+      { id: 'subscriptions', label: 'Subscription & Plans', icon: CreditCard },
+      { id: 'users', label: 'Platform Users & Access', icon: Users },
+    ],
+  },
+  {
+    heading: 'Security & Operations',
+    items: [
+      { id: 'security', label: 'Security & Audit Centre', icon: ShieldCheck },
+      { id: 'infrastructure', label: 'Infrastructure & DB Health', icon: Database },
+      { id: 'jobs', label: 'Background Jobs', icon: Play },
+      { id: 'integrations', label: 'API & Integrations', icon: Globe },
+    ],
+  },
+  {
+    heading: 'Communications & Policy',
+    items: [
+      { id: 'notifications', label: 'Platform Notifications', icon: Bell },
+      { id: 'settings', label: 'Global Configuration', icon: Sliders },
+    ],
+  },
+];
+
+const SECTION_META: Record<PlatformCommandSection, { title: string; subtitle: string }> = {
+  overview: {
+    title: 'Platform Overview',
+    subtitle: 'Cross-tenant adoption, database & API health, subscription mix, and active governance alerts.',
+  },
+  organisations: {
+    title: 'Organisation Management',
+    subtitle: 'Tenant directory, lifecycle suspension controls, quota overrides, and operational posture.',
+  },
+  subscriptions: {
+    title: 'Subscription & Plan Management',
+    subtitle: 'Tier allocations across Starter, Professional, and Enterprise plans with live capacity tracking.',
+  },
+  users: {
+    title: 'Platform Users & Access',
+    subtitle: 'Global identity directory, organisation role bindings, and Platform Super Administrator privileges.',
+  },
+  security: {
+    title: 'Security & Audit Centre',
+    subtitle: 'Privileged activity stream, tenant security posture, offline sync anomalies, and enforcement checks.',
+  },
+  infrastructure: {
+    title: 'Infrastructure & Database Health',
+    subtitle: 'Live PostgreSQL telemetry, Express API availability, Node runtime footprint, and error logs.',
+  },
+  jobs: {
+    title: 'Background Jobs & Automation',
+    subtitle: 'On-demand platform scans, health checks, outbound webhook dispatch, and execution history.',
+  },
+  integrations: {
+    title: 'API & Integrations',
+    subtitle: 'Firebase Identity status, SSRF-hardened webhooks, offline PWA sync ledger, and API endpoints.',
+  },
+  notifications: {
+    title: 'Platform Notifications',
+    subtitle: 'Dispatch targeted or global broadcasts to Organisation Administrators and monitor notice delivery.',
+  },
+  settings: {
+    title: 'Global Configuration',
+    subtitle: 'Default subscription tier, registration gating, global maintenance banner, and webhook policy.',
+  },
+};
+
+export const PlatformAdminView: React.FC<Props> = ({
+  onOpenNewOrgModal,
+  onExitPlatformShell,
+  onInspectOrgWorkspace,
+  hasOrgMemberships = true,
+}) => {
+  const { authUser, getToken, refreshSession, signOutUser } = useAuth();
+  const [section, setSection] = useState<PlatformCommandSection>('overview');
+  const [sectionHistory, setSectionHistory] = useState<PlatformCommandSection[]>([]);
+  const [mobileRailOpen, setMobileRailOpen] = useState(false);
+
   const [overview, setOverview] = useState<PlatformOverviewPayload | null>(null);
   const [organisations, setOrganisations] = useState<PlatformOrganisationSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [usersData, setUsersData] = useState<PlatformUsersPayload | null>(null);
+  const [securityData, setSecurityData] = useState<PlatformSecurityPayload | null>(null);
+  const [infraData, setInfraData] = useState<PlatformInfrastructurePayload | null>(null);
+  const [integrationsData, setIntegrationsData] = useState<PlatformIntegrationsPayload | null>(null);
+  const [notificationsData, setNotificationsData] = useState<PlatformNotificationsPayload | null>(
+    null
+  );
+
+  const [loadingCore, setLoadingCore] = useState(true);
+  const [loadingSection, setLoadingSection] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [tab, setTab] = useState<'organisations' | 'settings' | 'jobs'>('organisations');
   const [runningJob, setRunningJob] = useState(false);
-  const [testWebhookOnJob, setTestWebhookOnJob] = useState(false);
-
-  const [editingOrg, setEditingOrg] = useState<PlatformOrganisationSummary | null>(null);
-  const [orgForm, setOrgForm] = useState({
-    status: 'active',
-    suspensionReason: '',
-    subscriptionPlan: 'starter',
-    maxAssetsLimit: '',
-    maxUsersLimit: '',
-  });
-  const [savingOrg, setSavingOrg] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
 
   const [settingsForm, setSettingsForm] = useState({
     maintenanceMode: false,
@@ -50,14 +179,13 @@ export const PlatformAdminView: React.FC<Props> = ({ onOpenNewOrgModal }) => {
     platformNotice: '',
     webhookUrl: '',
   });
-  const [savingSettings, setSavingSettings] = useState(false);
 
-  const loadData = useCallback(async () => {
+  const loadCore = useCallback(async () => {
     if (!authUser?.isPlatformSuperAdmin) {
-      setLoading(false);
+      setLoadingCore(false);
       return;
     }
-    setLoading(true);
+    setLoadingCore(true);
     setError(null);
     try {
       const token = await getToken();
@@ -78,94 +206,137 @@ export const PlatformAdminView: React.FC<Props> = ({ onOpenNewOrgModal }) => {
         webhookUrl: ov.settings.webhookUrl || '',
       });
     } catch (err: any) {
-      setError(err?.message || 'Failed to load platform governance telemetry.');
+      setError(err?.message || 'Failed to load platform command telemetry.');
     } finally {
-      setLoading(false);
+      setLoadingCore(false);
     }
   }, [authUser?.isPlatformSuperAdmin, getToken]);
 
+  const loadSectionData = useCallback(
+    async (target: PlatformCommandSection) => {
+      if (!authUser?.isPlatformSuperAdmin) return;
+      if (!['users', 'security', 'infrastructure', 'integrations', 'notifications'].includes(target)) {
+        return;
+      }
+      setLoadingSection(true);
+      setError(null);
+      try {
+        const token = await getToken();
+        if (target === 'users') {
+          setUsersData(await apiRequest<PlatformUsersPayload>('/api/platform/users', { token }));
+        } else if (target === 'security') {
+          setSecurityData(
+            await apiRequest<PlatformSecurityPayload>('/api/platform/security', { token })
+          );
+        } else if (target === 'infrastructure') {
+          setInfraData(
+            await apiRequest<PlatformInfrastructurePayload>('/api/platform/infrastructure', {
+              token,
+            })
+          );
+        } else if (target === 'integrations') {
+          setIntegrationsData(
+            await apiRequest<PlatformIntegrationsPayload>('/api/platform/integrations', { token })
+          );
+        } else if (target === 'notifications') {
+          setNotificationsData(
+            await apiRequest<PlatformNotificationsPayload>('/api/platform/notifications', {
+              token,
+            })
+          );
+        }
+      } catch (err: any) {
+        setError(err?.message || `Failed to load ${SECTION_META[target].title.toLowerCase()}.`);
+      } finally {
+        setLoadingSection(false);
+      }
+    },
+    [authUser?.isPlatformSuperAdmin, getToken]
+  );
+
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    loadCore();
+  }, [loadCore]);
+
+  useEffect(() => {
+    loadSectionData(section);
+  }, [section, loadSectionData]);
 
   if (!authUser?.isPlatformSuperAdmin) {
-    return (
-      <div className="bg-white border border-red-200 rounded-lg p-6 text-center max-w-lg mx-auto my-8">
-        <ShieldAlert className="w-8 h-8 text-red-600 mx-auto" />
-        <h2 className="mt-2 text-base font-bold text-[#0F1E36]">Platform Access Restricted</h2>
-        <p className="mt-1 text-xs text-slate-600">
-          Platform Super Administrator privileges are required to view multi-tenant governance,
-          subscription limits, and infrastructure telemetry.
-        </p>
-      </div>
-    );
+    return <AccessRestrictedDark />;
   }
 
-  const openEditModal = (row: PlatformOrganisationSummary) => {
-    setEditingOrg(row);
-    setOrgForm({
-      status: row.organisation.status || 'active',
-      suspensionReason: row.organisation.suspensionReason || '',
-      subscriptionPlan: row.organisation.subscriptionPlan || 'starter',
-      maxAssetsLimit:
-        row.organisation.maxAssetsLimit != null ? String(row.organisation.maxAssetsLimit) : '',
-      maxUsersLimit:
-        row.organisation.maxUsersLimit != null ? String(row.organisation.maxUsersLimit) : '',
-    });
+  const refreshAll = async () => {
+    await loadCore();
+    await loadSectionData(section);
   };
 
-  const handleSaveOrg = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingOrg) return;
-    setSavingOrg(true);
+  const handleSaveOrgGovernance = async (
+    orgId: number,
+    payload: {
+      status: string;
+      suspensionReason: string;
+      subscriptionPlan: string;
+      maxAssetsLimit: number | null;
+      maxUsersLimit: number | null;
+    }
+  ): Promise<boolean> => {
     setError(null);
     setMessage(null);
     try {
       const token = await getToken();
-      await apiRequest(`/api/platform/organisations/${editingOrg.organisation.id}`, {
+      await apiRequest(`/api/platform/organisations/${orgId}`, {
         method: 'PATCH',
         token,
-        body: {
-          status: orgForm.status,
-          suspensionReason: orgForm.suspensionReason,
-          subscriptionPlan: orgForm.subscriptionPlan,
-          maxAssetsLimit: orgForm.maxAssetsLimit.trim() ? Number(orgForm.maxAssetsLimit) : null,
-          maxUsersLimit: orgForm.maxUsersLimit.trim() ? Number(orgForm.maxUsersLimit) : null,
-        },
+        body: payload,
       });
-      setMessage(`Updated governance policy for "${editingOrg.organisation.name}".`);
-      setEditingOrg(null);
-      await loadData();
-      await refreshSession();
+      setMessage('Organisation governance policy updated.');
+      await Promise.all([loadCore(), refreshSession()]);
+      return true;
     } catch (err: any) {
-      setError(err?.message || 'Failed to update organisation.');
-    } finally {
-      setSavingOrg(false);
+      setError(err?.message || 'Failed to update organisation settings.');
+      return false;
     }
   };
 
-  const handleQuickToggleStatus = async (row: PlatformOrganisationSummary) => {
-    const nextStatus = row.organisation.status === 'suspended' ? 'active' : 'suspended';
+  const handleQuickPlanChange = async (orgId: number, subscriptionPlan: string) => {
     setError(null);
     setMessage(null);
     try {
       const token = await getToken();
-      await apiRequest(`/api/platform/organisations/${row.organisation.id}`, {
+      await apiRequest(`/api/platform/organisations/${orgId}`, {
         method: 'PATCH',
         token,
-        body: {
-          status: nextStatus,
-          suspensionReason:
-            nextStatus === 'suspended' ? 'Suspended via Platform Governance Console' : '',
-        },
+        body: { subscriptionPlan },
       });
-      setMessage(
-        `${nextStatus === 'suspended' ? 'Suspended' : 'Activated'} "${row.organisation.name}".`
-      );
-      await loadData();
-      await refreshSession();
+      setMessage(`Updated subscription plan to ${subscriptionPlan}.`);
+      await Promise.all([loadCore(), refreshSession()]);
     } catch (err: any) {
-      setError(err?.message || 'Failed to update organisation status.');
+      setError(err?.message || 'Failed to update subscription tier.');
+    }
+  };
+
+  const handleTransferOwnership = async (payload: {
+    targetUserId: number;
+    confirmTargetEmail: string;
+    confirmationPhrase: string;
+    reason: string;
+  }): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      await apiRequest('/api/platform/transfer-ownership', {
+        method: 'POST',
+        token,
+        body: payload,
+      });
+      await refreshSession();
+      onExitPlatformShell?.();
+      return true;
+    } catch (err: any) {
+      setError(err?.message || 'Failed to complete platform ownership transfer.');
+      return false;
     }
   };
 
@@ -181,34 +352,28 @@ export const PlatformAdminView: React.FC<Props> = ({ onOpenNewOrgModal }) => {
         token,
         body: settingsForm,
       });
-      setMessage('Platform governance settings updated.');
-      await loadData();
-      await refreshSession();
+      setMessage('Global platform configuration saved.');
+      await Promise.all([loadCore(), refreshSession()]);
     } catch (err: any) {
-      setError(err?.message || 'Failed to update platform settings.');
+      setError(err?.message || 'Failed to save global configuration.');
     } finally {
       setSavingSettings(false);
     }
   };
 
-  const handleRunJob = async (jobType: 'expiry_scan' | 'health_check') => {
+  const handleRunJob = async (jobType: 'expiry_scan' | 'health_check', testWebhook: boolean) => {
     setRunningJob(true);
     setError(null);
     setMessage(null);
     try {
       const token = await getToken();
-      const res = await apiRequest<{
-        job: { summary: string } | null;
-      }>('/api/platform/jobs/run', {
+      const res = await apiRequest<{ job: { summary: string } }>('/api/platform/jobs/run', {
         method: 'POST',
         token,
-        body: {
-          jobType,
-          testWebhook: testWebhookOnJob,
-        },
+        body: { jobType, testWebhook },
       });
-      setMessage(res.job?.summary || 'Background job completed.');
-      await loadData();
+      setMessage(res.job?.summary || 'Background job executed.');
+      await Promise.all([loadCore(), loadSectionData(section)]);
     } catch (err: any) {
       setError(err?.message || 'Failed to run platform job.');
     } finally {
@@ -216,627 +381,622 @@ export const PlatformAdminView: React.FC<Props> = ({ onOpenNewOrgModal }) => {
     }
   };
 
-  if (loading && !overview) {
-    return (
-      <div className="py-12 text-center text-sm text-slate-500">
-        Loading platform governance metrics…
-      </div>
-    );
-  }
+  const handleBroadcast = async (payload: {
+    title: string;
+    message: string;
+    category: 'platform_advisory' | 'security_alert' | 'maintenance_notice';
+    targetScope: 'all_active_orgs' | 'single_org';
+    organisationId?: number;
+  }): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      const res = await apiRequest<{ createdCount: number }>('/api/platform/notifications/broadcast', {
+        method: 'POST',
+        token,
+        body: payload,
+      });
+      setMessage(`Broadcast delivered to ${res.createdCount} organisation administrator inbox(es).`);
+      await loadSectionData('notifications');
+      return true;
+    } catch (err: any) {
+      setError(err?.message || 'Failed to dispatch broadcast.');
+      return false;
+    }
+  };
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+  const navigateSection = (next: PlatformCommandSection) => {
+    setMobileRailOpen(false);
+    if (next === section) return;
+    setSectionHistory((prev) => {
+      if (prev[prev.length - 1] === section) return prev;
+      const updated = [...prev, section];
+      return updated.length > 20 ? updated.slice(updated.length - 20) : updated;
+    });
+    setSection(next);
+  };
+
+  const goBackSection = () => {
+    setMobileRailOpen(false);
+    const { target, remainingHistory } = resolvePlatformBackSection(section, sectionHistory);
+    setSectionHistory(remainingHistory);
+    setSection(target);
+  };
+
+  const commandRail = (
+    <div className="flex flex-col h-full bg-[#081221] border-r border-slate-800/90 text-slate-200 select-none">
+      {/* Brand */}
+      <div className="px-5 h-16 flex items-center justify-between border-b border-slate-800/90 shrink-0">
         <div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700">
-            <ShieldCheck className="w-4 h-4" />
-            <span>Platform Super Administrator Console</span>
+          <div className="text-sm font-bold tracking-wider text-white font-display flex items-center gap-2">
+            <span className="w-2 h-2 rounded-xs bg-teal-400 inline-block" />
+            <span>ASETRA</span>
           </div>
-          <h1 className="text-xl font-bold text-[#0F1E36] mt-0.5">
-            Multi-Organisation Governance & System Health
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Manage tenant lifecycle, plan quotas, platform configuration, and scheduled maintenance jobs.
-          </p>
+          <div className="text-[11px] text-cyan-300 font-medium mt-0.5">
+            Single-Owner Control Centre
+          </div>
         </div>
+        <button
+          type="button"
+          onClick={() => setMobileRailOpen(false)}
+          aria-label="Close platform navigation"
+          className="lg:hidden p-1.5 text-slate-400 hover:text-white cursor-pointer"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Navigation */}
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.heading}>
+            <div className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              {group.heading}
+            </div>
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateSection(item.id)}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
+                        : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-300' : 'text-slate-400'}`} />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      {/* Bottom Workspace Return & Identity */}
+      <div className="p-3 border-t border-slate-800/90 space-y-2.5 shrink-0">
+        {onExitPlatformShell && hasOrgMemberships && (
           <button
             type="button"
-            onClick={loadData}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50 cursor-pointer"
+            onClick={onExitPlatformShell}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md cursor-pointer transition-colors"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Refresh</span>
+            <ArrowLeft className="w-3.5 h-3.5 text-cyan-300" />
+            <span>Switch to Org Workspace</span>
           </button>
-          {onOpenNewOrgModal && (
-            <button
-              type="button"
-              onClick={onOpenNewOrgModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F1E36] text-white rounded-md hover:bg-[#172b4d] cursor-pointer"
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              <span>Onboard Organisation</span>
-            </button>
+        )}
+
+        <div className="flex items-center gap-2.5 px-1 pt-1">
+          {authUser.avatarUrl ? (
+            <img
+              src={authUser.avatarUrl}
+              alt={authUser.fullName}
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded object-cover border border-slate-700 shrink-0"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded bg-teal-500/20 border border-teal-500/30 text-teal-300 text-xs font-semibold flex items-center justify-center shrink-0">
+              {(authUser.fullName || authUser.email).slice(0, 2).toUpperCase()}
+            </div>
           )}
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium text-white truncate">
+              {authUser.fullName || authUser.email}
+            </div>
+            <div className="text-[11px] text-cyan-300 truncate">Sole Platform Owner (1/1)</div>
+          </div>
+          <button
+            type="button"
+            onClick={signOutUser}
+            title="Sign Out"
+            aria-label="Sign Out"
+            className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-white/5 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
         </div>
       </div>
+    </div>
+  );
 
-      {error && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
-          {error}
-        </div>
-      )}
-      {message && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-900 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{message}</span>
-        </div>
-      )}
+  const meta = SECTION_META[section];
 
-      {/* Platform KPI Strip */}
-      {overview && (
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-          <div className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500">Organisations</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#0F1E36]">
-              {overview.stats.totalOrganisations}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500">
-              {overview.stats.activeOrganisations} active · {overview.stats.suspendedOrganisations} suspended
-            </div>
-          </div>
+  return (
+    <div className="min-h-screen bg-[#060D1A] text-slate-100 flex">
+      {/* Desktop Command Rail */}
+      <aside className="hidden lg:block w-[268px] shrink-0 sticky top-0 h-screen no-print">
+        {commandRail}
+      </aside>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500">Registered Users</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#0F1E36]">
-              {overview.stats.totalUsers}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500">Verified Firebase identities</div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500">Platform Assets</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#0F1E36]">
-              {overview.stats.totalAssets}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500">
-              {overview.stats.totalWorkOrders} work orders
-            </div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500">Offline Sync Batches</div>
-            <div className="mt-1 text-2xl font-bold font-mono text-[#0F1E36]">
-              {overview.stats.totalOfflineSyncOps}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500">Idempotent sync ledger rows</div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-lg p-4">
-            <div className="text-xs text-slate-500 flex items-center gap-1">
-              <Database className="w-3.5 h-3.5 text-teal-600" />
-              <span>PostgreSQL & Auth</span>
-            </div>
-            <div className="mt-1 flex items-center gap-2">
-              <span
-                className={`px-2 py-0.5 text-xs font-semibold rounded ${
-                  overview.health.databaseStatus === 'healthy'
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-red-100 text-red-800'
-                }`}
-              >
-                {overview.health.databaseStatus.toUpperCase()}
-              </span>
-              <span className="text-xs font-mono text-slate-600">
-                {overview.health.databaseLatencyMs} ms
-              </span>
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500">
-              Firebase Admin:{' '}
-              <span className="font-medium text-slate-700">
-                {overview.health.firebaseAdminConfigured ? 'Configured' : 'Default Env'}
-              </span>{' '}
-              · {overview.health.nodeVersion}
-            </div>
-          </div>
+      {/* Mobile Drawer */}
+      {mobileRailOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex no-print">
+          <div className="w-[268px] h-full shrink-0">{commandRail}</div>
+          <div className="flex-1 bg-black/70" onClick={() => setMobileRailOpen(false)} />
         </div>
       )}
 
-      {/* Sub-tabs */}
-      <div className="border-b border-slate-200 flex items-center gap-4">
-        {[
-          { id: 'organisations', label: `Organisations (${organisations.length})`, icon: Building2 },
-          { id: 'settings', label: 'Platform Settings', icon: Settings },
-          { id: 'jobs', label: 'Background Jobs & Health', icon: Activity },
-        ].map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
+      {/* Main Command Canvas */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="h-16 bg-[#081221]/95 backdrop-blur-xs border-b border-slate-800/90 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
+          <div className="flex items-center gap-3 min-w-0">
             <button
-              key={item.id}
               type="button"
-              onClick={() => setTab(item.id as typeof tab)}
-              className={`inline-flex items-center gap-1.5 py-2.5 px-1 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                active
-                  ? 'border-teal-600 text-teal-700'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
+              onClick={() => setMobileRailOpen(true)}
+              aria-label="Open platform navigation"
+              className="lg:hidden p-2 text-slate-300 hover:text-white rounded-md hover:bg-white/5 cursor-pointer"
             >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{item.label}</span>
+              <Menu className="w-5 h-5" />
             </button>
-          );
-        })}
-      </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs text-slate-400">
+                <span className="font-mono text-cyan-300 hidden sm:inline">Sole-Owner Control Centre</span>
+                <span className="hidden sm:inline text-slate-600">/</span>
+                <span className="font-semibold text-white text-sm truncate">{meta.title}</span>
+              </div>
+            </div>
+          </div>
 
-      {/* Tab 1: Organisations */}
-      {tab === 'organisations' && (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                  <th className="py-3 px-4">Organisation</th>
-                  <th className="py-3 px-4">Plan & Quotas</th>
-                  <th className="py-3 px-4 text-right">Assets</th>
-                  <th className="py-3 px-4 text-right">Users</th>
-                  <th className="py-3 px-4 text-right">Open WO</th>
-                  <th className="py-3 px-4 text-right">Recorded Value</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Governance</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {organisations.map((row) => {
-                  const org = row.organisation;
-                  const status = org.status || 'active';
-                  return (
-                    <tr key={org.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-[#0F1E36]">{org.name}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {org.type} · prefix <span className="font-mono">{org.assetIdPrefix}</span>
-                          {org.country ? ` · ${org.country}` : ''}
+          <div className="flex items-center gap-2.5 shrink-0">
+            {overview && (
+              <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded bg-[#0C182B] border border-slate-800 text-[11px] font-mono tabular-nums text-slate-300">
+                <span>
+                  PG{' '}
+                  <strong
+                    className={
+                      overview.health.databaseStatus === 'healthy' ? 'text-emerald-300' : 'text-rose-300'
+                    }
+                  >
+                    {overview.health.databaseStatus === 'healthy' ? 'OK' : 'DEGRADED'}
+                  </strong>{' '}
+                  ({overview.health.databaseLatencyMs}ms)
+                </span>
+                <span className="text-slate-700">|</span>
+                <span>
+                  API{' '}
+                  <strong className="text-cyan-300">
+                    {overview.apiTelemetry?.availabilityPercent != null
+                      ? `${overview.apiTelemetry.availabilityPercent}%`
+                      : 'Active'}
+                  </strong>
+                </span>
+              </div>
+            )}
+
+            {onOpenNewOrgModal && (
+              <button
+                type="button"
+                onClick={onOpenNewOrgModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Onboard Org</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={refreshAll}
+              disabled={loadingCore || loadingSection}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loadingCore || loadingSection ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto space-y-6">
+          {/* Section Title + Back Button on internal platform pages */}
+          {section !== 'overview' && (
+            <div className="flex items-center gap-3 no-print">
+              <BackButton
+                variant="dark"
+                onClick={goBackSection}
+                destinationHint={
+                  SECTION_META[resolvePlatformBackSection(section, sectionHistory).target].title
+                }
+              />
+              <span className="text-xs text-slate-400 truncate">
+                Return to{' '}
+                {SECTION_META[resolvePlatformBackSection(section, sectionHistory).target].title}
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2">
+            <div>
+              <h1 className="text-xl font-bold text-white font-display tracking-tight">
+                {meta.title}
+              </h1>
+              <p className="text-xs text-slate-400 mt-1">{meta.subtitle}</p>
+            </div>
+            {overview && (
+              <div className="text-[11px] font-mono text-slate-500">
+                Snapshot {formatDateTime(overview.health.serverTimestamp)}
+              </div>
+            )}
+          </div>
+
+          {error && (
+            <div className="bg-rose-500/10 border border-rose-500/30 rounded-md px-4 py-3 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {message && (
+            <div className="bg-teal-500/10 border border-teal-500/30 rounded-md px-4 py-3 text-xs text-teal-200 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-teal-400 shrink-0" />
+              <span>{message}</span>
+            </div>
+          )}
+
+          {/* 1. Platform Overview */}
+          {section === 'overview' && (
+            <>
+              {loadingCore && !overview ? (
+                <EmptyStateRow message="Synchronizing global platform telemetry…" />
+              ) : overview ? (
+                <div className="space-y-6">
+                  {/* KPI Strip */}
+                  <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
+                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Organisations</span>
+                        <Building2 className="w-3.5 h-3.5 text-teal-400" />
+                      </div>
+                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-white">
+                        {overview.stats.totalOrganisations}
+                      </div>
+                      <div className="mt-1 text-[11px] font-mono text-slate-400">
+                        {overview.stats.activeOrganisations} active · {overview.stats.onboardingOrganisations} onboarding
+                      </div>
+                    </div>
+
+                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Suspended Orgs</span>
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                      </div>
+                      <div
+                        className={`mt-2 text-2xl font-bold font-mono tabular-nums ${
+                          overview.stats.suspendedOrganisations > 0 ? 'text-rose-300' : 'text-white'
+                        }`}
+                      >
+                        {overview.stats.suspendedOrganisations}
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-400">
+                        {overview.stats.suspendedOrganisations === 0
+                          ? 'All tenants operational'
+                          : 'Access currently locked'}
+                      </div>
+                    </div>
+
+                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Registered Users</span>
+                        <Users className="w-3.5 h-3.5 text-cyan-400" />
+                      </div>
+                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-white">
+                        {overview.stats.totalUsers.toLocaleString()}
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-400">Verified identities</div>
+                    </div>
+
+                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Managed Assets</span>
+                        <Package className="w-3.5 h-3.5 text-teal-400" />
+                      </div>
+                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-white">
+                        {overview.stats.totalAssets.toLocaleString()}
+                      </div>
+                      <div className="mt-1 text-[11px] font-mono text-slate-400">
+                        {overview.stats.totalWorkOrders.toLocaleString()} work orders
+                      </div>
+                    </div>
+
+                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Database Health</span>
+                        <Database className="w-3.5 h-3.5 text-emerald-400" />
+                      </div>
+                      <div className="mt-2 flex items-baseline gap-2">
+                        <span
+                          className={`text-xl font-bold font-mono tabular-nums ${
+                            overview.health.databaseStatus === 'healthy'
+                              ? 'text-emerald-300'
+                              : 'text-rose-300'
+                          }`}
+                        >
+                          {overview.health.databaseLatencyMs} ms
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-400">
+                        PostgreSQL {overview.health.databaseStatus}
+                      </div>
+                    </div>
+
+                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>API Availability</span>
+                        <Server className="w-3.5 h-3.5 text-cyan-400" />
+                      </div>
+                      <div className="mt-2 text-xl font-bold font-mono tabular-nums text-cyan-300">
+                        {overview.apiTelemetry?.availabilityPercent != null
+                          ? `${overview.apiTelemetry.availabilityPercent}%`
+                          : 'Active'}
+                      </div>
+                      <div className="mt-1 text-[11px] font-mono text-slate-400">
+                        {overview.apiTelemetry
+                          ? `${overview.apiTelemetry.totalRequests} reqs · ${overview.apiTelemetry.status5xx} err`
+                          : `Node ${overview.health.nodeVersion}`}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Growth Trend + Subscription Distribution */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                    <div className="lg:col-span-2 bg-[#0C182B] border border-slate-800 rounded-lg p-5 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h2 className="text-sm font-bold text-white font-display">
+                            Platform Growth Trend
+                          </h2>
+                          <p className="text-[11px] text-slate-400">
+                            Monthly tenant onboarding, user registrations, and asset growth from database records
+                          </p>
                         </div>
-                        {status === 'suspended' && org.suspensionReason && (
-                          <div className="text-[11px] text-red-700 mt-0.5">
-                            Reason: {org.suspensionReason}
+                      </div>
+                      <PlatformGrowthChart data={overview.growthTrend || []} />
+                    </div>
+
+                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-5 flex flex-col justify-between space-y-4">
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-bold text-white font-display">
+                            Subscription Mix
+                          </h2>
+                          <button
+                            type="button"
+                            onClick={() => navigateSection('subscriptions')}
+                            className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
+                          >
+                            Manage Tiers →
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Distribution across {overview.stats.totalOrganisations} tenant(s)
+                        </p>
+                        <div className="mt-4">
+                          <PlanDistributionVisual
+                            planBreakdown={overview.stats.planBreakdown}
+                            totalOrganisations={overview.stats.totalOrganisations}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-800 text-[11px] flex items-center justify-between text-slate-400">
+                        <span>Default New Tenant Plan</span>
+                        <span className="capitalize font-mono text-teal-300 font-semibold">
+                          {overview.settings.defaultSubscriptionPlan}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Critical Alerts + Platform Activity Feed */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+                        <h2 className="text-sm font-bold text-white font-display">
+                          Critical Alerts & Signals
+                        </h2>
+                        <span className="font-mono text-xs text-slate-400">
+                          {overview.criticalAlerts?.length ?? 0}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-slate-800/80">
+                        {overview.criticalAlerts && overview.criticalAlerts.length > 0 ? (
+                          overview.criticalAlerts.map((alert) => (
+                            <button
+                              key={alert.id}
+                              type="button"
+                              onClick={() => navigateSection(alert.targetSection)}
+                              className="w-full text-left px-5 py-3.5 hover:bg-[#102038]/60 transition-colors cursor-pointer space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-mono text-slate-400">
+                                  {alert.category}
+                                </span>
+                                <StatusLabel
+                                  tone={
+                                    alert.severity === 'critical'
+                                      ? 'rose'
+                                      : alert.severity === 'warning'
+                                      ? 'amber'
+                                      : 'cyan'
+                                  }
+                                  label={alert.severity}
+                                  icon={alert.severity === 'critical' ? 'bad' : 'warn'}
+                                />
+                              </div>
+                              <div className="text-xs font-semibold text-white">{alert.title}</div>
+                              <div className="text-[11px] text-slate-400">{alert.detail}</div>
+                            </button>
+                          ))
+                        ) : (
+                          <div className="p-6 text-center space-y-1">
+                            <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto" />
+                            <div className="text-xs font-semibold text-white">No Active Platform Alerts</div>
+                            <div className="text-[11px] text-slate-400">
+                              All tenants, quotas, and infrastructure probes are nominal.
+                            </div>
                           </div>
                         )}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="capitalize font-medium text-slate-800">
-                          {org.subscriptionPlan}
-                        </span>
-                        <div className="text-[11px] text-slate-500 font-mono">
-                          Max Assets: {org.maxAssetsLimit ?? 'Plan Default'} · Max Users:{' '}
-                          {org.maxUsersLimit ?? 'Plan Default'}
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Activity className="w-4 h-4 text-teal-400" />
+                          <h2 className="text-sm font-bold text-white font-display">
+                            Recent Platform Activity
+                          </h2>
                         </div>
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono">{row.assetsCount}</td>
-                      <td className="py-3 px-4 text-right font-mono">{row.membersCount}</td>
-                      <td className="py-3 px-4 text-right font-mono">{row.openWorkOrdersCount}</td>
-                      <td className="py-3 px-4 text-right font-mono">
-                        {org.currency} {row.totalAssetValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[11px] font-semibold capitalize ${
-                            status === 'active'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : status === 'suspended'
-                              ? 'bg-red-50 text-red-700 border border-red-200'
-                              : 'bg-amber-50 text-amber-800 border border-amber-200'
-                          }`}
+                        <button
+                          type="button"
+                          onClick={() => navigateSection('security')}
+                          className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
                         >
-                          {status}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(row)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
-                          >
-                            <Sliders className="w-3 h-3" />
-                            <span>Configure</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleQuickToggleStatus(row)}
-                            className={`px-2.5 py-1 text-[11px] font-semibold rounded border cursor-pointer ${
-                              status === 'suspended'
-                                ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                                : 'bg-red-50 border-red-200 text-red-700 hover:bg-red-100'
-                            }`}
-                          >
-                            {status === 'suspended' ? 'Activate' : 'Suspend'}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {organisations.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="py-8 text-center text-xs text-slate-500">
-                      No organisations registered yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Tab 2: Platform Settings */}
-      {tab === 'settings' && (
-        <form
-          onSubmit={handleSaveSettings}
-          className="bg-white border border-slate-200 rounded-lg p-6 max-w-3xl space-y-5"
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="flex items-start gap-3 p-3.5 border border-slate-200 rounded-md cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settingsForm.allowPublicOrgRegistration}
-                onChange={(e) =>
-                  setSettingsForm((prev) => ({
-                    ...prev,
-                    allowPublicOrgRegistration: e.target.checked,
-                  }))
-                }
-                className="mt-0.5 h-4 w-4 text-teal-600 rounded border-slate-300"
-              />
-              <span className="text-xs">
-                <strong className="block font-semibold text-slate-900">
-                  Allow Self-Service Organisation Registration
-                </strong>
-                <span className="text-slate-500">
-                  When unchecked, only Platform Super Administrators can provision new tenants.
-                </span>
-              </span>
-            </label>
-
-            <label className="flex items-start gap-3 p-3.5 border border-slate-200 rounded-md cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settingsForm.maintenanceMode}
-                onChange={(e) =>
-                  setSettingsForm((prev) => ({
-                    ...prev,
-                    maintenanceMode: e.target.checked,
-                  }))
-                }
-                className="mt-0.5 h-4 w-4 text-amber-600 rounded border-slate-300"
-              />
-              <span className="text-xs">
-                <strong className="block font-semibold text-slate-900">
-                  Platform Maintenance Notice Mode
-                </strong>
-                <span className="text-slate-500">
-                  Displays a scheduled maintenance advisory banner to active users.
-                </span>
-              </span>
-            </label>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Default Subscription Plan
-              </label>
-              <select
-                value={settingsForm.defaultSubscriptionPlan}
-                onChange={(e) =>
-                  setSettingsForm((prev) => ({ ...prev, defaultSubscriptionPlan: e.target.value }))
-                }
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-              >
-                {SUBSCRIPTION_PLANS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Platform Support Email
-              </label>
-              <input
-                type="email"
-                value={settingsForm.supportEmail}
-                onChange={(e) =>
-                  setSettingsForm((prev) => ({ ...prev, supportEmail: e.target.value }))
-                }
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Global Platform Notice Banner
-              </label>
-              <input
-                type="text"
-                maxLength={500}
-                value={settingsForm.platformNotice}
-                onChange={(e) =>
-                  setSettingsForm((prev) => ({ ...prev, platformNotice: e.target.value }))
-                }
-                placeholder="Optional platform-wide announcement shown to signed-in members"
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Optional Governance Webhook URL (Public HTTPS/HTTP Only)
-              </label>
-              <input
-                type="url"
-                value={settingsForm.webhookUrl}
-                onChange={(e) =>
-                  setSettingsForm((prev) => ({ ...prev, webhookUrl: e.target.value }))
-                }
-                placeholder="https://hooks.example.org/asetra-platform"
-                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
-              />
-              <p className="mt-1 text-[11px] text-slate-500">
-                Receives platform job summaries when explicitly tested. Private/loopback IP ranges are blocked.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="px-4 py-2 text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white rounded-md disabled:opacity-60 cursor-pointer"
-            >
-              {savingSettings ? 'Saving…' : 'Save Platform Settings'}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Tab 3: Background Jobs & Health */}
-      {tab === 'jobs' && overview && (
-        <div className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div>
-              <h2 className="text-sm font-bold text-[#0F1E36]">Execute Platform Job</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Run cross-organisation warranty/contract/insurance expiry scans or system health diagnostics.
-              </p>
-              <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={testWebhookOnJob}
-                  onChange={(e) => setTestWebhookOnJob(e.target.checked)}
-                  className="h-3.5 w-3.5 text-teal-600 rounded border-slate-300"
-                />
-                <span>Dispatch summary to configured Webhook URL</span>
-              </label>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={runningJob}
-                onClick={() => handleRunJob('expiry_scan')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white rounded-md disabled:opacity-60 cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>Run 30-Day Expiry Scan</span>
-              </button>
-              <button
-                type="button"
-                disabled={runningJob}
-                onClick={() => handleRunJob('health_check')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0F1E36] hover:bg-[#172b4d] text-white rounded-md disabled:opacity-60 cursor-pointer"
-              >
-                <Activity className="w-3.5 h-3.5" />
-                <span>Run Health Check</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 text-xs font-bold text-[#0F1E36]">
-              Recent Background Job History
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2.5 px-4">Timestamp</th>
-                    <th className="py-2.5 px-4">Job Type</th>
-                    <th className="py-2.5 px-4">Status</th>
-                    <th className="py-2.5 px-4 text-right">Items</th>
-                    <th className="py-2.5 px-4 text-right">Duration</th>
-                    <th className="py-2.5 px-4">Triggered By</th>
-                    <th className="py-2.5 px-4">Summary</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
-                  {overview.recentJobs.map((job) => (
-                    <tr key={job.id} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                        {new Date(job.createdAt).toLocaleString()}
-                      </td>
-                      <td className="py-2.5 px-4 font-mono text-[11px] font-semibold text-[#0F1E36]">
-                        {job.jobType}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-semibold capitalize ${
-                            job.status === 'completed'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : job.status === 'warning'
-                              ? 'bg-amber-50 text-amber-800'
-                              : 'bg-red-50 text-red-700'
-                          }`}
-                        >
-                          {job.status}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono">{job.itemsProcessed}</td>
-                      <td className="py-2.5 px-4 text-right font-mono">{job.durationMs} ms</td>
-                      <td className="py-2.5 px-4 text-slate-600">{job.triggeredByName}</td>
-                      <td className="py-2.5 px-4 text-slate-700">{job.summary}</td>
-                    </tr>
-                  ))}
-                  {overview.recentJobs.length === 0 && (
-                    <tr>
-                      <td colSpan={7} className="py-6 text-center text-xs text-slate-500">
-                        No background jobs recorded yet.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Edit Organisation Governance Modal */}
-      {editingOrg && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleSaveOrg}
-            className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-[#0F1E36]">
-                  Governance: {editingOrg.organisation.name}
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Update tenant status, subscription tier, or explicit quota overrides.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingOrg(null)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Organisation Status
-                </label>
-                <select
-                  value={orgForm.status}
-                  onChange={(e) => setOrgForm((p) => ({ ...p, status: e.target.value }))}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                >
-                  {ORGANISATION_STATUSES.map((s) => (
-                    <option key={s.value} value={s.value}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {orgForm.status === 'suspended' && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Suspension Reason
-                  </label>
-                  <input
-                    type="text"
-                    value={orgForm.suspensionReason}
-                    onChange={(e) =>
-                      setOrgForm((p) => ({ ...p, suspensionReason: e.target.value }))
-                    }
-                    placeholder="e.g. Account billing review"
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
-                  />
+                          Full Audit Centre →
+                        </button>
+                      </div>
+                      <div className="divide-y divide-slate-800/80 max-h-[340px] overflow-y-auto">
+                        {overview.activityFeed && overview.activityFeed.length > 0 ? (
+                          overview.activityFeed.map((item) => (
+                            <div
+                              key={item.id}
+                              className="px-5 py-3 flex items-start justify-between gap-4 text-xs hover:bg-[#102038]/40"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-[11px] text-cyan-300">
+                                    {item.action}
+                                  </span>
+                                  <span className="text-slate-600">·</span>
+                                  <span className="text-slate-300 font-medium">
+                                    {item.organisationName || 'Platform'}
+                                  </span>
+                                </div>
+                                <div className="text-slate-300">{item.summary}</div>
+                                <div className="text-[11px] text-slate-500 font-mono">
+                                  Actor: {item.actor}
+                                </div>
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500 whitespace-nowrap shrink-0">
+                                {formatDateTime(item.createdAt)}
+                              </div>
+                            </div>
+                          ))
+                        ) : (
+                          <EmptyStateRow message="No recent platform audit or background job activity recorded." />
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              )}
+              ) : null}
+            </>
+          )}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Subscription Plan
-                </label>
-                <select
-                  value={orgForm.subscriptionPlan}
-                  onChange={(e) =>
-                    setOrgForm((p) => ({ ...p, subscriptionPlan: e.target.value }))
-                  }
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                >
-                  {SUBSCRIPTION_PLANS.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {p.label} ({p.assetLimit})
-                    </option>
-                  ))}
-                </select>
-              </div>
+          {section === 'organisations' && (
+            <OrganisationsSection
+              organisations={organisations}
+              onSaveOrgGovernance={handleSaveOrgGovernance}
+              onOpenNewOrgModal={onOpenNewOrgModal}
+              onInspectOrgWorkspace={onInspectOrgWorkspace}
+            />
+          )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Max Assets Override
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={orgForm.maxAssetsLimit}
-                    onChange={(e) =>
-                      setOrgForm((p) => ({ ...p, maxAssetsLimit: e.target.value }))
-                    }
-                    placeholder="Unlimited"
-                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Max Users Override
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={orgForm.maxUsersLimit}
-                    onChange={(e) =>
-                      setOrgForm((p) => ({ ...p, maxUsersLimit: e.target.value }))
-                    }
-                    placeholder="Unlimited"
-                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
-                  />
-                </div>
-              </div>
-            </div>
+          {section === 'subscriptions' && (
+            <SubscriptionsSection
+              organisations={organisations}
+              planBreakdown={overview?.stats.planBreakdown || {}}
+              defaultPlan={overview?.settings.defaultSubscriptionPlan || 'starter'}
+              onUpdatePlan={handleQuickPlanChange}
+              onNavigateOrganisations={() => navigateSection('organisations')}
+            />
+          )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingOrg(null)}
-                className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingOrg}
-                className="px-4 py-2 text-xs font-semibold bg-[#0F1E36] text-white rounded-md hover:bg-[#172b4d] disabled:opacity-60 cursor-pointer"
-              >
-                {savingOrg ? 'Saving…' : 'Save Governance'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+          {section === 'users' && (
+            <UsersAccessSection
+              data={usersData}
+              currentUserId={authUser.id}
+              loading={loadingSection}
+              onTransferOwnership={handleTransferOwnership}
+            />
+          )}
+
+          {section === 'security' && (
+            <SecurityAuditSection data={securityData} loading={loadingSection} />
+          )}
+
+          {section === 'infrastructure' && (
+            <InfrastructureSection
+              data={infraData}
+              loading={loadingSection}
+              onRefresh={() => loadSectionData('infrastructure')}
+            />
+          )}
+
+          {section === 'jobs' && (
+            <BackgroundJobsSection
+              jobs={overview?.recentJobs || []}
+              webhookConfigured={Boolean(overview?.settings.webhookUrl)}
+              runningJob={runningJob}
+              onRunJob={handleRunJob}
+            />
+          )}
+
+          {section === 'integrations' && (
+            <IntegrationsSection
+              data={integrationsData}
+              loading={loadingSection}
+              onTestWebhook={() => handleRunJob('health_check', true)}
+              onNavigateSettings={() => navigateSection('settings')}
+            />
+          )}
+
+          {section === 'notifications' && (
+            <NotificationsSection
+              data={notificationsData}
+              organisations={organisations}
+              loading={loadingSection}
+              onBroadcast={handleBroadcast}
+            />
+          )}
+
+          {section === 'settings' && (
+            <GlobalConfigSection
+              settingsForm={settingsForm}
+              onChange={setSettingsForm}
+              saving={savingSettings}
+              onSubmit={handleSaveSettings}
+            />
+          )}
+        </main>
+      </div>
     </div>
   );
 };

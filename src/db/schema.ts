@@ -1,4 +1,4 @@
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
   boolean,
   index,
@@ -11,16 +11,24 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
-export const users = pgTable('users', {
-  id: serial('id').primaryKey(),
-  uid: text('uid').notNull().unique(),
-  email: text('email').notNull(),
-  fullName: text('full_name').notNull().default(''),
-  avatarUrl: text('avatar_url').notNull().default(''),
-  isPlatformSuperAdmin: boolean('is_platform_super_admin').notNull().default(false),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+export const users = pgTable(
+  'users',
+  {
+    id: serial('id').primaryKey(),
+    uid: text('uid').notNull().unique(),
+    email: text('email').notNull(),
+    fullName: text('full_name').notNull().default(''),
+    avatarUrl: text('avatar_url').notNull().default(''),
+    isPlatformSuperAdmin: boolean('is_platform_super_admin').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('users_single_platform_super_admin_idx')
+      .on(table.isPlatformSuperAdmin)
+      .where(sql`${table.isPlatformSuperAdmin} = true`),
+  ]
+);
 
 export const organisations = pgTable('organisations', {
   id: serial('id').primaryKey(),

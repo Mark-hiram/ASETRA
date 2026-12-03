@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { apiRouter } from './src/server/routes/api.ts';
+import { platformTelemetryMiddleware } from './src/server/platformTelemetry.ts';
 
 dotenv.config();
 
@@ -26,6 +27,8 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
+
+  app.use('/api', platformTelemetryMiddleware);
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'asetra' });

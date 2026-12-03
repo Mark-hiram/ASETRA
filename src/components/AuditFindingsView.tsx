@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { BackButton } from './BackButton';
 import {
   AUDIT_FINDING_STATUSES,
   AUDIT_FINDING_TYPES,
@@ -671,13 +672,16 @@ const FindingDetailDrawer: React.FC<{
     <div className="fixed inset-0 z-50 bg-slate-900/45 flex justify-end">
       <div className="bg-white w-full max-w-xl h-full overflow-y-auto border-l border-slate-200 p-6">
         <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-          <div>
-            <div className="text-xs font-mono font-semibold text-teal-700">{f.findingCode}</div>
-            <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">{f.title}</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {formatType(f.findingType)} · Severity: {f.severity.toUpperCase()} · Reported by{' '}
-              {f.reportedByName}
-            </p>
+          <div className="flex items-start gap-3">
+            <BackButton onClick={onClose} label="Back" destinationHint="Audit Findings" />
+            <div>
+              <div className="text-xs font-mono font-semibold text-teal-700">{f.findingCode}</div>
+              <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">{f.title}</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {formatType(f.findingType)} · Severity: {f.severity.toUpperCase()} · Reported by{' '}
+                {f.reportedByName}
+              </p>
+            </div>
           </div>
           <button
             type="button"

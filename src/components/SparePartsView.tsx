@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Boxes, History, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { BackButton } from './BackButton';
 import { SPARE_PART_TX_TYPES, hasPermission } from '../shared/asetra';
 import type { SparePartRecord, SparePartTransactionRecord } from '../types/client';
 
@@ -702,15 +703,18 @@ export const SparePartsView: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-slate-900/45 flex justify-end">
           <div className="bg-white w-full max-w-xl h-full overflow-y-auto border-l border-slate-200 p-6 space-y-5">
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-              <div>
-                <div className="text-xs font-mono font-semibold text-teal-700">
-                  {ledgerPart.partCode}
+              <div className="flex items-start gap-3">
+                <BackButton onClick={() => setLedgerPart(null)} label="Back" destinationHint="Spare Parts" />
+                <div>
+                  <div className="text-xs font-mono font-semibold text-teal-700">
+                    {ledgerPart.partCode}
+                  </div>
+                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">{ledgerPart.name}</h2>
+                  <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                    Current Stock: {ledgerPart.quantityOnHand} {ledgerPart.unit} · Min:{' '}
+                    {ledgerPart.minimumStockLevel} {ledgerPart.unit}
+                  </p>
                 </div>
-                <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">{ledgerPart.name}</h2>
-                <p className="text-xs text-slate-500 mt-0.5 font-mono">
-                  Current Stock: {ledgerPart.quantityOnHand} {ledgerPart.unit} · Min:{' '}
-                  {ledgerPart.minimumStockLevel} {ledgerPart.unit}
-                </p>
               </div>
               <button
                 type="button"
