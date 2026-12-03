@@ -23,6 +23,7 @@ interface QrVerifyViewProps {
   onClearInitialToken?: () => void;
   onOpenAssetInOrg: (organisationId: number, assetId: number) => void;
   onReportFault?: (organisationId: number, assetId: number) => void;
+  onOpenOfflineSync?: () => void;
 }
 
 export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
@@ -30,6 +31,7 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
   onClearInitialToken,
   onOpenAssetInOrg,
   onReportFault,
+  onOpenOfflineSync,
 }) => {
   const { getToken } = useAuth();
   const [query, setQuery] = useState(initialToken || '');
@@ -71,6 +73,15 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
         // treat as literal token/code
       }
 
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setResult(null);
+        setError('You are currently offline. Use the Offline & Sync Center to verify against your locally cached register.');
+        if (onOpenOfflineSync) {
+          onOpenOfflineSync();
+        }
+        return;
+      }
+
       setLoading(true);
       setError(null);
       try {
@@ -87,7 +98,7 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
         setLoading(false);
       }
     },
-    [getToken]
+    [getToken, onOpenOfflineSync]
   );
 
   useEffect(() => {

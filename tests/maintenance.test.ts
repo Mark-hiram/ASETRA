@@ -9,6 +9,7 @@ import { createMaintenanceRouter } from '../src/server/routes/maintenance.ts';
 import {
   computeNextDueDate,
   getDisallowedWorkOrderFieldsForRole,
+  hasPermission,
   isMaintenanceOverdue,
   isUpcomingMaintenance,
 } from '../src/shared/asetra.ts';
@@ -144,7 +145,34 @@ function createMaintenanceHarness() {
   ];
   const partTxStore: Array<Record<string, any>> = [];
   const historyStore: Array<Record<string, any>> = [];
-  const notificationsStore: Array<Record<string, any>> = [];
+  const notificationsStore: Array<Record<string, any>> = [
+    {
+      id: 901,
+      organisationId: 1,
+      recipientUserId: 11,
+      recipientRole: 'technician',
+      category: 'task_assigned',
+      title: 'Technician Work Order Assigned',
+      message: 'Inspect radiator clamp',
+      entityType: 'work_order',
+      entityId: '1',
+      isRead: false,
+      createdAt: now,
+    },
+    {
+      id: 902,
+      organisationId: 2,
+      recipientUserId: 20,
+      recipientRole: 'organisation_admin',
+      category: 'fault_reported',
+      title: 'Org 2 Alert',
+      message: 'MRI Chiller check',
+      entityType: 'fault',
+      entityId: '2',
+      isRead: false,
+      createdAt: now,
+    },
+  ];
   const auditLogs: Array<Record<string, unknown>> = [];
 
   let nextId = 1000;
@@ -588,14 +616,31 @@ function createMaintenanceHarness() {
       membersList: memberships.filter((m) => m.organisationId === orgId) as any,
     }),
 
-    listNotifications: async (orgId) => ({
-      persisted: notificationsStore.filter((n) => n.organisationId === orgId) as any,
-      schedules: schedulesStore.filter((s) => s.organisationId === orgId) as any,
-      workOrders: workOrdersStore.filter((w) => w.organisationId === orgId) as any,
-      lowStockParts: partsStore.filter((p) => p.organisationId === orgId && p.quantityOnHand <= p.minimumStockLevel) as any,
-    }),
-    markNotificationRead: async (orgId, id) => {
-      const n = notificationsStore.find((item) => item.id === id && item.organisationId === orgId);
+    listNotifications: async (orgId, userId, role) => {
+      const isManagerOrAdmin =
+        hasPermission(role, 'maintenance:manage') ||
+        hasPermission(role, 'assignments:manage') ||
+        hasPermission(role, 'org:update');
+      return {
+        persisted: notificationsStore.filter(
+          (n) =>
+            n.organisationId === orgId &&
+            (isManagerOrAdmin || n.recipientUserId === userId || n.recipientRole === role)
+        ) as any,
+        schedules: schedulesStore.filter((s) => s.organisationId === orgId) as any,
+        workOrders: workOrdersStore.filter((w) => w.organisationId === orgId) as any,
+        lowStockParts: partsStore.filter((p) => p.organisationId === orgId && p.quantityOnHand <= p.minimumStockLevel) as any,
+      };
+    },
+    markNotificationRead: async (orgId, id, userId, role) => {
+      const isManagerOrAdmin =
+        hasPermission(role, 'maintenance:manage') || hasPermission(role, 'org:update');
+      const n = notificationsStore.find(
+        (item) =>
+          item.id === id &&
+          item.organisationId === orgId &&
+          (isManagerOrAdmin || item.recipientUserId === userId || item.recipientRole === role)
+      );
       if (!n) return null;
       n.isRead = true;
       return n as any;
@@ -607,7 +652,17 @@ function createMaintenanceHarness() {
   app.use(express.json());
   app.use('/api/maintenance', router);
 
-  return { app, assetsStore, schedulesStore, faultsStore, workOrdersStore, partsStore, historyStore, auditLogs };
+  return {
+    app,
+    assetsStore,
+    schedulesStore,
+    faultsStore,
+    workOrdersStore,
+    partsStore,
+    historyStore,
+    notificationsStore,
+    auditLogs,
+  };
 }
 
 async function callJson(baseUrl: string, path: string, options: { method?: string; userId?: number; orgId?: number; body?: unknown }) {
@@ -841,5 +896,43 @@ describe('ASETRA Phase 2 Maintenance & Repairs Module', () => {
     });
     assert.equal(mgrReport.status, 200);
     assert.equal(mgrReport.data.summary.totalMaintenanceCost, 165);
+  });
+
+  it('scopes notifications by organisation and recipient role/user (prevents IDOR)', async () => {
+    // Staff member (User 12) cannot mark Technician (User 11) notification 901 as read
+    const staffAttempt = await callJson(baseUrl, '/api/maintenance/notifications/901/read', {
+      method: 'PATCH',
+      userId: 12,
+      orgId: 1,
+    });
+    assert.equal(staffAttempt.status, 404);
+    assert.equal(h.notificationsStore.find((n) => n.id === 901)?.isRead, false);
+
+    // Org 2 admin (User 20) cannot mark Org 1 notification 901 as read
+    const crossOrgAttempt = await callJson(baseUrl, '/api/maintenance/notifications/901/read', {
+      method: 'PATCH',
+      userId: 20,
+      orgId: 2,
+    });
+    assert.equal(crossOrgAttempt.status, 404);
+    assert.equal(h.notificationsStore.find((n) => n.id === 901)?.isRead, false);
+
+    // Staff member listing does not include technician-only notification 901
+    const staffList = await callJson(baseUrl, '/api/maintenance/notifications', {
+      method: 'GET',
+      userId: 12,
+      orgId: 1,
+    });
+    assert.equal(staffList.status, 200);
+    assert.equal(staffList.data.notifications.some((n: any) => n.id === 901), false);
+
+    // Assigned technician (User 11) can read and mark notification 901 as read
+    const techMark = await callJson(baseUrl, '/api/maintenance/notifications/901/read', {
+      method: 'PATCH',
+      userId: 11,
+      orgId: 1,
+    });
+    assert.equal(techMark.status, 200);
+    assert.equal(techMark.data.notification.isRead, true);
   });
 });

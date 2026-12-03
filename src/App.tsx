@@ -1,14 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowRightLeft,
   BarChart3,
   Bell,
   Boxes,
+  Building,
   Building2,
+  Calculator,
   CalendarClock,
   ChevronDown,
   ClipboardCheck,
+  CloudOff,
+  Coins,
+  FileCheck2,
+  FileSpreadsheet,
   FileWarning,
   FolderTree,
   LayoutDashboard,
@@ -18,15 +25,20 @@ import {
   Package,
   Plus,
   QrCode,
+  Receipt,
   Repeat,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   Tags,
+  TrendingDown,
   UserCheck,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { OfflineSyncProvider } from './context/OfflineSyncContext';
 import { apiRequest } from './lib/api';
 import { SignInView } from './components/SignInView';
 import { RegisterOrgModal } from './components/RegisterOrgModal';
@@ -36,7 +48,6 @@ import { QrVerifyView } from './components/QrVerifyView';
 import { CategoriesView } from './components/CategoriesView';
 import { StructureView } from './components/StructureView';
 import { OrganisationTeamView } from './components/OrganisationTeamView';
-import { PlannedModuleView } from './components/PlannedModuleView';
 import { MaintenanceOverviewView } from './components/MaintenanceOverviewView';
 import { FaultReportsView } from './components/FaultReportsView';
 import { WorkOrdersView } from './components/WorkOrdersView';
@@ -49,7 +60,20 @@ import { PhysicalVerificationView } from './components/PhysicalVerificationView'
 import { AuditCampaignsView } from './components/AuditCampaignsView';
 import { AuditFindingsView } from './components/AuditFindingsView';
 import { AccountabilityReportsView } from './components/AccountabilityReportsView';
-import { PLANNED_MODULES, getRoleLabel, hasPermission } from './shared/asetra';
+import { FinanceOverviewView } from './components/FinanceOverviewView';
+import { DepreciationView } from './components/DepreciationView';
+import { MaintenanceCostsView } from './components/MaintenanceCostsView';
+import { SuppliersContractsView } from './components/SuppliersContractsView';
+import { AssetIntelligenceView } from './components/AssetIntelligenceView';
+import { FinancialReportsView } from './components/FinancialReportsView';
+import { OfflineSyncView } from './components/OfflineSyncView';
+import { PlatformAdminView } from './components/PlatformAdminView';
+import {
+  OfflineStatusChip,
+  PWAInstallButton,
+  ServiceWorkerUpdateBanner,
+} from './components/PWAInstallButton';
+import { getRoleLabel, hasPermission } from './shared/asetra';
 import type { MaintenanceNotificationsPayload } from './types/client';
 
 type ActiveRoute =
@@ -72,7 +96,18 @@ type ActiveRoute =
   | 'audit_campaigns'
   | 'audit_findings'
   | 'accountability_reports'
-  | `planned:${string}`;
+  | 'finance_overview'
+  | 'finance_valuation'
+  | 'finance_depreciation'
+  | 'finance_costs'
+  | 'finance_warranties'
+  | 'finance_suppliers'
+  | 'finance_contracts'
+  | 'finance_insurance'
+  | 'asset_intelligence'
+  | 'finance_reports'
+  | 'offline_sync'
+  | 'platform_admin';
 
 function WorkspaceShell() {
   const {
@@ -80,6 +115,7 @@ function WorkspaceShell() {
     authUser,
     memberships,
     activeOrg,
+    platformStatus,
     setActiveOrgId,
     signInWithGoogle,
     signOutUser,
@@ -110,8 +146,11 @@ function WorkspaceShell() {
     null
   );
 
+  const isOrgSuspended =
+    Boolean(activeOrg?.organisation.status === 'suspended') && !authUser?.isPlatformSuperAdmin;
+
   const loadNotifications = useCallback(async () => {
-    if (!firebaseUser || !authUser || !activeOrg) return;
+    if (!firebaseUser || !authUser || !activeOrg || isOrgSuspended) return;
     try {
       const token = await getToken();
       const data = await apiRequest<MaintenanceNotificationsPayload>(
@@ -122,7 +161,7 @@ function WorkspaceShell() {
     } catch {
       // keep existing notifications state if background refresh fails
     }
-  }, [firebaseUser, authUser, activeOrg, getToken]);
+  }, [firebaseUser, authUser, activeOrg, isOrgSuspended, getToken]);
 
   useEffect(() => {
     loadNotifications();
@@ -156,12 +195,46 @@ function WorkspaceShell() {
   }
 
   if (memberships.length === 0 || !activeOrg) {
+    if (
+      platformStatus &&
+      !platformStatus.allowPublicOrgRegistration &&
+      !authUser.isPlatformSuperAdmin
+    ) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex flex-col">
+          <header className="bg-white border-b border-slate-200 px-6 h-16 flex items-center justify-between">
+            <div className="text-lg font-bold tracking-tight text-[#0F1E36] font-display">ASETRA</div>
+            <button
+              type="button"
+              onClick={signOutUser}
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </header>
+          <main className="flex-1 flex items-center justify-center p-6">
+            <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-6 text-center space-y-3">
+              <ShieldAlert className="w-8 h-8 text-amber-600 mx-auto" />
+              <h1 className="text-lg font-bold text-[#0F1E36]">Organisation Invitation Required</h1>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Self-service organisation registration is currently disabled by the Platform
+                Administrator. Ask your Organisation Administrator to invite{' '}
+                <span className="font-semibold text-slate-900">{authUser.email}</span> or contact{' '}
+                <span className="font-mono">{platformStatus.supportEmail || 'support@asetra.app'}</span>.
+              </p>
+            </div>
+          </main>
+        </div>
+      );
+    }
     return <RegisterOrgModal isOnboarding={true} />;
   }
 
-  const canCreateAsset = hasPermission(activeOrg.role, 'assets:create');
+  const canCreateAsset = !isOrgSuspended && hasPermission(activeOrg.role, 'assets:create');
+  const canSelfRegisterOrg =
+    authUser.isPlatformSuperAdmin || (platformStatus?.allowPublicOrgRegistration ?? true);
 
-  const routeLabelMap: Record<string, string> = {
+  const routeLabelMap: Record<ActiveRoute, string> = {
     dashboard: 'Dashboard',
     assets: 'Asset Register',
     verify: 'QR Verification',
@@ -181,11 +254,21 @@ function WorkspaceShell() {
     audit_campaigns: 'Audit Campaigns',
     audit_findings: 'Audit Findings',
     accountability_reports: 'Accountability Reports',
+    finance_overview: 'Financial Overview',
+    finance_valuation: 'Asset Valuation & Approval',
+    finance_depreciation: 'Depreciation Register',
+    finance_costs: 'Maintenance & Repair Costs',
+    finance_warranties: 'Warranties & Claims',
+    finance_suppliers: 'Suppliers & Vendors',
+    finance_contracts: 'Service Contracts',
+    finance_insurance: 'Insurance Coverage',
+    asset_intelligence: 'Asset Health Intelligence',
+    finance_reports: 'Financial Reports & Exports',
+    offline_sync: 'Offline & Sync Center',
+    platform_admin: 'Platform Super Admin',
   };
 
-  const currentBreadcrumb = route.startsWith('planned:')
-    ? PLANNED_MODULES.find((m) => `planned:${m.id}` === route)?.title || 'Planned Module'
-    : routeLabelMap[route] || 'Dashboard';
+  const currentBreadcrumb = routeLabelMap[route] || 'Dashboard';
 
   const navigate = (next: ActiveRoute) => {
     setRoute(next);
@@ -311,6 +394,69 @@ function WorkspaceShell() {
     },
   ].filter((item) => item.visible);
 
+  const financeNavItems = [
+    {
+      id: 'finance_overview' as ActiveRoute,
+      label: 'Financial Overview',
+      icon: Coins,
+      visible: hasPermission(activeOrg.role, 'finance:read'),
+    },
+    {
+      id: 'finance_valuation' as ActiveRoute,
+      label: 'Valuation & Book Value',
+      icon: ShieldCheck,
+      visible: hasPermission(activeOrg.role, 'finance:read'),
+    },
+    {
+      id: 'finance_depreciation' as ActiveRoute,
+      label: 'Depreciation',
+      icon: TrendingDown,
+      visible: hasPermission(activeOrg.role, 'finance:read'),
+    },
+    {
+      id: 'finance_costs' as ActiveRoute,
+      label: 'Maintenance Costs',
+      icon: Receipt,
+      visible: hasPermission(activeOrg.role, 'finance:read'),
+    },
+    {
+      id: 'finance_warranties' as ActiveRoute,
+      label: 'Warranties & Claims',
+      icon: FileCheck2,
+      visible: hasPermission(activeOrg.role, 'finance:read'),
+    },
+    {
+      id: 'finance_suppliers' as ActiveRoute,
+      label: 'Suppliers & Vendors',
+      icon: Building,
+      visible: hasPermission(activeOrg.role, 'finance:read'),
+    },
+    {
+      id: 'finance_contracts' as ActiveRoute,
+      label: 'Service Contracts',
+      icon: Calculator,
+      visible: hasPermission(activeOrg.role, 'finance:read'),
+    },
+    {
+      id: 'finance_insurance' as ActiveRoute,
+      label: 'Insurance Policies',
+      icon: Shield,
+      visible: hasPermission(activeOrg.role, 'finance:read'),
+    },
+    {
+      id: 'asset_intelligence' as ActiveRoute,
+      label: 'Asset Intelligence',
+      icon: Activity,
+      visible: hasPermission(activeOrg.role, 'finance:read'),
+    },
+    {
+      id: 'finance_reports' as ActiveRoute,
+      label: 'Financial Reports',
+      icon: FileSpreadsheet,
+      visible: hasPermission(activeOrg.role, 'reports:financial'),
+    },
+  ].filter((item) => item.visible);
+
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[#0F1E36] text-slate-200 select-none">
       {/* Brand */}
@@ -345,26 +491,29 @@ function WorkspaceShell() {
             {memberships.map((m) => (
               <option key={m.organisation.id} value={m.organisation.id}>
                 {m.organisation.name}
+                {m.organisation.status === 'suspended' ? ' (Suspended)' : ''}
               </option>
             ))}
           </select>
           <ChevronDown className="w-3.5 h-3.5 text-slate-300 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
-        <button
-          type="button"
-          onClick={() => setShowNewOrgModal(true)}
-          className="mt-2 w-full inline-flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-medium text-teal-300 hover:text-white hover:bg-white/5 rounded transition-colors cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Register Organisation</span>
-        </button>
+        {canSelfRegisterOrg && (
+          <button
+            type="button"
+            onClick={() => setShowNewOrgModal(true)}
+            className="mt-2 w-full inline-flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-medium text-teal-300 hover:text-white hover:bg-white/5 rounded transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Register Organisation</span>
+          </button>
+        )}
       </div>
 
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
         <div>
           <div className="px-2.5 mb-2 text-[11px] font-semibold text-slate-400">
-            Phase 1 Core
+            Core Asset Operations
           </div>
           <div className="space-y-1">
             {[
@@ -454,34 +603,76 @@ function WorkspaceShell() {
           </div>
         )}
 
+        {financeNavItems.length > 0 && (
+          <div>
+            <div className="px-2.5 mb-2 text-[11px] font-semibold text-slate-400">
+              Financial & Intelligence
+            </div>
+            <div className="space-y-1">
+              {financeNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = route === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigate(item.id)}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div>
           <div className="px-2.5 mb-2 text-[11px] font-semibold text-slate-400">
-            Planned Modules (Phase 3–4)
+            Mobile & Offline
           </div>
-          <div className="space-y-0.5">
-            {PLANNED_MODULES.map((mod) => {
-              const target = `planned:${mod.id}` as ActiveRoute;
-              const active = route === target;
-              return (
-                <button
-                  key={mod.id}
-                  type="button"
-                  onClick={() => navigate(target)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-md text-xs transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white/15 text-white font-medium'
-                      : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
-                  }`}
-                >
-                  <span className="truncate">{mod.title}</span>
-                  <span className="text-[10px] font-mono text-slate-500 shrink-0">
-                    {mod.phase.replace('Phase ', 'P')}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => navigate('offline_sync')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                route === 'offline_sync'
+                  ? 'bg-teal-600 text-white'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <CloudOff className="w-4 h-4 shrink-0" />
+              <span className="truncate">Offline & Sync Center</span>
+            </button>
           </div>
         </div>
+
+        {authUser.isPlatformSuperAdmin === true && (
+          <div>
+            <div className="px-2.5 mb-2 text-[11px] font-semibold text-teal-300">
+              Platform Administration
+            </div>
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => navigate('platform_admin')}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  route === 'platform_admin'
+                    ? 'bg-teal-600 text-white'
+                    : 'text-slate-200 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span className="truncate">Platform Super Admin</span>
+              </button>
+            </div>
+          </div>
+        )}
       </nav>
 
       {/* User Footer */}
@@ -537,6 +728,8 @@ function WorkspaceShell() {
       navigate('audit_campaigns');
     } else if (entityType === 'audit_finding') {
       navigate('audit_findings');
+    } else if (entityType === 'finance_overview') {
+      navigate('finance_warranties');
     } else {
       navigate('maintenance');
     }
@@ -562,6 +755,19 @@ function WorkspaceShell() {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
+        <ServiceWorkerUpdateBanner />
+
+        {(platformStatus?.maintenanceMode || platformStatus?.platformNotice) && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2 text-xs text-amber-900 flex items-center gap-2 no-print">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              {platformStatus.maintenanceMode && <strong>Maintenance Advisory: </strong>}
+              {platformStatus.platformNotice ||
+                'Platform maintenance is underway. Contact support for urgent assistance.'}
+            </span>
+          </div>
+        )}
+
         <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -574,7 +780,7 @@ function WorkspaceShell() {
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
               <Building2 className="w-4 h-4 text-slate-400 shrink-0 hidden sm:block" />
-              <span className="text-slate-500 truncate max-w-[180px]">
+              <span className="text-slate-500 truncate max-w-[160px]">
                 {activeOrg.organisation.name}
               </span>
               <span className="text-slate-300">/</span>
@@ -582,8 +788,11 @@ function WorkspaceShell() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden md:inline text-xs text-slate-500">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <OfflineStatusChip onClick={() => navigate('offline_sync')} />
+            <PWAInstallButton compact />
+
+            <span className="hidden xl:inline text-xs text-slate-500">
               {getRoleLabel(activeOrg.role)}
             </span>
 
@@ -715,151 +924,201 @@ function WorkspaceShell() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
-          {route === 'dashboard' && (
-            <DashboardView
-              onOpenAssets={() => setRoute('assets')}
-              onOpenRegisterAsset={() => {
-                setRoute('assets');
-                setOpenRegisterAssetFlag(true);
-              }}
-              onSelectAssetId={(id) => {
-                setSelectedAssetId(id);
-                setRoute('assets');
-              }}
-              onOpenStructure={() => setRoute('structure')}
-            />
-          )}
+          {route === 'platform_admin' ? (
+            <PlatformAdminView onOpenNewOrgModal={() => setShowNewOrgModal(true)} />
+          ) : isOrgSuspended ? (
+            <div className="bg-white border border-red-200 rounded-lg p-8 max-w-xl mx-auto my-8 text-center space-y-3">
+              <ShieldAlert className="w-10 h-10 text-red-600 mx-auto" />
+              <h2 className="text-lg font-bold text-[#0F1E36]">
+                Organisation Workspace Suspended
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Access to <span className="font-semibold">{activeOrg.organisation.name}</span> is
+                currently suspended.
+                {activeOrg.organisation.suspensionReason
+                  ? ` Reason: ${activeOrg.organisation.suspensionReason}`
+                  : ''}
+              </p>
+              <p className="text-xs text-slate-500">
+                Switch to another active organisation from the sidebar or contact{' '}
+                <span className="font-mono">
+                  {platformStatus?.supportEmail || 'support@asetra.app'}
+                </span>
+                .
+              </p>
+            </div>
+          ) : (
+            <>
+              {route === 'dashboard' && (
+                <DashboardView
+                  onOpenAssets={() => setRoute('assets')}
+                  onOpenRegisterAsset={() => {
+                    setRoute('assets');
+                    setOpenRegisterAssetFlag(true);
+                  }}
+                  onSelectAssetId={(id) => {
+                    setSelectedAssetId(id);
+                    setRoute('assets');
+                  }}
+                  onOpenStructure={() => setRoute('structure')}
+                />
+              )}
 
-          {route === 'assets' && (
-            <AssetsView
-              openRegisterOnMount={openRegisterAssetFlag}
-              onRegisterModalHandled={() => setOpenRegisterAssetFlag(false)}
-              selectedAssetIdExternal={selectedAssetId}
-              onClearExternalSelection={() => setSelectedAssetId(null)}
-              onReportFault={(assetId) => {
-                setPrefillFaultAssetId(assetId);
-                setRoute('faults');
-              }}
-              onAssignAsset={(assetId) => {
-                setPrefillAssignAssetId(assetId);
-                setRoute('assignments');
-              }}
-              onVerifyAsset={(assetId) => {
-                setPrefillVerifyAssetId(assetId);
-                setPrefillVerifyCampaignId(null);
-                setRoute('physical_verify');
-              }}
-            />
-          )}
+              {route === 'assets' && (
+                <AssetsView
+                  openRegisterOnMount={openRegisterAssetFlag}
+                  onRegisterModalHandled={() => setOpenRegisterAssetFlag(false)}
+                  selectedAssetIdExternal={selectedAssetId}
+                  onClearExternalSelection={() => setSelectedAssetId(null)}
+                  onReportFault={(assetId) => {
+                    setPrefillFaultAssetId(assetId);
+                    setRoute('faults');
+                  }}
+                  onAssignAsset={(assetId) => {
+                    setPrefillAssignAssetId(assetId);
+                    setRoute('assignments');
+                  }}
+                  onVerifyAsset={(assetId) => {
+                    setPrefillVerifyAssetId(assetId);
+                    setPrefillVerifyCampaignId(null);
+                    setRoute('physical_verify');
+                  }}
+                />
+              )}
 
-          {route === 'verify' && (
-            <QrVerifyView
-              initialToken={pendingVerifyToken}
-              onClearInitialToken={() => setPendingVerifyToken(null)}
-              onOpenAssetInOrg={(orgId, assetId) => {
-                setActiveOrgId(orgId);
-                setSelectedAssetId(assetId);
-                setRoute('assets');
-              }}
-              onReportFault={(orgId, assetId) => {
-                setActiveOrgId(orgId);
-                setPrefillFaultAssetId(assetId);
-                setRoute('faults');
-              }}
-            />
-          )}
+              {route === 'verify' && (
+                <QrVerifyView
+                  initialToken={pendingVerifyToken}
+                  onClearInitialToken={() => setPendingVerifyToken(null)}
+                  onOpenAssetInOrg={(orgId, assetId) => {
+                    setActiveOrgId(orgId);
+                    setSelectedAssetId(assetId);
+                    setRoute('assets');
+                  }}
+                  onReportFault={(orgId, assetId) => {
+                    setActiveOrgId(orgId);
+                    setPrefillFaultAssetId(assetId);
+                    setRoute('faults');
+                  }}
+                  onOpenOfflineSync={() => setRoute('offline_sync')}
+                />
+              )}
 
-          {route === 'categories' && <CategoriesView />}
-          {route === 'structure' && <StructureView />}
-          {route === 'team' && <OrganisationTeamView />}
+              {route === 'categories' && <CategoriesView />}
+              {route === 'structure' && <StructureView />}
+              {route === 'team' && <OrganisationTeamView />}
 
-          {route === 'maintenance' && (
-            <MaintenanceOverviewView
-              onOpenFaults={() => setRoute('faults')}
-              onOpenWorkOrders={() => setRoute('work_orders')}
-            />
-          )}
+              {route === 'maintenance' && (
+                <MaintenanceOverviewView
+                  onOpenFaults={() => setRoute('faults')}
+                  onOpenWorkOrders={() => setRoute('work_orders')}
+                />
+              )}
 
-          {route === 'faults' && (
-            <FaultReportsView
-              prefillAssetId={prefillFaultAssetId}
-              onPrefillHandled={() => setPrefillFaultAssetId(null)}
-              onWorkOrderCreated={(woId) => {
-                setSelectedWorkOrderId(woId);
-                setRoute('work_orders');
-              }}
-            />
-          )}
+              {route === 'faults' && (
+                <FaultReportsView
+                  prefillAssetId={prefillFaultAssetId}
+                  onPrefillHandled={() => setPrefillFaultAssetId(null)}
+                  onWorkOrderCreated={(woId) => {
+                    setSelectedWorkOrderId(woId);
+                    setRoute('work_orders');
+                  }}
+                />
+              )}
 
-          {route === 'work_orders' && (
-            <WorkOrdersView
-              selectedWorkOrderIdExternal={selectedWorkOrderId}
-              onClearExternalSelection={() => setSelectedWorkOrderId(null)}
-            />
-          )}
+              {route === 'work_orders' && (
+                <WorkOrdersView
+                  selectedWorkOrderIdExternal={selectedWorkOrderId}
+                  onClearExternalSelection={() => setSelectedWorkOrderId(null)}
+                />
+              )}
 
-          {route === 'technicians' && (
-            <TechniciansView
-              onOpenWorkOrder={(woId) => {
-                setSelectedWorkOrderId(woId);
-                setRoute('work_orders');
-              }}
-              onOpenSchedules={() => setRoute('maintenance')}
-            />
-          )}
+              {route === 'technicians' && (
+                <TechniciansView
+                  onOpenWorkOrder={(woId) => {
+                    setSelectedWorkOrderId(woId);
+                    setRoute('work_orders');
+                  }}
+                  onOpenSchedules={() => setRoute('maintenance')}
+                />
+              )}
 
-          {route === 'parts' && <SparePartsView />}
-          {route === 'maint_reports' && <MaintenanceReportsView />}
+              {route === 'parts' && <SparePartsView />}
+              {route === 'maint_reports' && <MaintenanceReportsView />}
 
-          {route === 'assignments' && (
-            <AssignmentsView
-              mode="assignments"
-              prefillAssetId={prefillAssignAssetId}
-              onPrefillHandled={() => setPrefillAssignAssetId(null)}
-            />
-          )}
+              {route === 'assignments' && (
+                <AssignmentsView
+                  mode="assignments"
+                  prefillAssetId={prefillAssignAssetId}
+                  onPrefillHandled={() => setPrefillAssignAssetId(null)}
+                />
+              )}
 
-          {route === 'handovers' && (
-            <AssignmentsView
-              mode="handovers"
-              prefillAssetId={prefillAssignAssetId}
-              onPrefillHandled={() => setPrefillAssignAssetId(null)}
-            />
-          )}
+              {route === 'handovers' && (
+                <AssignmentsView
+                  mode="handovers"
+                  prefillAssetId={prefillAssignAssetId}
+                  onPrefillHandled={() => setPrefillAssignAssetId(null)}
+                />
+              )}
 
-          {route === 'transfers' && <TransfersView />}
+              {route === 'transfers' && <TransfersView />}
 
-          {route === 'physical_verify' && (
-            <PhysicalVerificationView
-              prefillCampaignId={prefillVerifyCampaignId}
-              prefillAssetId={prefillVerifyAssetId}
-              onPrefillHandled={() => {
-                setPrefillVerifyCampaignId(null);
-                setPrefillVerifyAssetId(null);
-              }}
-            />
-          )}
+              {route === 'physical_verify' && (
+                <PhysicalVerificationView
+                  prefillCampaignId={prefillVerifyCampaignId}
+                  prefillAssetId={prefillVerifyAssetId}
+                  onPrefillHandled={() => {
+                    setPrefillVerifyCampaignId(null);
+                    setPrefillVerifyAssetId(null);
+                  }}
+                />
+              )}
 
-          {route === 'audit_campaigns' && (
-            <AuditCampaignsView
-              onVerifyInCampaign={(campaignId, assetId) => {
-                setPrefillVerifyCampaignId(campaignId);
-                setPrefillVerifyAssetId(assetId ?? null);
-                setRoute('physical_verify');
-              }}
-            />
-          )}
+              {route === 'audit_campaigns' && (
+                <AuditCampaignsView
+                  onVerifyInCampaign={(campaignId, assetId) => {
+                    setPrefillVerifyCampaignId(campaignId);
+                    setPrefillVerifyAssetId(assetId ?? null);
+                    setRoute('physical_verify');
+                  }}
+                />
+              )}
 
-          {route === 'audit_findings' && <AuditFindingsView />}
-          {route === 'accountability_reports' && <AccountabilityReportsView />}
+              {route === 'audit_findings' && <AuditFindingsView />}
+              {route === 'accountability_reports' && <AccountabilityReportsView />}
 
-          {route.startsWith('planned:') && (
-            <PlannedModuleView
-              moduleInfo={
-                PLANNED_MODULES.find((m) => `planned:${m.id}` === route) || PLANNED_MODULES[0]
-              }
-              onReturnDashboard={() => setRoute('dashboard')}
-            />
+              {route === 'finance_overview' && (
+                <FinanceOverviewView
+                  mode="overview"
+                  onOpenAsset={(id) => {
+                    setSelectedAssetId(id);
+                    setRoute('assets');
+                  }}
+                  onOpenReports={() => setRoute('finance_reports')}
+                />
+              )}
+              {route === 'finance_valuation' && (
+                <FinanceOverviewView
+                  mode="valuation"
+                  onOpenAsset={(id) => {
+                    setSelectedAssetId(id);
+                    setRoute('assets');
+                  }}
+                  onOpenReports={() => setRoute('finance_reports')}
+                />
+              )}
+              {route === 'finance_depreciation' && <DepreciationView />}
+              {route === 'finance_costs' && <MaintenanceCostsView />}
+              {route === 'finance_warranties' && <SuppliersContractsView mode="warranties" />}
+              {route === 'finance_suppliers' && <SuppliersContractsView mode="suppliers" />}
+              {route === 'finance_contracts' && <SuppliersContractsView mode="contracts" />}
+              {route === 'finance_insurance' && <SuppliersContractsView mode="insurance" />}
+              {route === 'asset_intelligence' && <AssetIntelligenceView />}
+              {route === 'finance_reports' && <FinancialReportsView />}
+
+              {route === 'offline_sync' && <OfflineSyncView />}
+            </>
           )}
         </main>
       </div>
@@ -877,7 +1136,9 @@ function WorkspaceShell() {
 export default function App() {
   return (
     <AuthProvider>
-      <WorkspaceShell />
+      <OfflineSyncProvider>
+        <WorkspaceShell />
+      </OfflineSyncProvider>
     </AuthProvider>
   );
 }

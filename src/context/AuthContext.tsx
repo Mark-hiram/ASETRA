@@ -5,11 +5,19 @@ import { auth, googleAuthProvider } from '../lib/firebase';
 import { apiRequest } from '../lib/api';
 import type { AuthUser, OrgMembershipSummary } from '../types/client';
 
+export interface PlatformPublicStatus {
+  maintenanceMode: boolean;
+  allowPublicOrgRegistration: boolean;
+  platformNotice: string;
+  supportEmail: string;
+}
+
 interface AuthContextValue {
   firebaseUser: User | null;
   authUser: AuthUser | null;
   memberships: OrgMembershipSummary[];
   activeOrg: OrgMembershipSummary | null;
+  platformStatus: PlatformPublicStatus | null;
   setActiveOrgId: (orgId: number) => void;
   getToken: () => Promise<string>;
   refreshSession: (preferredOrgId?: number) => Promise<void>;
@@ -27,6 +35,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [idToken, setIdToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [memberships, setMemberships] = useState<OrgMembershipSummary[]>([]);
+  const [platformStatus, setPlatformStatus] = useState<PlatformPublicStatus | null>(null);
   const [activeOrgIdState, setActiveOrgIdState] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -38,10 +47,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const data = await apiRequest<{
         user: AuthUser;
         memberships: OrgMembershipSummary[];
+        platformStatus?: PlatformPublicStatus;
       }>('/api/me', { token: freshToken });
 
       setAuthUser(data.user);
       setMemberships(data.memberships);
+      setPlatformStatus(data.platformStatus ?? null);
 
       if (data.memberships.length > 0) {
         setActiveOrgIdState((prev) => {
@@ -65,6 +76,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIdToken(null);
         setAuthUser(null);
         setMemberships([]);
+        setPlatformStatus(null);
         setActiveOrgIdState(null);
         setLoading(false);
         return;
@@ -129,6 +141,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authUser,
         memberships,
         activeOrg,
+        platformStatus,
         setActiveOrgId: setActiveOrgIdState,
         getToken,
         refreshSession,

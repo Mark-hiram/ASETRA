@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { Response } from 'express';
-import { and, desc, eq, inArray, or } from 'drizzle-orm';
+import { count, and, desc, eq, inArray, or } from 'drizzle-orm';
 import QRCode from 'qrcode';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
@@ -27,6 +27,7 @@ import {
   createOrganisationWithAdmin,
   generateNextAssetCode,
   getAssetDetails,
+  getPlatformSettings,
   getUserOrganisations,
   queryAssets,
   recordAuditLog,
@@ -35,6 +36,7 @@ import {
   requireAuth,
   requireOrgContext,
   requirePermission,
+  requirePlatformSuperAdmin,
 } from '../../middleware/auth.ts';
 import type { AuthRequest } from '../../middleware/auth.ts';
 import {
@@ -48,6 +50,9 @@ import {
 } from '../../shared/asetra.ts';
 import { createMaintenanceRouter } from './maintenance.ts';
 import { createAccountabilityRouter } from './accountability.ts';
+import { createFinanceRouter } from './finance.ts';
+import { createOfflineRouter } from './offline.ts';
+import { createPlatformRouter } from './platform.ts';
 
 const safeHttpUrlSchema = z
   .string()
@@ -401,6 +406,14 @@ export interface ApiRouterDeps {
     organisationId: number
   ) => Promise<Array<typeof organisationMemberships.$inferSelect>>;
   listAuditLogsInOrg: (organisationId: number) => Promise<Array<typeof auditLogs.$inferSelect>>;
+  getPlatformPublicSettings: () => Promise<{
+    maintenanceMode: boolean;
+    allowPublicOrgRegistration: boolean;
+    platformNotice: string;
+    supportEmail: string;
+  }>;
+  countAssetsInOrg: (organisationId: number) => Promise<number>;
+  countMembersInOrg: (organisationId: number) => Promise<number>;
 }
 
 const defaultDeps: ApiRouterDeps = {
@@ -763,6 +776,37 @@ const defaultDeps: ApiRouterDeps = {
       .orderBy(desc(auditLogs.createdAt))
       .limit(50);
   },
+  async getPlatformPublicSettings() {
+    if (!process.env.SQL_HOST && !process.env.SQL_DB_NAME) {
+      return {
+        maintenanceMode: false,
+        allowPublicOrgRegistration: true,
+        platformNotice: '',
+        supportEmail: 'support@asetra.app',
+      };
+    }
+    const row = await getPlatformSettings();
+    return {
+      maintenanceMode: Boolean(row?.maintenanceMode),
+      allowPublicOrgRegistration: row ? Boolean(row.allowPublicOrgRegistration) : true,
+      platformNotice: row?.platformNotice || '',
+      supportEmail: row?.supportEmail || 'support@asetra.app',
+    };
+  },
+  async countAssetsInOrg(organisationId) {
+    const [{ total }] = await db
+      .select({ total: count() })
+      .from(assets)
+      .where(eq(assets.organisationId, organisationId));
+    return Number(total);
+  },
+  async countMembersInOrg(organisationId) {
+    const [{ total }] = await db
+      .select({ total: count() })
+      .from(organisationMemberships)
+      .where(eq(organisationMemberships.organisationId, organisationId));
+    return Number(total);
+  },
 };
 
 export function createApiRouter(overrides: Partial<ApiRouterDeps> = {}) {
@@ -775,8 +819,11 @@ export function createApiRouter(overrides: Partial<ApiRouterDeps> = {}) {
 apiRouter.get('/me', authGuard, async (req: AuthRequest, res: Response) => {
   try {
     const user = req.authUser!;
-    const memberships = await deps.getUserOrganisations(user.id, user.isPlatformSuperAdmin);
-    res.json({ user, memberships });
+    const [memberships, platformStatus] = await Promise.all([
+      deps.getUserOrganisations(user.id, user.isPlatformSuperAdmin),
+      deps.getPlatformPublicSettings(),
+    ]);
+    res.json({ user, memberships, platformStatus });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to load profile.' });
   }
@@ -792,6 +839,15 @@ apiRouter.post('/organisations', authGuard, async (req: AuthRequest, res: Respon
 
   try {
     const user = req.authUser!;
+    if (!user.isPlatformSuperAdmin) {
+      const platformStatus = await deps.getPlatformPublicSettings();
+      if (!platformStatus.allowPublicOrgRegistration) {
+        res.status(403).json({
+          error: 'Self-service organisation registration is currently disabled by the Platform Administrator.',
+        });
+        return;
+      }
+    }
     const created = await deps.createOrganisationWithAdmin({
       ...parsed.data,
       creatorUserId: user.id,
@@ -1297,6 +1353,16 @@ apiRouter.post(
       const org = req.orgContext!.organisation;
       const orgId = org.id;
 
+      if (typeof org.maxAssetsLimit === 'number' && org.maxAssetsLimit > 0) {
+        const currentAssetCount = await deps.countAssetsInOrg(orgId);
+        if (currentAssetCount >= org.maxAssetsLimit) {
+          res.status(403).json({
+            error: `Organisation asset limit reached (${org.maxAssetsLimit}). Contact your Platform Administrator to raise quota.`,
+          });
+          return;
+        }
+      }
+
       const category = await deps.assertCategoryInOrg(orgId, parsed.data.categoryId);
 
       if (category.requiresSerialNumber && !parsed.data.serialNumber.trim()) {
@@ -1386,11 +1452,21 @@ apiRouter.get('/assets/verify/:codeOrToken', authGuard, async (req: AuthRequest,
 
   try {
     const userOrgs = await deps.getUserOrganisations(req.authUser!.id, req.authUser!.isPlatformSuperAdmin);
-    let allowedOrgIds = userOrgs.map((o) => o.organisation.id);
-    if (allowedOrgIds.length === 0) {
+    if (userOrgs.length === 0) {
       res.status(403).json({ error: 'You do not belong to any registered organisation.' });
       return;
     }
+
+    const activeUserOrgs = req.authUser!.isPlatformSuperAdmin
+      ? userOrgs
+      : userOrgs.filter((o) => (o.organisation as { status?: string }).status !== 'suspended');
+
+    if (activeUserOrgs.length === 0) {
+      res.status(403).json({ error: 'Access denied: organisation access is currently suspended.' });
+      return;
+    }
+
+    let allowedOrgIds = activeUserOrgs.map((o) => o.organisation.id);
 
     const rawOrgHeader = req.headers['x-organisation-id'];
     const orgHeaderStr = Array.isArray(rawOrgHeader) ? rawOrgHeader[0] : rawOrgHeader;
@@ -1727,7 +1803,19 @@ apiRouter.post(
     }
 
     try {
-      const orgId = req.orgContext!.organisation.id;
+      const org = req.orgContext!.organisation;
+      const orgId = org.id;
+
+      if (typeof org.maxUsersLimit === 'number' && org.maxUsersLimit > 0) {
+        const currentMembers = await deps.countMembersInOrg(orgId);
+        if (currentMembers >= org.maxUsersLimit) {
+          res.status(403).json({
+            error: `Organisation user quota reached (${org.maxUsersLimit}). Contact your Platform Administrator to raise quota.`,
+          });
+          return;
+        }
+      }
+
       const branchId = parsed.data.branchId ?? null;
       const departmentId = parsed.data.departmentId ?? null;
 
@@ -1888,6 +1976,41 @@ apiRouter.get(
       assertDepartmentInOrg: deps.assertDepartmentInOrg,
       assertCategoryInOrg: deps.assertCategoryInOrg,
       assertMembershipInOrg: deps.assertMembershipInOrg,
+      recordAuditLog: deps.recordAuditLog,
+    })
+  );
+
+  apiRouter.use(
+    '/finance',
+    createFinanceRouter({
+      requireAuthMiddleware: authGuard,
+      requireOrgContextMiddleware: orgGuard,
+      assertAssetInOrg: deps.assertAssetInOrg,
+      assertBranchInOrg: deps.assertBranchInOrg,
+      assertCategoryInOrg: deps.assertCategoryInOrg,
+      assertDepartmentInOrg: deps.assertDepartmentInOrg,
+      recordAuditLog: deps.recordAuditLog,
+    })
+  );
+
+  apiRouter.use(
+    '/offline',
+    createOfflineRouter({
+      requireAuthMiddleware: authGuard,
+      requireOrgContextMiddleware: orgGuard,
+      assertAssetInOrg: deps.assertAssetInOrg,
+      assertBranchInOrg: deps.assertBranchInOrg,
+      assertBuildingInOrg: deps.assertBuildingInOrg,
+      assertDepartmentInOrg: deps.assertDepartmentInOrg,
+      recordAuditLog: deps.recordAuditLog,
+    })
+  );
+
+  apiRouter.use(
+    '/platform',
+    createPlatformRouter({
+      requireAuthMiddleware: authGuard,
+      requirePlatformSuperAdminMiddleware: requirePlatformSuperAdmin,
       recordAuditLog: deps.recordAuditLog,
     })
   );

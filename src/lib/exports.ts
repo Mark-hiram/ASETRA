@@ -25,16 +25,23 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function toCsvString<T>(
+  columns: Array<ExportColumn<T>>,
+  rows: T[]
+): string {
+  const headerLine = columns.map((c) => escapeCsvCell(c.header)).join(',');
+  const dataLines = rows.map((row) =>
+    columns.map((c) => escapeCsvCell(c.accessor(row))).join(',')
+  );
+  return '\uFEFF' + [headerLine, ...dataLines].join('\r\n');
+}
+
 export function exportToCsv<T>(
   filename: string,
   columns: Array<ExportColumn<T>>,
   rows: T[]
 ) {
-  const headerLine = columns.map((c) => escapeCsvCell(c.header)).join(',');
-  const dataLines = rows.map((row) =>
-    columns.map((c) => escapeCsvCell(c.accessor(row))).join(',')
-  );
-  const content = '\uFEFF' + [headerLine, ...dataLines].join('\r\n');
+  const content = toCsvString(columns, rows);
   const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
   triggerBlobDownload(blob, filename.endsWith('.csv') ? filename : `${filename}.csv`);
 }
