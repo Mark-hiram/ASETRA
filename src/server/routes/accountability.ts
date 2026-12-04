@@ -428,6 +428,8 @@ export interface AccountabilityRouterDeps {
     assetStatusAfterReturn: string;
     actorUserId: number;
     actorName: string;
+    actorMembershipId?: number | null;
+    actorEmail?: string;
   }) => Promise<typeof assetAssignments.$inferSelect>;
 
   listTransfers: (organisationId: number) => Promise<
@@ -739,6 +741,18 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           'Access denied: referenced asset belongs to another organisation.'
         );
       }
+      if (['disposed', 'retired', 'missing', 'in_maintenance', 'in_transit'].includes(asset.status)) {
+        throw new TenantOwnershipError(
+          409,
+          `Assets with status "${asset.status}" cannot be assigned to a custodian.`
+        );
+      }
+      if (input.expectedReturnDate && input.expectedReturnDate < input.assignedDate) {
+        throw new TenantOwnershipError(
+          400,
+          'Expected return date cannot be earlier than the assigned date.'
+        );
+      }
 
       const activePriorAssignments = await tx
         .select()
@@ -890,20 +904,25 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         throw new TenantOwnershipError(409, 'This assignment handover has already been acknowledged.');
       }
 
-      if (!input.canManageAll) {
-        const matchesMembership =
-          existing.custodianMembershipId !== null &&
-          existing.custodianMembershipId === input.membershipId;
-        const matchesEmail =
-          Boolean(existing.custodianEmail) &&
-          existing.custodianEmail.trim().toLowerCase() === input.userEmail.trim().toLowerCase();
+      const matchesMembership =
+        existing.custodianMembershipId !== null &&
+        existing.custodianMembershipId === input.membershipId;
+      const matchesEmail =
+        Boolean(existing.custodianEmail) &&
+        existing.custodianEmail.trim().toLowerCase() === input.userEmail.trim().toLowerCase();
 
-        if (!matchesMembership && !matchesEmail) {
-          throw new TenantOwnershipError(
-            403,
-            'Permission denied: only the assigned custodian or an authorised custody officer can acknowledge this handover.'
-          );
-        }
+      if (existing.issuingOfficerUserId === input.userId && !matchesMembership && !matchesEmail) {
+        throw new TenantOwnershipError(
+          403,
+          'Separation of duties: issuing officer cannot acknowledge handover on behalf of the custodian.'
+        );
+      }
+
+      if (!input.canManageAll && !matchesMembership && !matchesEmail) {
+        throw new TenantOwnershipError(
+          403,
+          'Permission denied: only the assigned custodian or an authorised custody officer can acknowledge this handover.'
+        );
       }
 
       const nextNotes = input.handoverNotes
@@ -976,6 +995,26 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         throw new TenantOwnershipError(
           409,
           `Cannot return an assignment with status "${existing.status}".`
+        );
+      }
+      if (input.returnedDate < existing.assignedDate) {
+        throw new TenantOwnershipError(
+          400,
+          'Return date cannot be earlier than the assignment issue date.'
+        );
+      }
+      const isCustodian =
+        (existing.custodianMembershipId !== null &&
+          input.actorMembershipId !== undefined &&
+          input.actorMembershipId !== null &&
+          existing.custodianMembershipId === input.actorMembershipId) ||
+        (Boolean(existing.custodianEmail) &&
+          Boolean(input.actorEmail) &&
+          existing.custodianEmail.trim().toLowerCase() === input.actorEmail!.trim().toLowerCase());
+      if (isCustodian) {
+        throw new TenantOwnershipError(
+          403,
+          'Separation of duties: custodian cannot self-receive their own asset return.'
         );
       }
 
@@ -1060,6 +1099,24 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         throw new TenantOwnershipError(
           403,
           'Access denied: referenced asset belongs to another organisation.'
+        );
+      }
+      if (['disposed', 'retired', 'missing', 'in_transit'].includes(asset.status)) {
+        throw new TenantOwnershipError(
+          409,
+          `Assets with status "${asset.status}" cannot be transferred.`
+        );
+      }
+      if (
+        (asset.branchId ?? null) === input.toBranchId &&
+        (asset.buildingId ?? null) === input.toBuildingId &&
+        (asset.departmentId ?? null) === input.toDepartmentId &&
+        (asset.floor || '') === input.toFloor &&
+        (asset.room || '') === input.toRoom
+      ) {
+        throw new TenantOwnershipError(
+          400,
+          'Transfer destination matches the asset’s current location. Select a different location.'
         );
       }
 
@@ -1171,6 +1228,12 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         throw new TenantOwnershipError(
           409,
           `Transfer ${existing.transferCode} is already "${existing.status}" and cannot be approved or rejected.`
+        );
+      }
+      if (existing.requestedByUserId !== null && existing.requestedByUserId === input.actorUserId) {
+        throw new TenantOwnershipError(
+          403,
+          'Separation of duties: the requester of a transfer cannot approve or reject their own request.'
         );
       }
 
@@ -1462,6 +1525,30 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           floor: asset.floor,
           room: asset.room,
         });
+      }
+
+      if (input.auditCampaignId) {
+        const [campCheck] = await tx
+          .select()
+          .from(auditCampaigns)
+          .where(eq(auditCampaigns.id, input.auditCampaignId))
+          .for('update')
+          .limit(1);
+        if (!campCheck) {
+          throw new TenantOwnershipError(400, 'Selected audit campaign does not exist.');
+        }
+        if (campCheck.organisationId !== input.organisationId) {
+          throw new TenantOwnershipError(
+            403,
+            'Access denied: referenced audit campaign belongs to another organisation.'
+          );
+        }
+        if (campCheck.status === 'approved' || campCheck.status === 'closed') {
+          throw new TenantOwnershipError(
+            409,
+            `Cannot record verifications against an audit campaign that is already ${campCheck.status}.`
+          );
+        }
       }
 
       const [{ countVal }] = await tx
@@ -1945,6 +2032,42 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           'Access denied: referenced audit campaign belongs to another organisation.'
         );
       }
+      if (existing.status === 'approved' || existing.status === 'closed') {
+        throw new TenantOwnershipError(
+          409,
+          `Audit campaign ${existing.campaignCode} is already ${existing.status}.`
+        );
+      }
+      if (existing.verifiedAssetsCount === 0) {
+        throw new TenantOwnershipError(
+          409,
+          'Cannot approve an audit campaign with zero completed verifications.'
+        );
+      }
+      if (existing.createdByUserId !== null && existing.createdByUserId === input.actorUserId) {
+        throw new TenantOwnershipError(
+          403,
+          'Separation of duties: campaign creator cannot approve their own audit campaign.'
+        );
+      }
+      if (existing.assignedAuditorMembershipId !== null) {
+        const [auditorMember] = await tx
+          .select()
+          .from(organisationMemberships)
+          .where(
+            and(
+              eq(organisationMemberships.id, existing.assignedAuditorMembershipId),
+              eq(organisationMemberships.organisationId, input.organisationId)
+            )
+          )
+          .limit(1);
+        if (auditorMember && auditorMember.userId === input.actorUserId) {
+          throw new TenantOwnershipError(
+            403,
+            'Separation of duties: assigned auditor cannot approve their own audit campaign.'
+          );
+        }
+      }
 
       const [updated] = await tx
         .update(auditCampaigns)
@@ -2287,6 +2410,26 @@ export function createAccountabilityRouter(
           return;
         }
 
+        if (
+          ['disposed', 'retired', 'missing', 'in_maintenance', 'in_transit'].includes(asset.status)
+        ) {
+          res.status(409).json({
+            error: `Assets with status "${asset.status}" cannot be assigned to a custodian.`,
+          });
+          return;
+        }
+
+        const effectiveAssignedDate = parsed.data.assignedDate || getTodayIsoDate();
+        if (
+          parsed.data.expectedReturnDate &&
+          parsed.data.expectedReturnDate < effectiveAssignedDate
+        ) {
+          res.status(400).json({
+            error: 'Expected return date cannot be earlier than the assigned date.',
+          });
+          return;
+        }
+
         let custodianName = parsed.data.custodianName.trim();
         let custodianEmail = parsed.data.custodianEmail.trim().toLowerCase();
         let custodianUserId: number | null = null;
@@ -2329,7 +2472,7 @@ export function createAccountabilityRouter(
           custodianName,
           custodianEmail,
           receivingOfficerName: parsed.data.receivingOfficerName || custodianName,
-          assignedDate: parsed.data.assignedDate || getTodayIsoDate(),
+          assignedDate: effectiveAssignedDate,
           expectedReturnDate: parsed.data.expectedReturnDate,
           conditionOnIssue: parsed.data.conditionOnIssue,
           handoverNotes: parsed.data.handoverNotes,
@@ -2376,6 +2519,49 @@ export function createAccountabilityRouter(
       try {
         const orgId = req.orgContext!.organisation.id;
         const canManageAll = hasPermission(req.orgContext!.role, 'assignments:manage');
+        const detail = await deps.getAssignmentDetail(orgId, assignmentId);
+        if (!detail) {
+          res.status(404).json({ error: 'Assignment record not found.' });
+          return;
+        }
+        const existing = detail.assignment;
+        if (existing.status !== 'active') {
+          res.status(409).json({
+            error: `Cannot acknowledge an assignment with status "${existing.status}".`,
+          });
+          return;
+        }
+        if (existing.acknowledgementStatus === 'acknowledged') {
+          res.status(409).json({
+            error: 'This assignment handover has already been acknowledged.',
+          });
+          return;
+        }
+        const matchesMembership =
+          existing.custodianMembershipId !== null &&
+          existing.custodianMembershipId === req.orgContext!.membershipId;
+        const matchesEmail =
+          Boolean(existing.custodianEmail) &&
+          existing.custodianEmail.trim().toLowerCase() === req.authUser!.email.trim().toLowerCase();
+
+        if (
+          existing.issuingOfficerUserId === req.authUser!.id &&
+          !matchesMembership &&
+          !matchesEmail
+        ) {
+          res.status(403).json({
+            error: 'Separation of duties: issuing officer cannot acknowledge handover on behalf of the custodian.',
+          });
+          return;
+        }
+
+        if (!canManageAll && !matchesMembership && !matchesEmail) {
+          res.status(403).json({
+            error: 'Permission denied: only the assigned custodian or an authorised custody officer can acknowledge this handover.',
+          });
+          return;
+        }
+
         const updated = await deps.acknowledgeAssignment({
           organisationId: orgId,
           assignmentId,
@@ -2425,16 +2611,50 @@ export function createAccountabilityRouter(
 
       try {
         const orgId = req.orgContext!.organisation.id;
+        const detail = await deps.getAssignmentDetail(orgId, assignmentId);
+        if (!detail) {
+          res.status(404).json({ error: 'Assignment record not found.' });
+          return;
+        }
+        const existing = detail.assignment;
+        if (existing.status !== 'active') {
+          res.status(409).json({
+            error: `Cannot return an assignment with status "${existing.status}".`,
+          });
+          return;
+        }
+        const effectiveReturnedDate = parsed.data.returnedDate || getTodayIsoDate();
+        if (effectiveReturnedDate < existing.assignedDate) {
+          res.status(400).json({
+            error: 'Return date cannot be earlier than the assignment issue date.',
+          });
+          return;
+        }
+        const isCustodian =
+          (existing.custodianMembershipId !== null &&
+            existing.custodianMembershipId === req.orgContext!.membershipId) ||
+          (Boolean(existing.custodianEmail) &&
+            existing.custodianEmail.trim().toLowerCase() ===
+              req.authUser!.email.trim().toLowerCase());
+        if (isCustodian) {
+          res.status(403).json({
+            error: 'Separation of duties: custodian cannot self-receive their own asset return.',
+          });
+          return;
+        }
+
         const updated = await deps.returnAssignment({
           organisationId: orgId,
           assignmentId,
-          returnedDate: parsed.data.returnedDate || getTodayIsoDate(),
+          returnedDate: effectiveReturnedDate,
           conditionOnReturn: parsed.data.conditionOnReturn,
           returnNotes: parsed.data.returnNotes,
           returnPhotoUrl: parsed.data.returnPhotoUrl,
           assetStatusAfterReturn: parsed.data.assetStatusAfterReturn,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          actorMembershipId: req.orgContext!.membershipId,
+          actorEmail: req.authUser!.email,
         });
 
         await deps.recordAuditLog({
@@ -2516,10 +2736,29 @@ export function createAccountabilityRouter(
           res.status(400).json({ error: 'Selected asset does not exist.' });
           return;
         }
+        if (['disposed', 'retired', 'missing', 'in_transit'].includes(asset.status)) {
+          res.status(409).json({
+            error: `Assets with status "${asset.status}" cannot be transferred.`,
+          });
+          return;
+        }
 
         const toBranchId = parsed.data.toBranchId ?? null;
         const toBuildingId = parsed.data.toBuildingId ?? null;
         const toDepartmentId = parsed.data.toDepartmentId ?? null;
+
+        if (
+          (asset.branchId ?? null) === toBranchId &&
+          (asset.buildingId ?? null) === toBuildingId &&
+          (asset.departmentId ?? null) === toDepartmentId &&
+          (asset.floor || '') === parsed.data.toFloor &&
+          (asset.room || '') === parsed.data.toRoom
+        ) {
+          res.status(400).json({
+            error: 'Transfer destination matches the asset’s current location. Select a different location.',
+          });
+          return;
+        }
 
         if (toBranchId !== null) {
           await deps.assertBranchInOrg(orgId, toBranchId);
@@ -2606,6 +2845,26 @@ export function createAccountabilityRouter(
 
       try {
         const orgId = req.orgContext!.organisation.id;
+        const existingTransfers = await deps.listTransfers(orgId);
+        const matchedTransfer = existingTransfers.find((r) => r.transfer.id === transferId)?.transfer;
+        if (matchedTransfer) {
+          if (matchedTransfer.status !== 'pending') {
+            res.status(409).json({
+              error: `Transfer ${matchedTransfer.transferCode} is already "${matchedTransfer.status}" and cannot be approved or rejected.`,
+            });
+            return;
+          }
+          if (
+            matchedTransfer.requestedByUserId !== null &&
+            matchedTransfer.requestedByUserId === req.authUser!.id
+          ) {
+            res.status(403).json({
+              error: 'Separation of duties: the requester of a transfer cannot approve or reject their own request.',
+            });
+            return;
+          }
+        }
+
         const updated = await deps.approveOrRejectTransfer({
           organisationId: orgId,
           transferId,
@@ -2816,6 +3075,12 @@ export function createAccountabilityRouter(
           const camp = await deps.getCampaignInOrg(orgId, parsed.data.auditCampaignId);
           if (!camp) {
             res.status(400).json({ error: 'Selected audit campaign does not exist.' });
+            return;
+          }
+          if (camp.status === 'approved' || camp.status === 'closed') {
+            res.status(409).json({
+              error: `Cannot record verifications against an audit campaign that is already ${camp.status}.`,
+            });
             return;
           }
         }
@@ -3038,12 +3303,10 @@ export function createAccountabilityRouter(
         return;
       }
 
-      if (
-        (parsed.data.status === 'approved' || parsed.data.status === 'closed') &&
-        !hasPermission(req.orgContext!.role, 'audits:approve')
-      ) {
+      if (parsed.data.status === 'approved' || parsed.data.status === 'closed') {
         res.status(403).json({
-          error: 'Permission denied: only supervisors with audit approval rights may approve or close campaigns.',
+          error:
+            'Audit campaigns must be approved or closed via POST /api/accountability/campaigns/:id/approve so verification and separation-of-duties checks are enforced.',
         });
         return;
       }
@@ -3054,6 +3317,30 @@ export function createAccountabilityRouter(
         if (!existing) {
           res.status(404).json({ error: 'Audit campaign not found.' });
           return;
+        }
+        if (existing.status === 'approved' || existing.status === 'closed') {
+          res.status(409).json({
+            error: `Audit campaign ${existing.campaignCode} is already ${existing.status} and cannot be modified.`,
+          });
+          return;
+        }
+        if (parsed.data.dueDate !== undefined && parsed.data.dueDate < existing.startDate) {
+          res.status(400).json({ error: 'Campaign due date cannot be earlier than start date.' });
+          return;
+        }
+        if (parsed.data.status !== undefined) {
+          const allowedCampaignPatchTransitions: Record<string, string[]> = {
+            planned: ['planned', 'in_progress', 'pending_approval'],
+            in_progress: ['in_progress', 'pending_approval'],
+            pending_approval: ['pending_approval', 'in_progress'],
+          };
+          const allowedNext = allowedCampaignPatchTransitions[existing.status] || [];
+          if (!allowedNext.includes(parsed.data.status)) {
+            res.status(409).json({
+              error: `Cannot transition audit campaign from "${existing.status}" to "${parsed.data.status}".`,
+            });
+            return;
+          }
         }
 
         const updates: Record<string, unknown> = { ...parsed.data };
@@ -3111,6 +3398,48 @@ export function createAccountabilityRouter(
 
       try {
         const orgId = req.orgContext!.organisation.id;
+        const existing = await deps.getCampaignInOrg(orgId, campaignId);
+        if (!existing) {
+          res.status(404).json({ error: 'Audit campaign not found.' });
+          return;
+        }
+        if (existing.status === 'approved' || existing.status === 'closed') {
+          res.status(409).json({
+            error: `Audit campaign ${existing.campaignCode} is already ${existing.status}.`,
+          });
+          return;
+        }
+        if (existing.verifiedAssetsCount === 0) {
+          res.status(409).json({
+            error: 'Cannot approve an audit campaign with zero completed verifications.',
+          });
+          return;
+        }
+        if (existing.createdByUserId !== null && existing.createdByUserId === req.authUser!.id) {
+          res.status(403).json({
+            error: 'Separation of duties: campaign creator cannot approve their own audit campaign.',
+          });
+          return;
+        }
+        if (existing.assignedAuditorMembershipId !== null) {
+          if (existing.assignedAuditorMembershipId === req.orgContext!.membershipId) {
+            res.status(403).json({
+              error: 'Separation of duties: assigned auditor cannot approve their own audit campaign.',
+            });
+            return;
+          }
+          const auditorMember = await deps.assertMembershipInOrg(
+            orgId,
+            existing.assignedAuditorMembershipId
+          );
+          if (auditorMember && auditorMember.userId === req.authUser!.id) {
+            res.status(403).json({
+              error: 'Separation of duties: assigned auditor cannot approve their own audit campaign.',
+            });
+            return;
+          }
+        }
+
         const updated = await deps.approveCampaign({
           organisationId: orgId,
           campaignId,
@@ -3295,6 +3624,38 @@ export function createAccountabilityRouter(
             error: `Finding ${existing.findingCode} is already approved & closed and cannot be altered.`,
           });
           return;
+        }
+
+        if (parsed.data.status !== undefined) {
+          const allowedFindingTransitions: Record<string, string[]> = {
+            open: ['open', 'in_progress', 'resolved'],
+            in_progress: ['in_progress', 'resolved'],
+            resolved: ['resolved', 'approved_closed', 'in_progress'],
+          };
+          const allowedNext = allowedFindingTransitions[existing.status] || [];
+          if (!allowedNext.includes(parsed.data.status)) {
+            res.status(409).json({
+              error:
+                parsed.data.status === 'approved_closed'
+                  ? 'Finding must be marked resolved before formal approval and closure.'
+                  : `Cannot transition audit finding from "${existing.status}" to "${parsed.data.status}".`,
+            });
+            return;
+          }
+          if (parsed.data.status === 'approved_closed') {
+            if (
+              (existing.reportedByUserId !== null &&
+                existing.reportedByUserId === req.authUser!.id) ||
+              (existing.resolvedByUserId !== null &&
+                existing.resolvedByUserId === req.authUser!.id)
+            ) {
+              res.status(403).json({
+                error:
+                  'Separation of duties: the reporter or resolver of an audit finding cannot approve-close it.',
+              });
+              return;
+            }
+          }
         }
 
         const updates: Record<string, unknown> = { ...parsed.data };

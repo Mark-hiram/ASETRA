@@ -23,6 +23,7 @@ function createMaintenanceHarness() {
     [10, { id: 10, uid: 'uid-maint-mgr', email: 'maint@org1.com', fullName: 'Maya Manager', avatarUrl: '', isPlatformSuperAdmin: false }],
     [11, { id: 11, uid: 'uid-tech', email: 'tech@org1.com', fullName: 'Tariq Tech', avatarUrl: '', isPlatformSuperAdmin: false }],
     [12, { id: 12, uid: 'uid-staff', email: 'staff@org1.com', fullName: 'Sara Staff', avatarUrl: '', isPlatformSuperAdmin: false }],
+    [13, { id: 13, uid: 'uid-tech-2', email: 'tech2@org1.com', fullName: 'Tunde Tech2', avatarUrl: '', isPlatformSuperAdmin: false }],
     [20, { id: 20, uid: 'uid-org2-mgr', email: 'admin@org2.com', fullName: 'Omar Org2', avatarUrl: '', isPlatformSuperAdmin: false }],
   ]);
 
@@ -35,6 +36,7 @@ function createMaintenanceHarness() {
     { id: 101, organisationId: 1, userId: 10, invitedEmail: 'maint@org1.com', fullName: 'Maya Manager', role: 'maintenance_manager', branchId: null, departmentId: null, status: 'active', createdAt: now, updatedAt: now },
     { id: 102, organisationId: 1, userId: 11, invitedEmail: 'tech@org1.com', fullName: 'Tariq Tech', role: 'technician', branchId: null, departmentId: null, status: 'active', createdAt: now, updatedAt: now },
     { id: 103, organisationId: 1, userId: 12, invitedEmail: 'staff@org1.com', fullName: 'Sara Staff', role: 'staff_member', branchId: null, departmentId: null, status: 'active', createdAt: now, updatedAt: now },
+    { id: 104, organisationId: 1, userId: 13, invitedEmail: 'tech2@org1.com', fullName: 'Tunde Tech2', role: 'technician', branchId: null, departmentId: null, status: 'active', createdAt: now, updatedAt: now },
     { id: 201, organisationId: 2, userId: 20, invitedEmail: 'admin@org2.com', fullName: 'Omar Org2', role: 'organisation_admin', branchId: null, departmentId: null, status: 'active', createdAt: now, updatedAt: now },
   ];
 
@@ -934,5 +936,219 @@ describe('ASETRA Phase 2 Maintenance & Repairs Module', () => {
     });
     assert.equal(techMark.status, 200);
     assert.equal(techMark.data.notification.isRead, true);
+  });
+
+  it('enforces negative decimal validation, schedule/work-order/fault workflow states, ownership & separation of duties', async () => {
+    // 1. Negative decimal fields rejected with 400 (never silently clamped to 0.00)
+    const negSchedule = await callJson(baseUrl, '/api/maintenance/schedules', {
+      method: 'POST',
+      userId: 10,
+      orgId: 1,
+      body: {
+        title: 'Negative hours test',
+        assetId: 100,
+        frequency: 'monthly',
+        nextDueDate: '2026-06-01',
+        estimatedHours: -2,
+      },
+    });
+    assert.equal(negSchedule.status, 400);
+
+    // 2. Schedule completion: unassigned technician blocked (403); paused schedule blocked (409)
+    const pausedSched = await callJson(baseUrl, '/api/maintenance/schedules', {
+      method: 'POST',
+      userId: 10,
+      orgId: 1,
+      body: {
+        title: 'Quarterly Valve Check',
+        assetId: 100,
+        frequency: 'quarterly',
+        nextDueDate: '2026-06-01',
+        assignedTechnicianMembershipId: 102,
+      },
+    });
+    assert.equal(pausedSched.status, 201);
+    const sid = pausedSched.data.schedule.id;
+
+    const otherTechComplete = await callJson(baseUrl, `/api/maintenance/schedules/${sid}/complete`, {
+      method: 'POST',
+      userId: 13,
+      orgId: 1,
+      body: { completedDate: '2026-06-01' },
+    });
+    assert.equal(otherTechComplete.status, 403);
+
+    await callJson(baseUrl, `/api/maintenance/schedules/${sid}`, {
+      method: 'PATCH',
+      userId: 10,
+      orgId: 1,
+      body: { status: 'paused' },
+    });
+    const completePaused = await callJson(baseUrl, `/api/maintenance/schedules/${sid}/complete`, {
+      method: 'POST',
+      userId: 11,
+      orgId: 1,
+      body: { completedDate: '2026-06-01' },
+    });
+    assert.equal(completePaused.status, 409);
+
+    // 3. Work order guards: unowned tech blocked (403), manager PATCH status=closed blocked (403), invalid open->pending_verification blocked (409), verify before completion blocked (409), self-verify blocked (403)
+    const openWoRes = await callJson(baseUrl, '/api/maintenance/work-orders', {
+      method: 'POST',
+      userId: 10,
+      orgId: 1,
+      body: {
+        assetId: 100,
+        title: 'Inspect Oil Pump',
+        dueDate: '2026-06-15',
+      },
+    });
+    assert.equal(openWoRes.status, 201);
+    const openWoId = openWoRes.data.workOrder.id;
+
+    // Cannot jump directly from open -> pending_verification without execution
+    const invalidTransition = await callJson(baseUrl, `/api/maintenance/work-orders/${openWoId}`, {
+      method: 'PATCH',
+      userId: 10,
+      orgId: 1,
+      body: { status: 'pending_verification' },
+    });
+    assert.equal(invalidTransition.status, 409);
+
+    // Assign to technician 11 (membership 102)
+    await callJson(baseUrl, `/api/maintenance/work-orders/${openWoId}`, {
+      method: 'PATCH',
+      userId: 10,
+      orgId: 1,
+      body: { assignedTechnicianMembershipId: 102, status: 'assigned' },
+    });
+
+    // Unassigned technician 13 cannot update WO or issue parts
+    const otherTechWo = await callJson(baseUrl, `/api/maintenance/work-orders/${openWoId}`, {
+      method: 'PATCH',
+      userId: 13,
+      orgId: 1,
+      body: { status: 'in_progress' },
+    });
+    assert.equal(otherTechWo.status, 403);
+
+    const otherTechPart = await callJson(baseUrl, `/api/maintenance/work-orders/${openWoId}/parts`, {
+      method: 'POST',
+      userId: 13,
+      orgId: 1,
+      body: { sparePartId: 500, quantity: 1 },
+    });
+    assert.equal(otherTechPart.status, 403);
+
+    // Manager blocked from setting status='closed' via PATCH (must use /verify)
+    const mgrPatchClose = await callJson(baseUrl, `/api/maintenance/work-orders/${openWoId}`, {
+      method: 'PATCH',
+      userId: 10,
+      orgId: 1,
+      body: { status: 'closed' },
+    });
+    assert.equal(mgrPatchClose.status, 403);
+
+    // Negative labourCost returns 400
+    const negWoCost = await callJson(baseUrl, `/api/maintenance/work-orders/${openWoId}`, {
+      method: 'PATCH',
+      userId: 11,
+      orgId: 1,
+      body: { labourCost: -25 },
+    });
+    assert.equal(negWoCost.status, 400);
+
+    // Cannot verify WO that is not pending_verification/completed (409)
+    const earlyVerify = await callJson(baseUrl, `/api/maintenance/work-orders/${openWoId}/verify`, {
+      method: 'POST',
+      userId: 10,
+      orgId: 1,
+      body: { assetStatusAfterRepair: 'active' },
+    });
+    assert.equal(earlyVerify.status, 409);
+
+    // Assigned manager (10 -> membership 101) cannot self-verify a WO assigned to themselves (403)
+    const selfAssignedWo = await callJson(baseUrl, '/api/maintenance/work-orders', {
+      method: 'POST',
+      userId: 10,
+      orgId: 1,
+      body: {
+        assetId: 100,
+        title: 'Self-verify separation check',
+        dueDate: '2026-06-20',
+        assignedTechnicianMembershipId: 101,
+      },
+    });
+    assert.equal(selfAssignedWo.status, 201);
+    const selfWoId = selfAssignedWo.data.workOrder.id;
+    await callJson(baseUrl, `/api/maintenance/work-orders/${selfWoId}`, {
+      method: 'PATCH',
+      userId: 10,
+      orgId: 1,
+      body: { status: 'pending_verification' },
+    });
+    const selfVerifyRes = await callJson(baseUrl, `/api/maintenance/work-orders/${selfWoId}/verify`, {
+      method: 'POST',
+      userId: 10,
+      orgId: 1,
+      body: { assetStatusAfterRepair: 'active' },
+    });
+    assert.equal(selfVerifyRes.status, 403);
+
+    // Closed work order blocks same-org part issuance (409)
+    const closedWoPart = await callJson(baseUrl, `/api/maintenance/work-orders/${workOrderId}/parts`, {
+      method: 'POST',
+      userId: 10,
+      orgId: 1,
+      body: { sparePartId: 500, quantity: 1 },
+    });
+    assert.equal(closedWoPart.status, 409);
+
+    // 4. Fault report workflow guards: cannot skip resolved -> closed (409); reporter cannot self-close (403); closed fault immutable (409)
+    const faultByMgr = await callJson(baseUrl, '/api/maintenance/faults', {
+      method: 'POST',
+      userId: 10,
+      orgId: 1,
+      body: {
+        assetId: 100,
+        title: 'Control panel flicker',
+        description: 'Voltage indicator flickers under load',
+        severity: 'medium',
+      },
+    });
+    assert.equal(faultByMgr.status, 201);
+    const fId = faultByMgr.data.fault.id;
+
+    const skipFaultClose = await callJson(baseUrl, `/api/maintenance/faults/${fId}`, {
+      method: 'PATCH',
+      userId: 10,
+      orgId: 1,
+      body: { status: 'closed' },
+    });
+    assert.equal(skipFaultClose.status, 409);
+
+    await callJson(baseUrl, `/api/maintenance/faults/${fId}`, {
+      method: 'PATCH',
+      userId: 10,
+      orgId: 1,
+      body: { status: 'resolved', resolutionNotes: 'Loose fuse replaced' },
+    });
+
+    const selfCloseFault = await callJson(baseUrl, `/api/maintenance/faults/${fId}`, {
+      method: 'PATCH',
+      userId: 10,
+      orgId: 1,
+      body: { status: 'closed' },
+    });
+    assert.equal(selfCloseFault.status, 403);
+
+    // Staff cannot close existing resolved fault unless authorized; test immutability on existing closed fault `faultId`
+    const editClosedFault = await callJson(baseUrl, `/api/maintenance/faults/${faultId}`, {
+      method: 'PATCH',
+      userId: 10,
+      orgId: 1,
+      body: { severity: 'low' },
+    });
+    assert.equal(editClosedFault.status, 409);
   });
 });

@@ -89,23 +89,7 @@ export function createRequireAuth(overrides: Partial<AuthMiddlewareDeps> = {}) {
 
     let decoded: DecodedIdToken;
     try {
-      try {
-        decoded = await deps.verifyIdToken(token, true);
-      } catch (revokedCheckError: unknown) {
-        const revokedCheckCode =
-          typeof (revokedCheckError as { code?: unknown })?.code === 'string'
-            ? (revokedCheckError as { code: string }).code
-            : '';
-
-        if (
-          revokedCheckCode === 'auth/internal-error' ||
-          revokedCheckCode === 'auth/insufficient-permission'
-        ) {
-          decoded = await deps.verifyIdToken(token, false);
-        } else {
-          throw revokedCheckError;
-        }
-      }
+      decoded = await deps.verifyIdToken(token, true);
     } catch (error: unknown) {
       const code =
         typeof (error as { code?: unknown })?.code === 'string'

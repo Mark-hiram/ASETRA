@@ -9,48 +9,93 @@ ASETRA is a multi-tenant Asset Management, Maintenance, Accountability, Financia
 # Security Summary
 
 ## 1. Authentication, Token Revocation & Invitation Linking
-- **Verified Token Enforcement (`src/middleware/auth.ts`)**: Firebase ID tokens are verified with `checkRevoked = true`, safely rejecting revoked, expired, or malformed tokens with HTTP `401`.
-- **Email Verification & Invitation Binding (`src/db/queries.ts`)**: Invitations are only linked when `decoded.email_verified === true` and exclusively against the token's verified email address (never trusting client-supplied email fields). Only memberships with `status === 'invited'` and belonging to the target organisation can be claimed.
+- **Fail-Closed Token Revocation Enforcement (`src/middleware/auth.ts`)**: Firebase ID tokens are verified strictly with `verifyIdToken(token, true)` (`checkRevoked = true`). There is no fallback to `verifyIdToken(token, false)` on `auth/internal-error`, `auth/insufficient-permission`, or any other revocation check failure—all invalid, expired, revoked, or unverifiable tokens fail closed with HTTP `401`.
+- **Email Verification & Invitation Binding (`src/db/queries.ts`)**: Invitations are only linked when `decoded.email_verified === true` and exclusively against the token's verified email address (never trusting client-supplied email fields). Only memberships in `organisation_memberships` with `status === 'invited'` and matching the target organisation can be claimed.
 
 ## 2. Role-Based Access Control & Privilege Protection
 - **10-Role Permission Matrix (`src/shared/asetra.ts`, `src/server/routes/api.ts`)**: Permissions are enforced server-side across every route using `requirePermission(...)`. Client state or headers claiming roles are never trusted.
-- **Technician Field Allowlists**: `PATCH /api/assets/:id` and `PATCH /api/maintenance/work-orders/:id` strictly validate payload keys against technician allowlists and return HTTP `403` when restricted administrative, financial, ownership, or managerial closure fields are supplied.
-- **Last Active Administrator Protection**: `PATCH /api/members/:id` and member removal workflows lock the organisation's memberships inside a serializable/transactional lock (`FOR UPDATE`), preventing demotion, suspension, or concurrent removal of the final active `organisation_admin`.
+- **Technician Field Allowlists (`src/server/routes/api.ts`, `src/server/routes/maintenance.ts`, `src/server/routes/offline.ts`)**: `PATCH /api/assets/:id`, `PATCH /api/maintenance/work-orders/:id`, and offline `work_order_update` payloads strictly validate keys against technician allowlists and return HTTP `403` (or `rejected` in offline batch sync) when restricted administrative, financial, ownership, or managerial closure fields are supplied.
+- **Last Active Administrator Protection (`src/server/routes/api.ts`)**: `PATCH /api/members/:id` and member removal workflows lock the organisation's memberships inside a transactional lock (`FOR UPDATE`), preventing demotion, suspension, or removal of the final active `organisation_admin`.
+- **Sole Platform Super Administrator Enforcement (`src/db/schema.ts`, `src/server/routes/platform.ts`)**: Enforced at both the PostgreSQL schema level (partial unique index `users_single_platform_super_admin_idx` on `users(is_platform_super_admin) WHERE is_platform_super_admin = true`, plus check constraint `memberships_no_platform_super_admin_role` on `organisation_memberships`) and backend route handlers (atomic handover and audited recovery procedures; no public sign-up, self-deletion, or multi-owner escalation).
 
 ## 3. Multi-Tenant Organisation Isolation & Suspended Tenant Enforcement
-- **Context & SQL Join Scoping (`src/middleware/auth.ts`, `src/db/queries.ts`)**: `requireOrgContext` verifies active membership for `X-Organisation-Id` and blocks suspended organisations (`status !== 'active'`) with HTTP `403` for non-super-admins. Every joined query scopes `organisation_id` inside both `JOIN` predicates and `WHERE` clauses.
-- **Cross-Organisation Reference Validation**: Asset, category, branch, building, department, maintenance, custody, audit, financial, and offline sync routes validate foreign keys belong to the acting organisation before persisting.
+- **Context & SQL Join Scoping (`src/middleware/auth.ts`, `src/db/queries.ts`)**: `requireOrgContext` verifies active membership for `X-Organisation-Id` and blocks suspended organisations (`status !== 'active'`) with HTTP `403` for non-super-admins. Joined asset queries scope `organisation_id` inside both `JOIN` predicates and `WHERE` clauses.
+- **Cross-Organisation Reference Validation**: Asset, category, branch, building, department, maintenance, custody, audit, financial, and offline sync routes validate referenced entities belong to the active organisation before reading state or persisting mutations.
 - **QR Verification Guard**: `GET /api/assets/verify/:codeOrToken` rejects assets belonging to suspended organisations with HTTP `403` for non-super-admins.
 
-## 4. Phase 3 & Maintenance Notification Scoping
-- **Notification Recipient Isolation (`src/server/routes/maintenance.ts`)**: Persisted notifications are filtered by `organisationId` and either managerial privileges or explicit `recipientUserId` / `recipientRole` match. `PATCH /api/maintenance/notifications/:id/read` prevents users from enumerating or modifying alerts addressed to other roles or organisations.
-- **Custody, Transfers & Audits**: Assignments, returns, inter-branch transfers, and audit sessions preserve immutable historical snapshots (`assetEvents`, `assetCustodyHistory`, `auditLogs`).
+## 4. Accountability, Transfers, Audits & Maintenance Workflows
+- **Assignment & Transfer Guards (`src/server/routes/accountability.ts`)**:
+  - `POST /api/accountability/assignments` rejects `expectedReturnDate < assignedDate` (`400`) and ineligible asset statuses (`disposed`, `retired`, `missing`, `in_maintenance`, `in_transit` -> `409`).
+  - `POST /api/accountability/assignments/:id/return` requires `status === 'active'` (`409`) and `returnedDate >= assignedDate` (`400`).
+  - `POST /api/accountability/transfers` rejects assets in ineligible statuses (`disposed`, `retired`, `missing`, `in_transit` -> `409`) and rejects same-location transfers (`400`).
+- **Audit Campaign & Finding Transitions (`src/server/routes/accountability.ts`)**:
+  - `POST /api/accountability/verifications` blocks recording verifications against `approved` or `closed` campaigns (`409`).
+  - `PATCH /api/accountability/campaigns/:id` blocks direct transitions to `approved` or `closed` (`403`—requiring `/approve`), blocks edits to `approved`/`closed` campaigns (`409`), validates `dueDate >= startDate` (`400`), and enforces sequential campaign status transitions.
+  - `POST /api/accountability/campaigns/:id/approve` requires `verifiedAssetsCount > 0` (`409`) and locks against duplicate approval (`409`).
+  - `PATCH /api/accountability/findings/:id` enforces valid finding status transitions (`open -> in_progress | resolved -> approved_closed`), blocking direct skips to `approved_closed` without passing through `resolved` (`409`), and locking closed findings against subsequent edits (`409`).
+- **Maintenance Validation & Work-Order State Machine (`src/server/routes/maintenance.ts`)**:
+  - Negative, empty, or non-finite numeric/decimal inputs (`estimatedHours`, `downtimeHours`, `totalCost`, `labourHours`, `labourCost`, `unitCost`, etc.) are rejected with HTTP `400` rather than clamped to `0.00`.
+  - `POST /api/maintenance/schedules/:id/complete` requires schedule `status === 'active'` (`409`) and restricts non-managers to schedules assigned to their membership (`403`).
+  - `PATCH /api/maintenance/faults/:id` locks `closed` faults (`409`) and requires `status === 'resolved'` before transitioning to `closed` (`409`).
+  - `PATCH /api/maintenance/work-orders/:id` blocks `status: 'closed'` for all roles (`403`—requiring supervisor verification via `/verify`), locks `closed`/`cancelled` work orders (`409`), scopes non-manager technicians to their assigned work orders (`403`), and enforces valid work-order transitions (`409`).
+  - `POST /api/maintenance/work-orders/:id/parts` validates spare-part tenant ownership first (`403` on cross-org IDOR), blocks `closed`/`cancelled` work orders (`409`), and scopes non-manager technicians to their assigned work orders (`403`).
+  - `POST /api/maintenance/work-orders/:id/verify` locks `closed`/`cancelled` work orders (`409`) and requires `pending_verification` or `completed` status before closure (`409`).
+- **Separation of Duties Checks**:
+  - **Custody Acknowledgement (`src/server/routes/accountability.ts`)**: `POST /api/accountability/assignments/:id/acknowledge` compares the acting user (`req.authUser.id`) against `assignment.issuingOfficerUserId` so the issuing officer cannot bypass custodian acknowledgement for another user (`403`).
+  - **Custody Return (`src/server/routes/accountability.ts`)**: `POST /api/accountability/assignments/:id/return` compares the acting user/membership/email against the assignment's designated custodian (`custodianUserId`, `custodianMembershipId`, `custodianEmail`) so the custodian cannot self-receive their own return (`403`).
+  - **Transfer Approval (`src/server/routes/accountability.ts`)**: `POST /api/accountability/transfers/:id/approve` compares `req.authUser.id` against `transfer.requestedByUserId` so the requester cannot approve or reject their own transfer (`403`).
+  - **Audit Campaign Approval (`src/server/routes/accountability.ts`)**: `POST /api/accountability/campaigns/:id/approve` compares the acting user/membership against both `campaign.createdByUserId` and `campaign.assignedAuditorMembershipId` so neither the campaign creator nor the assigned auditor can approve/close the campaign (`403`).
+  - **Audit Finding Closure (`src/server/routes/accountability.ts`)**: `PATCH /api/accountability/findings/:id` compares `req.authUser.id` against `finding.reportedByUserId` and `finding.resolvedByUserId` so neither the reporter nor the resolver can formally `approved_closed` the finding (`403`).
+  - **Fault Report Closure (`src/server/routes/maintenance.ts`)**: `PATCH /api/maintenance/faults/:id` compares `req.authUser.id` against `fault.reportedByUserId` so the reporter cannot self-close their own fault report (`403`).
+  - **Work Order Verification (`src/server/routes/maintenance.ts`)**: `POST /api/maintenance/work-orders/:id/verify` compares the acting membership/user against `workOrder.assignedTechnicianMembershipId` (and its linked user) so the assigned technician cannot verify/close their own work order (`403`).
+  - **Financial Transaction Approval (`src/server/routes/finance.ts`)**: `defaultFinanceDeps.approveTransaction` compares `actorUserId` against `existing.createdByUserId` so a transaction creator cannot self-approve in PostgreSQL transactions (`403`).
+- **Notification Recipient Isolation & Privacy (`src/server/routes/maintenance.ts`, `src/server/routes/accountability.ts`)**:
+  - Persisted notifications filter by `organisationId` and either managerial privileges or explicit `recipientUserId` / `recipientRole` match; `PATCH /api/maintenance/notifications/:id/read` prevents cross-role or cross-org read/modify attempts (`404`).
+  - User-targeted assignment notifications (`createSchedule`, `updateFault`, `convertFaultToWorkOrder`, `createWorkOrder`, `updateWorkOrder`, assignment/finding notifications) set `recipientRole = null` when a target `recipientUserId` is present rather than broadcasting to the whole role.
+- **Actual Database Tables for Custody, Events & Audits (`src/db/schema.ts`)**: Assignment custody history queries `asset_assignments` directly (there is no `assetCustodyHistory` table), alongside `asset_transfers`, `physical_verifications`, `audit_campaigns`, `audit_campaign_items`, `audit_findings`, `asset_events`, and `audit_logs`.
 
-## 5. Phase 4: Financial Integrity & Safe Exports
-- **Valuation Lock Enforcement (`src/server/routes/finance.ts`)**: Official book value approval requires `finance:approve`. Once `isLocked === true`, subsequent edits to `asset_financials` are rejected with HTTP `403` until explicitly unlocked by an authorised approver.
+## 5. Financial Integrity & Safe Exports
+- **Valuation Lock Enforcement (`src/server/routes/finance.ts`)**: Official book value approval requires `finance:approve`. Once `isLocked === true`, subsequent edits to `asset_financials` are rejected with HTTP `403` until explicitly unlocked. Negative/invalid monetary or numeric inputs are rejected with HTTP `400`.
 - **Pure OOXML `.xlsx` Generation (`src/lib/exports.ts`)**: Spreadsheets are constructed directly in TypeScript via UTF-8 XML and CRC-32 ZIP assembly (`buildXlsxBytes`) alongside CSV (`toCsvString`) and PDF (`jspdf` + `jspdf-autotable`), avoiding vulnerable external spreadsheet template parsers.
 
-## 6. Phase 5: Offline Field Storage & Idempotent Batch Sync
-- **Token-Free Scoped IndexedDB (`src/lib/offlineDb.ts`)**: Browser IndexedDB stores (`asetra-offline-v1`) isolate cached assets, schedules, faults, and queued actions per `userId:orgId` key and never persist Firebase ID tokens or PII credentials.
+## 6. Offline Field Storage & Idempotent Batch Sync
+- **Token-Free Scoped IndexedDB (`src/lib/offlineDb.ts`)**: Browser IndexedDB stores (`asetra-offline-v1`) isolate cached assets, work orders, structure, and queued operations per `${userId}:${organisationId}` key and never persist Firebase ID tokens or PII credentials.
 - **Idempotency, Conflict Detection & Safe Offline Transfers (`src/server/routes/offline.ts`)**:
-  - `POST /api/offline/sync` tracks `clientMutationId` per organisation (`offline_sync_mutations`) to prevent duplicate execution on retries.
-  - Concurrent updates check `baseUpdatedAt` / current entity state and return structured `conflict` records rather than silently overwriting newer server records.
-  - Offline `transfer_draft` submissions are strictly forced to `'pending'` status and require online authorised approval (`transfers:approve`) before any custody or location mutation occurs.
+  - `POST /api/offline/sync` records `operation_id` and `client_base_updated_at` per `organisation_id` in the `offline_sync_operations` table (unique index `offline_sync_org_op_idx`) to return `duplicate` rather than re-applying retried operations.
+  - Concurrent `work_order_update` syncs compare `clientBaseUpdatedAt` against `work_orders.updated_at` and return `conflict` with the server record rather than silently overwriting newer changes.
+  - Offline `work_order_update` rejects `closed`/`cancelled` work orders, blocks `status: 'closed'`, enforces valid state transitions, and rejects negative decimal inputs.
+  - Offline `transfer_draft` rejects assets in ineligible statuses (`disposed`, `retired`, `missing`, `in_transit`), rejects same-location drafts, and strictly forces `status = 'pending'`.
 
-## 7. Phase 6: Platform Super Admin Governance & SSRF Protection
+## 7. Platform Super Admin Governance & SSRF Protection
 - **Strict Platform Gating (`src/server/routes/platform.ts`)**: All `/api/platform/*` endpoints enforce both `requireAuth` and `requirePlatformSuperAdmin` (`req.authUser.isPlatformSuperAdmin === true`), returning HTTP `403` to standard users and organisation admins.
 - **SSRF-Validated Webhook Delivery**: `isSafePublicWebhookUrl` restricts platform webhook URLs to public `http:`/`https:` targets and rejects embedded credentials, loopback addresses, private IPv4/IPv6 ranges, link-local metadata endpoints (`169.254.169.254`), and `.local`/`.internal` hostnames.
 - **Quotas & Public Registration Toggle**: Organisation creation honours `allowPublicOrgRegistration`, and `POST /api/assets` / `POST /api/members` enforce configured `maxAssetsLimit` and `maxUsersLimit`.
 
 ---
 
-## PoC Verification
+## Automated Test & Schema Verification
 
-All security and functional assertions are backed by automated integration and unit test suites under `/tests`:
-- **Total Suites / Tests**: 10 suites, 45 passing tests (`npm test`).
-- **Auth & Tenant Isolation**: `tests/security-suite.test.ts`, `tests/org-isolation.test.ts`, `tests/queries-isolation.test.ts` — verifies 10-role RBAC matrix, technician asset patch restrictions (`403`), concurrent last-admin lock protection, header spoofing rejection (`403`), and cross-org FK rejection.
-- **Maintenance & Notifications IDOR**: `tests/maintenance.test.ts` — verifies schedule completion, technician work-order restrictions (`403`), spare-part stock concurrency (`409`), and recipient-scoped notification read isolation (`404` on cross-role/cross-org mark-read attempts).
-- **Accountability & Audits**: `tests/accountability.test.ts` — verifies custody assignment, transfer approval separation of duties, overdue return status calculation, and audit reconciliation findings.
-- **Finance & Exports**: `tests/finance.test.ts` — verifies straight-line & 200% declining balance depreciation, deterministic health scoring, CSV & XLSX binary header generation (`PK\x03\x04`), valuation approval locks (`403`), and cross-org isolation.
-- **Offline Sync**: `tests/offline-sync.test.ts` — verifies scoped bundle isolation, duplicate `clientMutationId` idempotency, conflict flagging, RBAC rejection, and forced `'pending'` status on `transfer_draft`.
-- **Platform Admin & SSRF**: `tests/platform-admin.test.ts` — verifies `isSafePublicWebhookUrl` SSRF rejection across loopback/private/metadata targets, strict `403` enforcement across `/api/platform/*`, quota limit blocking, registration toggle enforcement, suspended-org context rejection, and expiry scan job execution.
+The PostgreSQL schema in `src/db/schema.ts` is backed by generated Drizzle migrations in `drizzle/0000_natural_anita_blake.sql` and `drizzle/meta/_journal.json`, verified cleanly with `npx drizzle-kit check --config=./src/db/drizzle.config.ts` and Cloud SQL `information_schema.columns` / `pg_indexes` checks.
+
+All 10 test files under `/tests` pass cleanly (`npm run test`):
+- `tests/accountability.test.ts` (`ASETRA Phase 3 Asset Accountability & Audit Management`) — custody assignments, acknowledgements, returns, transfer workflow, audit campaigns, physical verifications, findings, date/status validation, and separation-of-duties checks.
+- `tests/auth-invitation.test.ts` (`ASETRA invitation validation & SQL safeguards`, `ASETRA authentication & invitation linking middleware`) — strict fail-closed `checkRevoked = true` token verification, verified-email binding, and org-scoped invitation claiming.
+- `tests/finance.test.ts` (`ASETRA Phase 4: Financial Calculation, Exports & API Security`) — depreciation math, asset health evaluation, CSV/OOXML XLSX export generation, valuation lock `403`, negative decimal `400`, and tenant isolation.
+- `tests/maintenance.test.ts` (`ASETRA Phase 2 Maintenance & Repairs Module`) — preventive schedule intervals, schedule/fault/work-order state machines, technician ownership & field guards, spare-part stock concurrency, negative decimal `400`, separation of duties, and notification IDOR isolation.
+- `tests/navigation-back.test.ts` (`ASETRA Back Navigation & Role-Safe History Resolution`) — role-safe back history and fallback resolution.
+- `tests/offline-sync.test.ts` (`ASETRA Phase 5: Offline Bundle, Idempotent Sync & Conflict Detection`) — tenant-scoped offline bundle, idempotency, conflict flagging, RBAC, and `pending` transfer draft enforcement.
+- `tests/org-isolation.test.ts` (`ASETRA SQL join tenant isolation`, `ASETRA multi-organisation API isolation`) — SQL `JOIN`/`WHERE` tenant scoping and cross-organisation FK/header spoofing rejection.
+- `tests/platform-admin.test.ts` (`ASETRA Phase 6: Platform Super Admin, SSRF Guards & Quotas`) — SSRF webhook validation, `/api/platform/*` `403` gating, quotas, suspended-org blocks, atomic sole-owner handover, and audited recovery.
+- `tests/security-suite.test.ts` (`ASETRA Security Suite: RBAC, Technician Field Guards & Last-Admin Protection`) — 10-role permission baseline, technician asset field allowlists, and concurrent last-admin lock protection.
+- `tests/sole-platform-admin-db.test.ts` (`ASETRA Sole Platform Super Administrator: Database & Authorization Enforcement`) — schema constraints, single-owner bootstrap, privilege escalation blocks, and live PostgreSQL constraint verification.
+
+Verbatim `npm run test` summary:
+```text
+# tests 57
+# suites 12
+# pass 57
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+```

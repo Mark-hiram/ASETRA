@@ -701,37 +701,27 @@ describe('ASETRA authentication & invitation linking middleware', () => {
     assert.equal(rightOrgBody.memberships[0].organisationId, 2);
   });
 
-  it('falls back to standard cryptographic verification on auth/internal-error or auth/insufficient-permission and still rejects invalid tokens', async () => {
+  it('fails closed with HTTP 401 when Firebase token revocation checks error or lack permission (no fallback)', async () => {
     resetState();
 
-    const fallbackValidRes = await fetch(`${baseUrl}/api/me`, {
+    const internalErrorRes = await fetch(`${baseUrl}/api/me`, {
       method: 'POST',
       headers: { Authorization: 'Bearer revocation-iam-fallback-valid-token' },
     });
-    assert.equal(fallbackValidRes.status, 200);
-    const fallbackValidBody = (await fallbackValidRes.json()) as {
-      user: { email: string };
-      memberships: InvitationRow[];
-    };
-    assert.equal(fallbackValidBody.user.email, 'valid.invite@alpha.edu');
-    assert.equal(fallbackValidBody.memberships.length, 1);
+    assert.equal(internalErrorRes.status, 401);
 
-    const permFallbackRes = await fetch(`${baseUrl}/api/me`, {
+    const permErrorRes = await fetch(`${baseUrl}/api/me`, {
       method: 'POST',
       headers: { Authorization: 'Bearer revocation-permission-fallback-valid-token' },
     });
-    assert.equal(permFallbackRes.status, 200);
-    const permFallbackBody = (await permFallbackRes.json()) as { user: { email: string } };
-    assert.equal(permFallbackBody.user.email, 'fallback.user@alpha.edu');
+    assert.equal(permErrorRes.status, 401);
 
-    const fallbackExpiredRes = await fetch(`${baseUrl}/api/me`, {
+    const expiredRes = await fetch(`${baseUrl}/api/me`, {
       method: 'POST',
       headers: { Authorization: 'Bearer revocation-iam-fallback-expired-token' },
     });
-    assert.equal(fallbackExpiredRes.status, 401);
-    const fallbackExpiredBody = (await fallbackExpiredRes.json()) as { error: string };
-    assert.match(fallbackExpiredBody.error, /expired/i);
+    assert.equal(expiredRes.status, 401);
 
-    assert.deepEqual(checkRevokedObserved, [true, false, true, false, true, false]);
+    assert.deepEqual(checkRevokedObserved, [true, true, true]);
   });
 });

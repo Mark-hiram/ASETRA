@@ -73,35 +73,26 @@ const faultReportPayloadSchema = z
   })
   .strict();
 
+const nonNegOfflineDecimalSchema = z
+  .union([z.number(), z.string()])
+  .refine(
+    (v) => {
+      if (typeof v === 'string' && v.trim() === '') return false;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0;
+    },
+    { message: 'Must be a valid non-negative number.' }
+  )
+  .transform((v) => Number(v).toFixed(2));
+
 const workOrderUpdatePayloadSchema = z
   .object({
     workOrderId: z.number().int().positive(),
     diagnosis: z.string().trim().max(1000).optional(),
     completionNotes: z.string().trim().max(1000).optional(),
-    labourHours: z
-      .union([z.number(), z.string()])
-      .transform((v) => {
-        const n = Number(v);
-        if (!Number.isFinite(n) || n < 0) throw new Error('Must be non-negative');
-        return n.toFixed(2);
-      })
-      .optional(),
-    labourCost: z
-      .union([z.number(), z.string()])
-      .transform((v) => {
-        const n = Number(v);
-        if (!Number.isFinite(n) || n < 0) throw new Error('Must be non-negative');
-        return n.toFixed(2);
-      })
-      .optional(),
-    downtimeHours: z
-      .union([z.number(), z.string()])
-      .transform((v) => {
-        const n = Number(v);
-        if (!Number.isFinite(n) || n < 0) throw new Error('Must be non-negative');
-        return n.toFixed(2);
-      })
-      .optional(),
+    labourHours: nonNegOfflineDecimalSchema.optional(),
+    labourCost: nonNegOfflineDecimalSchema.optional(),
+    downtimeHours: nonNegOfflineDecimalSchema.optional(),
     status: z.enum(['in_progress', 'pending_verification', 'completed']).optional(),
   })
   .strict();
@@ -526,6 +517,22 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           };
         }
 
+        if (existingWo.status === 'closed' || existingWo.status === 'cancelled') {
+          return {
+            operationId: op.operationId,
+            status: 'rejected' as const,
+            message: `Work order ${existingWo.workOrderCode} is ${existingWo.status} and cannot be modified.`,
+          };
+        }
+
+        if ((parsed.data.status as string | undefined) === 'closed') {
+          return {
+            operationId: op.operationId,
+            status: 'rejected' as const,
+            message: 'Work orders cannot be closed via offline sync; supervisor verification is required.',
+          };
+        }
+
         if (
           parsed.data.status &&
           !hasPermission(role, 'maintenance:manage') &&
@@ -538,6 +545,24 @@ const defaultOfflineDeps: OfflineRouterDeps = {
             status: 'rejected' as const,
             message: `Status "${parsed.data.status}" is not permitted for offline technician sync.`,
           };
+        }
+
+        if (parsed.data.status) {
+          const allowedWoTransitions: Record<string, string[]> = {
+            open: ['open', 'assigned', 'in_progress', 'cancelled'],
+            assigned: ['assigned', 'in_progress', 'pending_verification', 'completed', 'cancelled'],
+            in_progress: ['in_progress', 'pending_verification', 'completed', 'cancelled'],
+            pending_verification: ['pending_verification', 'in_progress', 'completed', 'cancelled'],
+            completed: ['completed', 'pending_verification', 'in_progress', 'cancelled'],
+          };
+          const allowedNext = allowedWoTransitions[existingWo.status] || [];
+          if (!allowedNext.includes(parsed.data.status)) {
+            return {
+              operationId: op.operationId,
+              status: 'rejected' as const,
+              message: `Cannot transition work order from "${existingWo.status}" to "${parsed.data.status}".`,
+            };
+          }
         }
 
         // Conflict Detection: never silently overwrite newer server records
@@ -635,6 +660,26 @@ const defaultOfflineDeps: OfflineRouterDeps = {
             operationId: op.operationId,
             status: 'rejected' as const,
             message: 'Referenced asset not found in organisation.',
+          };
+        }
+        if (['disposed', 'retired', 'missing', 'in_transit'].includes(asset.status)) {
+          return {
+            operationId: op.operationId,
+            status: 'rejected' as const,
+            message: `Assets with status "${asset.status}" cannot be transferred.`,
+          };
+        }
+        if (
+          (asset.branchId ?? null) === (parsed.data.toBranchId ?? null) &&
+          (asset.buildingId ?? null) === (parsed.data.toBuildingId ?? null) &&
+          (asset.departmentId ?? null) === (parsed.data.toDepartmentId ?? null) &&
+          (asset.floor || '') === parsed.data.toFloor &&
+          (asset.room || '') === parsed.data.toRoom
+        ) {
+          return {
+            operationId: op.operationId,
+            status: 'rejected' as const,
+            message: 'Transfer destination matches the asset’s current location.',
           };
         }
         if (parsed.data.toBranchId) {

@@ -78,10 +78,16 @@ const isoDateSchema = z
 
 const nonNegDecimalSchema = z
   .union([z.number(), z.string()])
-  .transform((v) => {
-    const n = Number(v);
-    return Number.isFinite(n) && n >= 0 ? n.toFixed(2) : '0.00';
-  });
+  .refine(
+    (v) => {
+      const s = typeof v === 'string' ? v.trim() : v;
+      if (s === '') return false;
+      const n = Number(s);
+      return Number.isFinite(n) && n >= 0;
+    },
+    { message: 'Must be a non-negative number' }
+  )
+  .transform((v) => Number(v).toFixed(2));
 
 const frequencyValues = MAINTENANCE_FREQUENCIES.map((f) => f.value) as [string, ...string[]];
 const scheduleStatusValues = SCHEDULE_STATUSES.map((s) => s.value) as [string, ...string[]];
@@ -690,7 +696,7 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         await tx.insert(notifications).values({
           organisationId: input.organisationId,
           recipientUserId: input.assignedTechnicianUserId,
-          recipientRole: 'technician',
+          recipientRole: input.assignedTechnicianUserId ? null : 'technician',
           category: 'task_assigned',
           title: `Preventive Schedule Assigned: ${created.scheduleCode}`,
           message: `"${created.title}" is scheduled next for ${created.nextDueDate}.`,
@@ -748,6 +754,12 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         .limit(1);
 
       if (!existing) return null;
+      if (existing.status !== 'active') {
+        throw new TenantOwnershipError(
+          409,
+          `Only active maintenance schedules can be completed (current status: "${existing.status}").`
+        );
+      }
 
       const [updated] = await tx
         .update(maintenanceSchedules)
@@ -943,7 +955,7 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         await tx.insert(notifications).values({
           organisationId: input.organisationId,
           recipientUserId: input.notifyUserId,
-          recipientRole: 'technician',
+          recipientRole: input.notifyUserId ? null : 'technician',
           category: 'task_assigned',
           title: `Fault Assigned: ${updated.faultCode}`,
           message: `"${updated.title}" was assigned to ${updated.assignedTechnicianName || 'Technician'} by ${input.actorName}.`,
@@ -1086,7 +1098,7 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         await tx.insert(notifications).values({
           organisationId: input.organisationId,
           recipientUserId: input.assignedTechnicianUserId,
-          recipientRole: 'technician',
+          recipientRole: input.assignedTechnicianUserId ? null : 'technician',
           category: 'task_assigned',
           title: `Work Order Assigned: ${createdWo.workOrderCode}`,
           message: `"${createdWo.title}" (Due ${createdWo.dueDate}) assigned to ${input.assignedTechnicianName}.`,
@@ -1265,7 +1277,7 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         await tx.insert(notifications).values({
           organisationId: input.organisationId,
           recipientUserId: input.assignedTechnicianUserId,
-          recipientRole: 'technician',
+          recipientRole: input.assignedTechnicianUserId ? null : 'technician',
           category: 'task_assigned',
           title: `Work Order Assigned: ${created.workOrderCode}`,
           message: `"${created.title}" (Due ${created.dueDate}) assigned to ${input.assignedTechnicianName}.`,
@@ -1301,6 +1313,31 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         );
       }
 
+      if (input.updates.status === 'closed') {
+        throw new TenantOwnershipError(
+          403,
+          'Work orders cannot be closed directly via PATCH. Use POST /work-orders/:id/verify for supervisor verification and closure.'
+        );
+      }
+
+      const nextStatus = typeof input.updates.status === 'string' ? input.updates.status : existing.status;
+      if (typeof input.updates.status === 'string') {
+        const allowedWoTransitions: Record<string, string[]> = {
+          open: ['open', 'assigned', 'in_progress', 'cancelled'],
+          assigned: ['assigned', 'in_progress', 'pending_verification', 'completed', 'cancelled'],
+          in_progress: ['in_progress', 'pending_verification', 'completed', 'cancelled'],
+          pending_verification: ['pending_verification', 'in_progress', 'completed', 'cancelled'],
+          completed: ['completed', 'pending_verification', 'in_progress', 'cancelled'],
+        };
+        const allowedNext = allowedWoTransitions[existing.status] || [];
+        if (!allowedNext.includes(input.updates.status)) {
+          throw new TenantOwnershipError(
+            409,
+            `Cannot transition work order from "${existing.status}" to "${input.updates.status}".`
+          );
+        }
+      }
+
       const nextLabourCost =
         input.updates.labourCost !== undefined
           ? Number(input.updates.labourCost)
@@ -1313,8 +1350,6 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         totalCost: nextTotalCost,
         updatedAt: new Date(),
       };
-
-      const nextStatus = typeof input.updates.status === 'string' ? input.updates.status : existing.status;
       if (
         (nextStatus === 'completed' || nextStatus === 'pending_verification') &&
         !existing.completedAt
@@ -1378,9 +1413,21 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         input.updates.assignedTechnicianMembershipId &&
         input.updates.assignedTechnicianMembershipId !== existing.assignedTechnicianMembershipId
       ) {
+        const [techMember] = await tx
+          .select({ userId: organisationMemberships.userId })
+          .from(organisationMemberships)
+          .where(
+            and(
+              eq(organisationMemberships.id, Number(input.updates.assignedTechnicianMembershipId)),
+              eq(organisationMemberships.organisationId, input.organisationId)
+            )
+          )
+          .limit(1);
+        const techUserId = techMember?.userId ?? null;
         await tx.insert(notifications).values({
           organisationId: input.organisationId,
-          recipientRole: 'technician',
+          recipientUserId: techUserId,
+          recipientRole: techUserId ? null : 'technician',
           category: 'task_assigned',
           title: `Work Order Reassigned: ${updated.workOrderCode}`,
           message: `"${updated.title}" assigned to ${updated.assignedTechnicianName || 'Technician'}.`,
@@ -1408,12 +1455,6 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
       if (wo.organisationId !== input.organisationId) {
         throw new TenantOwnershipError(403, 'Access denied: work order belongs to another organisation.');
       }
-      if (wo.status === 'closed' || wo.status === 'cancelled') {
-        throw new TenantOwnershipError(
-          409,
-          `Cannot issue spare parts to a ${wo.status} work order.`
-        );
-      }
 
       const [part] = await tx
         .select()
@@ -1427,6 +1468,12 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
       }
       if (part.organisationId !== input.organisationId) {
         throw new TenantOwnershipError(403, 'Access denied: spare part belongs to another organisation.');
+      }
+      if (wo.status === 'closed' || wo.status === 'cancelled') {
+        throw new TenantOwnershipError(
+          409,
+          `Cannot issue spare parts to a ${wo.status} work order.`
+        );
       }
 
       if (part.quantityOnHand < input.quantity) {
@@ -1519,6 +1566,30 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
           409,
           `Work order ${wo.workOrderCode} is already ${wo.status}.`
         );
+      }
+      if (wo.status !== 'pending_verification' && wo.status !== 'completed') {
+        throw new TenantOwnershipError(
+          409,
+          `Work order ${wo.workOrderCode} must be completed or pending verification before supervisor sign-off (current status: "${wo.status}").`
+        );
+      }
+      if (wo.assignedTechnicianMembershipId !== null) {
+        const [techMember] = await tx
+          .select({ userId: organisationMemberships.userId })
+          .from(organisationMemberships)
+          .where(
+            and(
+              eq(organisationMemberships.id, wo.assignedTechnicianMembershipId),
+              eq(organisationMemberships.organisationId, input.organisationId)
+            )
+          )
+          .limit(1);
+        if (techMember && techMember.userId === input.actorUserId) {
+          throw new TenantOwnershipError(
+            403,
+            'Separation of duties: the technician assigned to a work order cannot verify and close it.'
+          );
+        }
       }
 
       const now = new Date();
@@ -2192,6 +2263,22 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           res.status(404).json({ error: 'Maintenance schedule not found.' });
           return;
         }
+        if (existing.status !== 'active') {
+          res.status(409).json({
+            error: `Only active maintenance schedules can be completed (current status: "${existing.status}").`,
+          });
+          return;
+        }
+        if (
+          !hasPermission(req.orgContext!.role, 'maintenance:manage') &&
+          existing.assignedTechnicianMembershipId !== null &&
+          existing.assignedTechnicianMembershipId !== req.orgContext!.membershipId
+        ) {
+          res.status(403).json({
+            error: 'Permission denied: you can only complete maintenance schedules assigned to you.',
+          });
+          return;
+        }
 
         const completedDate = parsed.data.completedDate || getTodayIsoDate();
         const nextDueDate = computeNextDueDate(
@@ -2342,6 +2429,41 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
         if (!existing) {
           res.status(404).json({ error: 'Fault report not found.' });
           return;
+        }
+        if (existing.status === 'closed') {
+          res.status(409).json({
+            error: `Fault ${existing.faultCode} is already closed and cannot be altered.`,
+          });
+          return;
+        }
+        if (parsed.data.status !== undefined) {
+          const allowedFaultTransitions: Record<string, string[]> = {
+            reported: ['reported', 'reviewed', 'assigned', 'in_progress', 'resolved'],
+            reviewed: ['reviewed', 'assigned', 'in_progress', 'resolved'],
+            assigned: ['assigned', 'in_progress', 'resolved'],
+            in_progress: ['in_progress', 'resolved'],
+            resolved: ['resolved', 'closed', 'in_progress'],
+          };
+          const allowedNext = allowedFaultTransitions[existing.status] || [];
+          if (!allowedNext.includes(parsed.data.status)) {
+            res.status(409).json({
+              error:
+                parsed.data.status === 'closed'
+                  ? 'Fault report must be resolved before it can be closed.'
+                  : `Cannot transition fault report from "${existing.status}" to "${parsed.data.status}".`,
+            });
+            return;
+          }
+          if (
+            parsed.data.status === 'closed' &&
+            existing.reportedByUserId !== null &&
+            existing.reportedByUserId === req.authUser!.id
+          ) {
+            res.status(403).json({
+              error: 'Separation of duties: fault reporter cannot self-close their own fault report.',
+            });
+            return;
+          }
         }
 
         const updates: Record<string, unknown> = { ...parsed.data };
@@ -2705,6 +2827,14 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
         return;
       }
 
+      if (parsed.data.status === 'closed') {
+        res.status(403).json({
+          error:
+            'Work orders cannot be closed directly via PATCH. Use POST /work-orders/:id/verify for supervisor verification and closure.',
+        });
+        return;
+      }
+
       if (
         !hasPermission(req.orgContext!.role, 'maintenance:manage') &&
         parsed.data.status !== undefined &&
@@ -2718,6 +2848,44 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
 
       try {
         const orgId = req.orgContext!.organisation.id;
+        const detail = await deps.getWorkOrderDetail(orgId, workOrderId);
+        if (!detail) {
+          res.status(404).json({ error: 'Work order not found.' });
+          return;
+        }
+        const existingWo = detail.workOrder;
+        if (existingWo.status === 'closed' || existingWo.status === 'cancelled') {
+          res.status(409).json({
+            error: `Work order ${existingWo.workOrderCode} is ${existingWo.status} and cannot be modified.`,
+          });
+          return;
+        }
+        if (
+          !hasPermission(req.orgContext!.role, 'maintenance:manage') &&
+          existingWo.assignedTechnicianMembershipId !== req.orgContext!.membershipId
+        ) {
+          res.status(403).json({
+            error: 'Permission denied: technicians may only update work orders assigned to them.',
+          });
+          return;
+        }
+        if (parsed.data.status !== undefined) {
+          const allowedWoTransitions: Record<string, string[]> = {
+            open: ['open', 'assigned', 'in_progress', 'cancelled'],
+            assigned: ['assigned', 'in_progress', 'pending_verification', 'completed', 'cancelled'],
+            in_progress: ['in_progress', 'pending_verification', 'completed', 'cancelled'],
+            pending_verification: ['pending_verification', 'in_progress', 'completed', 'cancelled'],
+            completed: ['completed', 'pending_verification', 'in_progress', 'cancelled'],
+          };
+          const allowedNext = allowedWoTransitions[existingWo.status] || [];
+          if (!allowedNext.includes(parsed.data.status)) {
+            res.status(409).json({
+              error: `Cannot transition work order from "${existingWo.status}" to "${parsed.data.status}".`,
+            });
+            return;
+          }
+        }
+
         const updates: Record<string, unknown> = { ...parsed.data };
 
         if (parsed.data.assignedTechnicianMembershipId !== undefined) {
@@ -2802,6 +2970,33 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
 
       try {
         const orgId = req.orgContext!.organisation.id;
+        const detail = await deps.getWorkOrderDetail(orgId, workOrderId);
+        if (!detail) {
+          res.status(404).json({ error: 'Work order not found.' });
+          return;
+        }
+        const part = await deps.getSparePartInOrg(orgId, parsed.data.sparePartId);
+        if (!part) {
+          res.status(404).json({ error: 'Spare part not found.' });
+          return;
+        }
+        if (detail.workOrder.status === 'closed' || detail.workOrder.status === 'cancelled') {
+          res.status(409).json({
+            error: `Cannot issue spare parts to a ${detail.workOrder.status} work order.`,
+          });
+          return;
+        }
+        if (
+          !hasPermission(req.orgContext!.role, 'parts:manage') &&
+          !hasPermission(req.orgContext!.role, 'maintenance:manage') &&
+          detail.workOrder.assignedTechnicianMembershipId !== req.orgContext!.membershipId
+        ) {
+          res.status(403).json({
+            error: 'Permission denied: technicians may only issue spare parts to their assigned work orders.',
+          });
+          return;
+        }
+
         const result = await deps.consumeSparePartOnWorkOrder({
           organisationId: orgId,
           workOrderId,
@@ -2849,6 +3044,43 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
 
       try {
         const orgId = req.orgContext!.organisation.id;
+        const detail = await deps.getWorkOrderDetail(orgId, workOrderId);
+        if (!detail) {
+          res.status(404).json({ error: 'Work order not found.' });
+          return;
+        }
+        const wo = detail.workOrder;
+        if (wo.status === 'cancelled' || wo.status === 'closed') {
+          res.status(409).json({
+            error: `Work order ${wo.workOrderCode} is already ${wo.status}.`,
+          });
+          return;
+        }
+        if (wo.status !== 'pending_verification' && wo.status !== 'completed') {
+          res.status(409).json({
+            error: `Work order ${wo.workOrderCode} must be completed or pending verification before supervisor sign-off (current status: "${wo.status}").`,
+          });
+          return;
+        }
+        if (wo.assignedTechnicianMembershipId !== null) {
+          if (wo.assignedTechnicianMembershipId === req.orgContext!.membershipId) {
+            res.status(403).json({
+              error: 'Separation of duties: the technician assigned to a work order cannot verify and close it.',
+            });
+            return;
+          }
+          const techMember = await deps.assertMembershipInOrg(
+            orgId,
+            wo.assignedTechnicianMembershipId
+          );
+          if (techMember && techMember.userId === req.authUser!.id) {
+            res.status(403).json({
+              error: 'Separation of duties: the technician assigned to a work order cannot verify and close it.',
+            });
+            return;
+          }
+        }
+
         const closed = await deps.verifyAndCloseWorkOrder({
           organisationId: orgId,
           workOrderId,

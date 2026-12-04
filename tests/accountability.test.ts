@@ -1179,4 +1179,272 @@ describe('ASETRA Phase 3 Asset Accountability & Audit Management', () => {
     assert.equal(historyRes.data.transfers.length, 1);
     assert.equal(historyRes.data.verifications.length, 1);
   });
+
+  it('enforces accountability date checks, asset status guards, transfer validation, campaign/finding transitions & separation of duties', async () => {
+    const pHarness = createAccountabilityHarness();
+    const pServer = http.createServer(pHarness.app);
+    await new Promise<void>((resolve) => pServer.listen(0, '127.0.0.1', resolve));
+    const addr = pServer.address() as { port: number };
+    const pUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // 1. Reject assignment when expectedReturnDate < assignedDate (400)
+      const badReturnDate = await callJson(pUrl, '/api/accountability/assignments', {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: {
+          assetId: 300,
+          custodianType: 'staff',
+          custodianMembershipId: 103,
+          assignedDate: '2026-04-10',
+          expectedReturnDate: '2026-04-05',
+        },
+      });
+      assert.equal(badReturnDate.status, 400);
+
+      // 2. Reject assignment of ineligible asset status (disposed / in_maintenance -> 409)
+      pHarness.assetsStore[1].status = 'disposed';
+      const disposedAssign = await callJson(pUrl, '/api/accountability/assignments', {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: {
+          assetId: 301,
+          custodianType: 'staff',
+          custodianMembershipId: 103,
+          assignedDate: '2026-04-10',
+        },
+      });
+      assert.equal(disposedAssign.status, 409);
+
+      // Restore 301 to in_transit and block transfer creation (409)
+      pHarness.assetsStore[1].status = 'in_transit';
+      const inTransitTransfer = await callJson(pUrl, '/api/accountability/transfers', {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: {
+          assetId: 301,
+          toBranchId: 11,
+          reason: 'Cannot transfer asset already in transit',
+        },
+      });
+      assert.equal(inTransitTransfer.status, 409);
+      pHarness.assetsStore[1].status = 'active';
+
+      // 3. Issuing officer (11) cannot self-acknowledge handover for another custodian (403)
+      const issuedToAlice = await callJson(pUrl, '/api/accountability/assignments', {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: {
+          assetId: 300,
+          custodianType: 'staff',
+          custodianMembershipId: 103,
+          assignedDate: '2026-04-01',
+        },
+      });
+      assert.equal(issuedToAlice.status, 201);
+      const aId = issuedToAlice.data.assignment.id;
+
+      const selfAckByIssuer = await callJson(pUrl, `/api/accountability/assignments/${aId}/acknowledge`, {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: { acknowledgedSignature: 'Issuer bypass attempt' },
+      });
+      assert.equal(selfAckByIssuer.status, 403);
+
+      // Returned date earlier than assignedDate rejected (400)
+      const badReturnedDate = await callJson(pUrl, `/api/accountability/assignments/${aId}/return`, {
+        method: 'POST',
+        userId: 10,
+        orgId: 1,
+        body: { returnedDate: '2026-03-20', conditionOnReturn: 'good' },
+      });
+      assert.equal(badReturnedDate.status, 400);
+
+      // Custodian who holds asset cannot self-receive their own return (issue to manager 11, then 11 tries to receive return -> 403)
+      const issuedToMgr = await callJson(pUrl, '/api/accountability/assignments', {
+        method: 'POST',
+        userId: 10,
+        orgId: 1,
+        body: {
+          assetId: 301,
+          custodianType: 'staff',
+          custodianMembershipId: 102,
+          assignedDate: '2026-04-02',
+        },
+      });
+      assert.equal(issuedToMgr.status, 201);
+      const mgrAsnId = issuedToMgr.data.assignment.id;
+
+      const selfReturnByCustodian = await callJson(pUrl, `/api/accountability/assignments/${mgrAsnId}/return`, {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: { returnedDate: '2026-04-03', conditionOnReturn: 'good' },
+      });
+      assert.equal(selfReturnByCustodian.status, 403);
+
+      // 4. Same-location transfer rejected (400) and transfer requester cannot self-approve (403)
+      const sameLocTransfer = await callJson(pUrl, '/api/accountability/transfers', {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: {
+          assetId: 301,
+          toBranchId: 10,
+          toBuildingId: 100,
+          toDepartmentId: 1000,
+          toFloor: '2',
+          toRoom: '205',
+          reason: 'No location change',
+        },
+      });
+      assert.equal(sameLocTransfer.status, 400);
+
+      const selfTransferReq = await callJson(pUrl, '/api/accountability/transfers', {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: {
+          assetId: 301,
+          toBranchId: 11,
+          toBuildingId: 101,
+          toDepartmentId: 1001,
+          toRoom: 'Annex-1',
+          reason: 'Department reallocation',
+        },
+      });
+      assert.equal(selfTransferReq.status, 201);
+      const trId = selfTransferReq.data.transfer.id;
+
+      const selfApproveTr = await callJson(pUrl, `/api/accountability/transfers/${trId}/approve`, {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: { decision: 'approved' },
+      });
+      assert.equal(selfApproveTr.status, 403);
+
+      // 5. Campaign guards: dueDate < startDate (400), PATCH status=approved blocked (403), 0 verifications approve blocked (409), verification on approved campaign blocked (409)
+      const badCampDates = await callJson(pUrl, '/api/accountability/campaigns', {
+        method: 'POST',
+        userId: 10,
+        orgId: 1,
+        body: {
+          title: 'Invalid Date Campaign',
+          scopeType: 'organisation',
+          startDate: '2026-05-10',
+          dueDate: '2026-05-01',
+        },
+      });
+      assert.equal(badCampDates.status, 400);
+
+      const camp = await callJson(pUrl, '/api/accountability/campaigns', {
+        method: 'POST',
+        userId: 10,
+        orgId: 1,
+        body: {
+          title: 'Strict Workflow Campaign',
+          scopeType: 'organisation',
+          assignedAuditorMembershipId: 105,
+          startDate: '2026-05-01',
+          dueDate: '2026-05-15',
+        },
+      });
+      assert.equal(camp.status, 201);
+      const cid = camp.data.campaign.id;
+
+      // PATCH cannot set status=approved directly (even for org admin)
+      const patchApproveBypass = await callJson(pUrl, `/api/accountability/campaigns/${cid}`, {
+        method: 'PATCH',
+        userId: 10,
+        orgId: 1,
+        body: { status: 'approved' },
+      });
+      assert.equal(patchApproveBypass.status, 403);
+
+      // Cannot approve campaign before any verification is recorded (409)
+      const zeroVerifyApprove = await callJson(pUrl, `/api/accountability/campaigns/${cid}/approve`, {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: { decision: 'approved' },
+      });
+      assert.equal(zeroVerifyApprove.status, 409);
+
+      // Record one verification with discrepancy creating a finding
+      const verRes = await callJson(pUrl, '/api/accountability/verifications', {
+        method: 'POST',
+        userId: 14,
+        orgId: 1,
+        body: {
+          assetId: 301,
+          auditCampaignId: cid,
+          verificationMethod: 'manual',
+          verificationOutcome: 'damaged',
+          observedCondition: 'fair',
+          findingsNotes: 'Minor casing crack',
+          createFindingOnIssue: true,
+        },
+      });
+      assert.equal(verRes.status, 201);
+      const fid = verRes.data.finding.id;
+
+      // Finding cannot jump open -> approved_closed without resolved step (409)
+      const skipResolveClose = await callJson(pUrl, `/api/accountability/findings/${fid}`, {
+        method: 'PATCH',
+        userId: 11,
+        orgId: 1,
+        body: { status: 'approved_closed' },
+      });
+      assert.equal(skipResolveClose.status, 409);
+
+      // Creator (10) cannot self-approve campaign (403)
+      const creatorApprove = await callJson(pUrl, `/api/accountability/campaigns/${cid}/approve`, {
+        method: 'POST',
+        userId: 10,
+        orgId: 1,
+        body: { decision: 'approved' },
+      });
+      assert.equal(creatorApprove.status, 403);
+
+      // Independent manager (11) approves campaign (200) -> campaign locked against new verifications (409) and edits (409)
+      const mgrApproveCamp = await callJson(pUrl, `/api/accountability/campaigns/${cid}/approve`, {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: { decision: 'approved', approvalNotes: 'Signed off by Asset Manager' },
+      });
+      assert.equal(mgrApproveCamp.status, 200);
+
+      const postApproveVerify = await callJson(pUrl, '/api/accountability/verifications', {
+        method: 'POST',
+        userId: 14,
+        orgId: 1,
+        body: {
+          assetId: 300,
+          auditCampaignId: cid,
+          verificationMethod: 'qr_scan',
+          verificationOutcome: 'verified',
+        },
+      });
+      assert.equal(postApproveVerify.status, 409);
+
+      const postApproveEdit = await callJson(pUrl, `/api/accountability/campaigns/${cid}`, {
+        method: 'PATCH',
+        userId: 11,
+        orgId: 1,
+        body: { title: 'Post-approval edit attempt' },
+      });
+      assert.equal(postApproveEdit.status, 409);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        pServer.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
 });

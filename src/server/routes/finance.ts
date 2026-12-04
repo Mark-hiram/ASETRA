@@ -85,13 +85,16 @@ const isoDateSchema = z
 
 const nonNegDecimalSchema = z
   .union([z.number(), z.string()])
-  .transform((v) => {
-    const n = Number(v);
-    if (!Number.isFinite(n) || n < 0) {
-      throw new Error('Must be a non-negative number');
-    }
-    return n.toFixed(2);
-  });
+  .refine(
+    (v) => {
+      const s = typeof v === 'string' ? v.trim() : v;
+      if (s === '') return false;
+      const n = Number(s);
+      return Number.isFinite(n) && n >= 0;
+    },
+    { message: 'Must be a non-negative number' }
+  )
+  .transform((v) => Number(v).toFixed(2));
 
 const fundingValues = FUNDING_SOURCES.map((f) => f.value) as [string, ...string[]];
 const acquisitionValues = ACQUISITION_METHODS.map((a) => a.value) as [string, ...string[]];
@@ -771,6 +774,12 @@ const defaultFinanceDeps: FinanceRouterDeps = {
       if (!existing) return null;
       if (existing.approvalStatus === 'approved') {
         throw new TenantOwnershipError(409, 'Financial transaction is already approved.');
+      }
+      if (existing.createdByUserId !== null && existing.createdByUserId === input.actorUserId) {
+        throw new TenantOwnershipError(
+          403,
+          'Separation of duties: the user who recorded a financial transaction cannot approve it.'
+        );
       }
       const [updated] = await tx
         .update(financialTransactions)

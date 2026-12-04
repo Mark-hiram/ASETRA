@@ -648,5 +648,18 @@ describe('ASETRA Phase 4: Financial Calculation, Exports & API Security', () => 
       orgId: 2,
     });
     assert.equal(crossOrgOverview.status, 403);
+
+    // Negative decimal amounts rejected cleanly with HTTP 400
+    const negTx = await callJson(baseUrl, '/api/finance/transactions', {
+      method: 'POST',
+      userId: 10,
+      orgId: 1,
+      body: {
+        transactionType: 'maintenance_expense',
+        amount: -50,
+        description: 'Invalid negative transaction',
+      },
+    });
+    assert.equal(negTx.status, 400);
   });
 });
