@@ -53,6 +53,10 @@ export const USER_ROLES = [
 
 export type UserRole = (typeof USER_ROLES)[number]['value'];
 
+export const ORG_ASSIGNABLE_ROLES = USER_ROLES.filter(
+  (r) => r.value !== 'platform_super_admin'
+);
+
 export type Permission =
   | 'org:read'
   | 'org:update'

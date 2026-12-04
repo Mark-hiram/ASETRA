@@ -996,38 +996,9 @@ const defaultPlatformDeps: PlatformRouterDeps = {
     };
   },
 
-  async updatePlatformUserSuperAdmin(targetUserId, isPlatformSuperAdmin) {
-    return await db.transaction(async (tx) => {
-      const [target] = await tx
-        .select()
-        .from(users)
-        .where(eq(users.id, targetUserId))
-        .for('update')
-        .limit(1);
-
-      if (!target) {
-        return { status: 'not_found' as const };
-      }
-
-      if (!isPlatformSuperAdmin && target.isPlatformSuperAdmin) {
-        const superAdmins = await tx
-          .select({ id: users.id })
-          .from(users)
-          .where(eq(users.isPlatformSuperAdmin, true))
-          .for('update');
-        if (superAdmins.length <= 1) {
-          return { status: 'last_super_admin' as const };
-        }
-      }
-
-      const [updated] = await tx
-        .update(users)
-        .set({ isPlatformSuperAdmin, updatedAt: new Date() })
-        .where(eq(users.id, targetUserId))
-        .returning();
-
-      return { status: 'ok' as const, user: updated };
-    });
+  async updatePlatformUserSuperAdmin() {
+    // Direct super-admin toggling is permanently disabled; ownership transitions must use transferPlatformOwnership or recoverPlatformOwnership.
+    return { status: 'last_super_admin' as const };
   },
 
   async getPlatformSecurityData() {
@@ -1565,16 +1536,66 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
     }
   });
 
-  router.patch('/users/:id', async (_req: AuthRequest, res: Response) => {
+  router.post('/users', async (req: AuthRequest, res: Response) => {
+    await deps.recordAuditLog({
+      organisationId: null,
+      actorUserId: req.authUser?.id ?? null,
+      actorEmail: req.authUser?.email ?? 'unknown',
+      action: 'platform.user_creation_blocked',
+      entityType: 'user',
+      entityId: 'new',
+      summary: `Blocked attempt by ${req.authUser?.email ?? 'unknown'} to directly create a platform user account.`,
+    });
+    res.status(403).json({
+      error:
+        'Direct platform user or additional super administrator creation is disabled. Only one active Platform Super Administrator is permitted.',
+    });
+  });
+
+  router.patch('/users/:id', async (req: AuthRequest, res: Response) => {
+    await deps.recordAuditLog({
+      organisationId: null,
+      actorUserId: req.authUser?.id ?? null,
+      actorEmail: req.authUser?.email ?? 'unknown',
+      action: 'platform.direct_role_mutation_blocked',
+      entityType: 'user',
+      entityId: String(req.params.id),
+      summary: `Blocked direct super-admin privilege toggle on user #${req.params.id} by ${req.authUser?.email ?? 'unknown'}.`,
+    });
     res.status(403).json({
       error:
         'ASETRA permits only one active Platform Super Administrator. Direct promotion or self-demotion is disabled; use the audited Ownership Transfer procedure.',
     });
   });
 
+  router.delete('/users/:id', async (req: AuthRequest, res: Response) => {
+    await deps.recordAuditLog({
+      organisationId: null,
+      actorUserId: req.authUser?.id ?? null,
+      actorEmail: req.authUser?.email ?? 'unknown',
+      action: 'platform.user_deletion_blocked',
+      entityType: 'user',
+      entityId: String(req.params.id),
+      summary: `Blocked attempt to delete user #${req.params.id} by ${req.authUser?.email ?? 'unknown'}.`,
+    });
+    res.status(403).json({
+      error:
+        'Account deletion is disabled. The sole Platform Super Administrator is protected against accidental deletion, suspension, or demotion.',
+    });
+  });
+
   router.post('/transfer-ownership', async (req: AuthRequest, res: Response) => {
     const parsed = transferOwnershipSchema.safeParse(req.body);
     if (!parsed.success) {
+      await deps.recordAuditLog({
+        organisationId: null,
+        actorUserId: req.authUser?.id ?? null,
+        actorEmail: req.authUser?.email ?? 'unknown',
+        action: 'platform.ownership_transfer_denied',
+        entityType: 'user',
+        entityId: String(req.body?.targetUserId ?? 'unknown'),
+        summary: `Platform ownership transfer validation failed for ${req.authUser?.email ?? 'unknown'}.`,
+      });
       sendZodError(res, parsed.error);
       return;
     }

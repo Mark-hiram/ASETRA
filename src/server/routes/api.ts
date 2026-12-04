@@ -15,6 +15,7 @@ import {
   departments,
   organisationMemberships,
   organisations,
+  users,
 } from '../../db/schema.ts';
 import {
   TenantOwnershipError,
@@ -537,6 +538,27 @@ const defaultDeps: ApiRouterDeps = {
         .limit(1);
 
       if (!existing) return null;
+
+      if (updates.role === 'platform_super_admin') {
+        throw new TenantOwnershipError(
+          403,
+          'Platform Super Administrator privileges cannot be assigned through organisation memberships.'
+        );
+      }
+
+      if (existing.userId !== null && (updates.status === 'suspended' || updates.role !== undefined)) {
+        const [memberUser] = await tx
+          .select({ isPlatformSuperAdmin: users.isPlatformSuperAdmin })
+          .from(users)
+          .where(eq(users.id, existing.userId))
+          .limit(1);
+        if (memberUser?.isPlatformSuperAdmin) {
+          throw new TenantOwnershipError(
+            403,
+            'The sole Platform Super Administrator cannot be suspended, demoted, or modified by organisation-level controls.'
+          );
+        }
+      }
 
       const nextRole = typeof updates.role === 'string' ? updates.role : existing.role;
       const nextStatus = typeof updates.status === 'string' ? updates.status : existing.status;
@@ -1837,6 +1859,15 @@ apiRouter.post(
     }
 
     if (parsed.data.role === 'platform_super_admin') {
+      await deps.recordAuditLog({
+        organisationId: req.orgContext!.organisation.id,
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email,
+        action: 'security.privilege_escalation_blocked',
+        entityType: 'membership',
+        entityId: parsed.data.email.toLowerCase(),
+        summary: `Blocked attempt by ${req.authUser!.email} to invite ${parsed.data.email.toLowerCase()} as platform_super_admin.`,
+      });
       res.status(403).json({
         error: 'Platform Super Administrator privileges cannot be invited or granted through organisation memberships.',
       });
@@ -1919,6 +1950,15 @@ apiRouter.patch(
     }
 
     if (parsed.data.role === 'platform_super_admin') {
+      await deps.recordAuditLog({
+        organisationId: req.orgContext!.organisation.id,
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email,
+        action: 'security.privilege_escalation_blocked',
+        entityType: 'membership',
+        entityId: String(membershipId),
+        summary: `Blocked attempt by ${req.authUser!.email} to promote membership #${membershipId} to platform_super_admin.`,
+      });
       res.status(403).json({
         error: 'Platform Super Administrator privileges cannot be assigned through organisation memberships.',
       });

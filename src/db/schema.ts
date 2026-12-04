@@ -1,6 +1,7 @@
 import { relations, sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
   index,
   integer,
   numeric,
@@ -125,6 +126,7 @@ export const organisationMemberships = pgTable(
   },
   (table) => [
     uniqueIndex('memberships_org_email_idx').on(table.organisationId, table.invitedEmail),
+    check('memberships_no_platform_super_admin_role', sql`${table.role} <> 'platform_super_admin'`),
   ]
 );
 

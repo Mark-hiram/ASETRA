@@ -7,6 +7,7 @@ import { createRequireOrgContext, requirePlatformSuperAdmin } from '../src/middl
 import type { AuthRequest } from '../src/middleware/auth.ts';
 import { createApiRouter } from '../src/server/routes/api.ts';
 import { createPlatformRouter, isSafePublicWebhookUrl } from '../src/server/routes/platform.ts';
+import { ORG_ASSIGNABLE_ROLES } from '../src/shared/asetra.ts';
 
 function createPlatformAndQuotaHarness() {
   const now = new Date();
@@ -324,6 +325,10 @@ function createPlatformAndQuotaHarness() {
     },
     async recoverPlatformOwnership(input) {
       if (input.actorEmail.toLowerCase() !== 'recovery@asetra.app') {
+        auditEvents.push({
+          action: 'platform.ownership_recovery_denied',
+          summary: `Blocked unauthorized recovery by ${input.actorEmail}`,
+        });
         return { status: 'forbidden' as const, message: 'Unauthorized recovery identity.' };
       }
       const actor = users.get(input.actorUserId);
@@ -643,7 +648,32 @@ describe('ASETRA Phase 6: Platform Super Admin, SSRF Guards & Quotas', () => {
       Array.from(harnessUsers.values()).filter((u) => u.isPlatformSuperAdmin).length,
       1
     );
+    // Direct creation and deletion of users (including sole owner) are blocked with 403 and audited
+    const createUserBlocked = await callJson(baseUrl, '/api/platform/users', {
+      method: 'POST',
+      userId: 11,
+      body: { email: 'extra-super@asetra.app', isPlatformSuperAdmin: true },
+    });
+    assert.equal(createUserBlocked.status, 403);
+
+    const deleteOwnerBlocked = await callJson(baseUrl, '/api/platform/users/11', {
+      method: 'DELETE',
+      userId: 11,
+    });
+    assert.equal(deleteOwnerBlocked.status, 403);
+
+    // Org assignable roles list never exposes platform_super_admin
+    assert.equal(
+      ORG_ASSIGNABLE_ROLES.some((r) => (r.value as string) === 'platform_super_admin'),
+      false
+    );
+
     assert.ok(harnessAuditEvents.some((e) => e.action === 'platform.ownership_transferred'));
     assert.ok(harnessAuditEvents.some((e) => e.action === 'platform.ownership_recovered'));
+    assert.ok(harnessAuditEvents.some((e) => e.action === 'platform.ownership_recovery_denied'));
+    assert.ok(harnessAuditEvents.some((e) => e.action === 'platform.direct_role_mutation_blocked'));
+    assert.ok(harnessAuditEvents.some((e) => e.action === 'platform.user_creation_blocked'));
+    assert.ok(harnessAuditEvents.some((e) => e.action === 'platform.user_deletion_blocked'));
+    assert.ok(harnessAuditEvents.some((e) => e.action === 'security.privilege_escalation_blocked'));
   });
 });

@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import {
+  ORG_ASSIGNABLE_ROLES,
   ORGANISATION_TYPES,
   SUBSCRIPTION_PLANS,
-  USER_ROLES,
   getRoleLabel,
   hasPermission,
 } from '../shared/asetra';
@@ -413,13 +413,11 @@ export const OrganisationTeamView: React.FC = () => {
                                 onChange={(e) => handleUpdateMemberRole(m.id, e.target.value)}
                                 className="px-2 py-1 text-xs border border-slate-300 rounded bg-white"
                               >
-                                {USER_ROLES.filter((r) => r.value !== 'platform_super_admin').map(
-                                  (r) => (
-                                    <option key={r.value} value={r.value}>
-                                      {r.label}
-                                    </option>
-                                  )
-                                )}
+                                {ORG_ASSIGNABLE_ROLES.map((r) => (
+                                  <option key={r.value} value={r.value}>
+                                    {r.label}
+                                  </option>
+                                ))}
                               </select>
                             ) : (
                               <span>{getRoleLabel(m.role)}</span>
@@ -502,7 +500,7 @@ export const OrganisationTeamView: React.FC = () => {
                         onChange={(e) => setInviteRole(e.target.value)}
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                       >
-                        {USER_ROLES.filter((r) => r.value !== 'platform_super_admin').map((r) => (
+                        {ORG_ASSIGNABLE_ROLES.map((r) => (
                           <option key={r.value} value={r.value}>
                             {r.label} ({r.scope})
                           </option>
