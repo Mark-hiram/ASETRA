@@ -32,9 +32,10 @@ ASETRA is a multi-tenant Asset Management, Maintenance, Accountability, Financia
   - `POST /api/accountability/transfers/:id/receive` preserves existing asset `branchId`, `buildingId`, `departmentId`, `floor`, and `room` values whenever destination transfer fields are empty or `null`.
 - **Audit Campaign & Finding Transitions (`src/server/routes/accountability.ts`, `src/shared/asetra.ts`)**:
   - `POST /api/accountability/verifications` restricts campaign verification to assigned auditors or `audits:manage` managers (`403`), blocks `approved` or `closed` campaigns (`409`), enforces strict campaign asset scope (`409` if asset is outside `audit_campaign_items`), and prevents `staff_member`/`technician` roles from setting `assets.status = 'missing'` (recording an `audit_findings` review entry instead).
-  - `PATCH /api/accountability/campaigns/:id` blocks direct transitions to `approved` or `closed` (`403`—requiring `/approve`), blocks edits to `approved`/`closed` campaigns (`409`), validates `dueDate >= startDate` (`400`), and enforces `AUDIT_CAMPAIGN_ALLOWED_TRANSITIONS` (`canTransitionAuditCampaignStatus`).
+  - `PATCH /api/accountability/campaigns/:id` excludes `status` from `updateCampaignSchema` (returning `400` if supplied), blocks edits to `approved`/`closed` campaigns (`409`), validates `dueDate >= startDate` (`400`), and leaves workflow transitions to dedicated endpoints. `POST /api/accountability/campaigns/:id/submit` enforces `AUDIT_CAMPAIGN_ALLOWED_TRANSITIONS` (`canTransitionAuditCampaignStatus`) and requires `verifiedAssetsCount > 0`.
   - `POST /api/accountability/campaigns/:id/approve` requires `status === 'pending_approval'` and `verifiedAssetsCount > 0` (`409`), locking against duplicate approval (`409`).
   - `PATCH /api/accountability/findings/:id` requires `audits:manage` or `audits:approve` (no longer `audits:verify`), enforces valid finding status transitions (`open -> in_progress | resolved -> approved_closed`), blocks direct skips to `approved_closed` without passing through `resolved` (`409`), locks closed findings against subsequent edits (`409`), and records rows in `audit_finding_history`.
+  - `POST /api/accountability/findings` verifies `verificationId` ownership inside the active organisation (`404` otherwise). `POST /api/accountability/campaigns` clears location/category scope IDs that do not match `scopeType`.
 - **Maintenance Validation & Work-Order State Machine (`src/server/routes/maintenance.ts`, `src/shared/asetra.ts`)**:
   - Negative, empty, or non-finite numeric/decimal inputs (`estimatedHours`, `downtimeHours`, `totalCost`, `labourHours`, `labourCost`, `unitCost`, etc.) are rejected with HTTP `400` rather than clamped to `0.00`.
   - `POST /api/maintenance/schedules/:id/complete` requires schedule `status === 'active'` (`409`), blocks completing the same cycle twice (`lastCompletedCycleDueDate` -> `409`), and restricts non-managers to schedules assigned to their membership (`403`).
@@ -63,13 +64,14 @@ ASETRA is a multi-tenant Asset Management, Maintenance, Accountability, Financia
 ## 6. Offline Field Storage & Idempotent Batch Sync
 - **Token-Free Scoped IndexedDB (`src/lib/offlineDb.ts`)**: Browser IndexedDB stores (`asetra-offline-v1`) isolate cached assets, work orders, structure, and queued operations per `${userId}:${organisationId}` key and never persist Firebase ID tokens or PII credentials.
 - **Idempotency, Conflict Detection & Safe Offline Transfers (`src/server/routes/offline.ts`)**:
-  - `POST /api/offline/sync` records `operation_id` and `client_base_updated_at` per `organisation_id` in the `offline_sync_operations` table (unique index `offline_sync_org_op_idx`) to return `duplicate` rather than re-applying retried operations.
+  - `POST /api/offline/sync` records `operation_id` and `client_base_updated_at` per `organisation_id` in the `offline_sync_operations` table (unique index `offline_sync_org_op_idx`) to return `duplicate` rather than re-applying retried operations, and writes per-operation audit logs inside the same database transaction via `recordAuditLogFn`.
   - Concurrent `work_order_update` syncs compare `clientBaseUpdatedAt` against `work_orders.updated_at` and return `conflict` with the server record rather than silently overwriting newer changes.
   - Offline `work_order_update` rejects `closed`/`cancelled` work orders, blocks `status: 'closed'`, enforces valid state transitions, and rejects negative decimal inputs.
-  - Offline `transfer_draft` rejects assets in ineligible statuses (`disposed`, `retired`, `missing`, `in_transit`), rejects same-location drafts, and strictly forces `status = 'pending'`.
+  - Offline `transfer_draft` rejects assets in ineligible statuses (`disposed`, `retired`, `missing`, `stolen`, `in_transit`), rejects same-location drafts, and strictly forces `status = 'pending'`.
 
-## 7. Platform Super Admin Governance & SSRF Protection
-- **Strict Platform Gating (`src/server/routes/platform.ts`)**: All `/api/platform/*` endpoints enforce both `requireAuth` and `requirePlatformSuperAdmin` (`req.authUser.isPlatformSuperAdmin === true`), returning HTTP `403` to standard users and organisation admins.
+## 7. Independent Platform Console, Governance & SSRF Protection
+- **Isolated Console & Strict Platform Gating (`src/App.tsx`, `src/components/PlatformConsoleApp.tsx`, `src/server/routes/platform.ts`)**: `/platform`, `/admin`, and `/platform/login` load a dedicated `PlatformConsoleApp` bundle decoupled from `WorkspaceShell`. All `/api/platform/*` endpoints reject `X-Organisation-Id` headers (`403`), enforce `requireAuth`, `requirePlatformSuperAdmin`, and sliding-window rate limits, verify entry through `POST /api/platform/auth/login` (returning generic `403 { error: 'Access denied' }` to non-super-admins), enforce 15-minute `auth_time` re-authentication (`REAUTH_REQUIRED`) on sensitive mutations, and auto-sign-out after 30 minutes of UI inactivity.
+- **Organisation Lifecycle, Platform Audit Log & Support Access Mode**: Super admins can create organisations (inviting initial org admins without joining as org members), permanently delete organisations (`DELETE /api/platform/organisations/:id` requiring exact name/slug match and written justification), and must supply a written reason (`>= 5` chars) for suspensions and reactivations. Immutable platform governance records are stored in `platform_audit_logs` (`GET /api/platform/audit-logs`), while **Support Access Mode** (`platform_support_sessions`) provides read-only diagnostic snapshots logged in tenant `audit_logs` as `"Platform support"`.
 - **SSRF-Validated Webhook Delivery**: `isSafePublicWebhookUrl` restricts platform webhook URLs to public `http:`/`https:` targets and rejects embedded credentials, loopback addresses, private IPv4/IPv6 ranges, link-local metadata endpoints (`169.254.169.254`), and `.local`/`.internal` hostnames.
 - **Quotas & Public Registration Toggle**: Organisation creation honours `allowPublicOrgRegistration`, and `POST /api/assets` / `POST /api/members` enforce configured `maxAssetsLimit` and `maxUsersLimit`.
 
@@ -77,26 +79,26 @@ ASETRA is a multi-tenant Asset Management, Maintenance, Accountability, Financia
 
 ## Automated Test & Schema Verification
 
-The PostgreSQL schema in `src/db/schema.ts` is backed by generated Drizzle migrations in `drizzle/0000_natural_anita_blake.sql` and `drizzle/meta/_journal.json`, verified cleanly with `npx drizzle-kit check --config=./src/db/drizzle.config.ts` and Cloud SQL `information_schema.columns` / `pg_indexes` checks.
+The PostgreSQL schema in `src/db/schema.ts` is backed by Drizzle migrations `drizzle/0000_natural_anita_blake.sql` and non-destructive `drizzle/0001_phase35_hardening_and_console.sql` (including `organisation_counters`, `audit_finding_history`, `audit_campaign_item_history`, `platform_audit_logs`, `platform_support_sessions`, check constraints, and partial unique indexes).
 
 All 11 test files under `/tests` pass cleanly (`npm run test`):
-- `tests/accountability.test.ts` (`ASETRA Phase 3 Asset Accountability & Audit Management`) — custody assignments, acknowledgements, returns, transfer workflow, audit campaigns, physical verifications, findings, date/status validation, and separation-of-duties checks.
+- `tests/accountability.test.ts` (`ASETRA Phase 3 Asset Accountability & Audit Management`) — custody assignments, acknowledgements, returns, transfer workflow, audit campaigns, physical verifications, findings, `verificationId` org scoping, scope parameter hygiene, date/status validation, and separation-of-duties checks.
 - `tests/auth-invitation.test.ts` (`ASETRA invitation validation & SQL safeguards`, `ASETRA authentication & invitation linking middleware`) — strict fail-closed `checkRevoked = true` token verification (`503` on revocation outages, `401` on expired/revoked/invalid tokens), verified-email binding, and org-scoped invitation claiming.
 - `tests/finance.test.ts` (`ASETRA Phase 4: Financial Calculation, Exports & API Security`) — depreciation math, asset health evaluation, CSV/OOXML XLSX export generation, valuation lock `403`, negative decimal `400`, and tenant isolation.
 - `tests/maintenance.test.ts` (`ASETRA Phase 2 Maintenance & Repairs Module`) — preventive schedule intervals, schedule/fault/work-order state machines, technician ownership & field guards, spare-part stock concurrency, negative decimal `400`, separation of duties, and notification IDOR isolation.
 - `tests/navigation-back.test.ts` (`ASETRA Back Navigation & Role-Safe History Resolution`) — role-safe back history and fallback resolution.
 - `tests/offline-sync.test.ts` (`ASETRA Phase 5: Offline Bundle, Idempotent Sync & Conflict Detection`) — tenant-scoped offline bundle, idempotency, conflict flagging, RBAC, and `pending` transfer draft enforcement.
 - `tests/org-isolation.test.ts` (`ASETRA SQL join tenant isolation`, `ASETRA multi-organisation API isolation`) — SQL `JOIN`/`WHERE` tenant scoping and cross-organisation FK/header spoofing rejection.
-- `tests/phase35-hardening.test.ts` (`ASETRA Phase 3.5 Security, Workflow & Database Hardening`) — technician asset/WO/schedule ownership & allowlists, state transition maps, separation of duties & RBAC, transfer cancellation & location preservation, atomic org counters, transactional audit rollback, `503` revocation outage, and live PostgreSQL DB constraints.
-- `tests/platform-admin.test.ts` (`ASETRA Phase 6: Platform Super Admin, SSRF Guards & Quotas`) — SSRF webhook validation, `/api/platform/*` `403` gating, quotas, suspended-org blocks, atomic sole-owner handover, and audited recovery.
+- `tests/phase35-hardening.test.ts` (`ASETRA Phase 3.5 Security, Workflow & Database Hardening`) — technician asset/WO/schedule ownership & allowlists, state transition maps, separation of duties & RBAC, transfer cancellation & location preservation, branch/building/department dependency deletion blocks, atomic org counters, transactional audit rollback across routers (`maintenance`, `api`, `finance`, `offline`), `503` revocation outage, and live PostgreSQL DB constraints.
+- `tests/platform-admin.test.ts` (`ASETRA Phase 6: Platform Super Admin, SSRF Guards & Quotas`) — SSRF webhook validation, `/api/platform/*` `403` gating, quotas, suspended-org blocks, atomic sole-owner handover, audited recovery, independent Platform Console login/reauth/rate-limiting, org lifecycle safeguards, `platform_audit_logs`, and read-only Support Access Mode.
 - `tests/security-suite.test.ts` (`ASETRA Security Suite: RBAC, Technician Field Guards & Last-Admin Protection`) — 10-role permission baseline, technician asset field allowlists, and concurrent last-admin lock protection.
 - `tests/sole-platform-admin-db.test.ts` (`ASETRA Sole Platform Super Administrator: Database & Authorization Enforcement`) — schema constraints, single-owner bootstrap, privilege escalation blocks, and live PostgreSQL constraint verification.
 
 Verbatim `npm run test` summary:
 ```text
-# tests 65
+# tests 66
 # suites 13
-# pass 65
+# pass 66
 # fail 0
 # cancelled 0
 # skipped 0

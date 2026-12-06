@@ -32,6 +32,7 @@ import {
   assertSupplierInOrg,
   assertWarrantyInOrg,
   assertWorkOrderInOrg,
+  generateNextScopedCode,
   recordAuditLog,
   recordBackgroundJob,
 } from '../../db/queries.ts';
@@ -281,11 +282,6 @@ function daysBetweenToday(targetIsoDate: string, todayIso: string): number {
   return Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 }
 
-function formatCode(prefix: string, seq: number): string {
-  const year = new Date().getFullYear();
-  return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
-}
-
 export interface FinanceDatasetSnapshot {
   assetsList: Array<typeof assets.$inferSelect>;
   categoriesList: Array<typeof assetCategories.$inferSelect>;
@@ -338,6 +334,7 @@ export interface FinanceRouterDeps {
     depreciationMethod: string;
     replacementThresholdPercent: number;
     notes: string;
+    onAuditInTx?: (tx: any, row: typeof assetFinancials.$inferSelect) => Promise<void>;
   }) => Promise<typeof assetFinancials.$inferSelect>;
   approveAssetValuation: (input: {
     organisationId: number;
@@ -351,10 +348,12 @@ export interface FinanceRouterDeps {
     defaultMethod: string;
     openingBookValue: string;
     accumulatedDepreciation: string;
+    onAuditInTx?: (tx: any, row: typeof assetFinancials.$inferSelect) => Promise<void>;
   }) => Promise<typeof assetFinancials.$inferSelect>;
   unlockAssetFinancial: (
     organisationId: number,
-    assetId: number
+    assetId: number,
+    onAuditInTx?: (tx: any, row: typeof assetFinancials.$inferSelect) => Promise<void>
   ) => Promise<typeof assetFinancials.$inferSelect | null>;
   insertDepreciationSnapshots: (
     organisationId: number,
@@ -371,7 +370,8 @@ export interface FinanceRouterDeps {
       notes: string;
       recordedByUserId: number;
       recordedByName: string;
-    }>
+    }>,
+    onAuditInTx?: (tx: any, rows: Array<typeof depreciationEntries.$inferSelect>) => Promise<void>
   ) => Promise<Array<typeof depreciationEntries.$inferSelect>>;
   createTransaction: (input: {
     organisationId: number;
@@ -390,30 +390,36 @@ export interface FinanceRouterDeps {
     description: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, row: typeof financialTransactions.$inferSelect) => Promise<void>;
   }) => Promise<typeof financialTransactions.$inferSelect>;
   approveTransaction: (input: {
     organisationId: number;
     transactionId: number;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, row: typeof financialTransactions.$inferSelect) => Promise<void>;
   }) => Promise<typeof financialTransactions.$inferSelect | null>;
   createSupplier: (input: {
     organisationId: number;
     data: z.infer<typeof createSupplierSchema>;
+    onAuditInTx?: (tx: any, row: typeof suppliers.$inferSelect) => Promise<void>;
   }) => Promise<typeof suppliers.$inferSelect>;
   updateSupplier: (
     organisationId: number,
     supplierId: number,
-    updates: Record<string, unknown>
+    updates: Record<string, unknown>,
+    onAuditInTx?: (tx: any, row: typeof suppliers.$inferSelect) => Promise<void>
   ) => Promise<typeof suppliers.$inferSelect | null>;
   createWarranty: (input: {
     organisationId: number;
     data: z.infer<typeof createWarrantySchema>;
+    onAuditInTx?: (tx: any, row: typeof warranties.$inferSelect) => Promise<void>;
   }) => Promise<typeof warranties.$inferSelect>;
   updateWarranty: (
     organisationId: number,
     warrantyId: number,
-    updates: Record<string, unknown>
+    updates: Record<string, unknown>,
+    onAuditInTx?: (tx: any, row: typeof warranties.$inferSelect) => Promise<void>
   ) => Promise<typeof warranties.$inferSelect | null>;
   createWarrantyClaim: (input: {
     organisationId: number;
@@ -426,31 +432,37 @@ export interface FinanceRouterDeps {
     resolutionNotes: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, row: typeof warrantyClaims.$inferSelect) => Promise<void>;
   }) => Promise<typeof warrantyClaims.$inferSelect>;
   updateWarrantyClaim: (
     organisationId: number,
     claimId: number,
-    updates: Record<string, unknown>
+    updates: Record<string, unknown>,
+    onAuditInTx?: (tx: any, row: typeof warrantyClaims.$inferSelect) => Promise<void>
   ) => Promise<typeof warrantyClaims.$inferSelect | null>;
   createContract: (input: {
     organisationId: number;
     currency: string;
     data: z.infer<typeof createContractSchema>;
+    onAuditInTx?: (tx: any, row: typeof serviceContracts.$inferSelect) => Promise<void>;
   }) => Promise<typeof serviceContracts.$inferSelect>;
   updateContract: (
     organisationId: number,
     contractId: number,
-    updates: Record<string, unknown>
+    updates: Record<string, unknown>,
+    onAuditInTx?: (tx: any, row: typeof serviceContracts.$inferSelect) => Promise<void>
   ) => Promise<typeof serviceContracts.$inferSelect | null>;
   createPolicy: (input: {
     organisationId: number;
     currency: string;
     data: z.infer<typeof createPolicySchema>;
+    onAuditInTx?: (tx: any, row: typeof insurancePolicies.$inferSelect) => Promise<void>;
   }) => Promise<typeof insurancePolicies.$inferSelect>;
   updatePolicy: (
     organisationId: number,
     policyId: number,
-    updates: Record<string, unknown>
+    updates: Record<string, unknown>,
+    onAuditInTx?: (tx: any, row: typeof insurancePolicies.$inferSelect) => Promise<void>
   ) => Promise<typeof insurancePolicies.$inferSelect | null>;
 }
 
@@ -605,6 +617,9 @@ const defaultFinanceDeps: FinanceRouterDeps = {
           })
           .where(eq(assetFinancials.id, existing.id))
           .returning();
+        if (input.onAuditInTx) {
+          await input.onAuditInTx(tx, updated);
+        }
         return updated;
       }
 
@@ -626,6 +641,9 @@ const defaultFinanceDeps: FinanceRouterDeps = {
           notes: input.notes,
         })
         .returning();
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, created);
+      }
       return created;
     });
   },
@@ -704,24 +722,40 @@ const defaultFinanceDeps: FinanceRouterDeps = {
         actorName: input.actorName,
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, record);
+      }
+
       return record;
     });
   },
 
-  async unlockAssetFinancial(organisationId, assetId) {
-    const [updated] = await db
-      .update(assetFinancials)
-      .set({ isLocked: false, updatedAt: new Date() })
-      .where(
-        and(eq(assetFinancials.organisationId, organisationId), eq(assetFinancials.assetId, assetId))
-      )
-      .returning();
-    return updated ?? null;
+  async unlockAssetFinancial(organisationId, assetId, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(assetFinancials)
+        .set({ isLocked: false, updatedAt: new Date() })
+        .where(
+          and(eq(assetFinancials.organisationId, organisationId), eq(assetFinancials.assetId, assetId))
+        )
+        .returning();
+      if (!updated) return null;
+      if (onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
 
-  async insertDepreciationSnapshots(_organisationId, entries) {
-    if (entries.length === 0) return [];
-    return db.insert(depreciationEntries).values(entries).returning();
+  async insertDepreciationSnapshots(_organisationId, entries, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const inserted =
+        entries.length === 0 ? [] : await tx.insert(depreciationEntries).values(entries).returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, inserted);
+      }
+      return inserted;
+    });
   },
 
   async createTransaction(input) {
@@ -730,7 +764,15 @@ const defaultFinanceDeps: FinanceRouterDeps = {
         .select({ total: count() })
         .from(financialTransactions)
         .where(eq(financialTransactions.organisationId, input.organisationId));
-      const code = formatCode('FIN', Number(total) + 1);
+      const year = new Date().getFullYear();
+      const code = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `fin_tx:${year}`,
+        prefix: 'FIN',
+        includeYear: true,
+        padLength: 4,
+        seedFloor: Number(total),
+      });
       const [row] = await tx
         .insert(financialTransactions)
         .values({
@@ -754,6 +796,9 @@ const defaultFinanceDeps: FinanceRouterDeps = {
           createdByName: input.actorName,
         })
         .returning();
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, row);
+      }
       return row;
     });
   },
@@ -791,17 +836,28 @@ const defaultFinanceDeps: FinanceRouterDeps = {
         })
         .where(eq(financialTransactions.id, existing.id))
         .returning();
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
       return updated;
     });
   },
 
-  async createSupplier({ organisationId, data }) {
+  async createSupplier({ organisationId, data, onAuditInTx }) {
     return db.transaction(async (tx) => {
       const [{ total }] = await tx
         .select({ total: count() })
         .from(suppliers)
         .where(eq(suppliers.organisationId, organisationId));
-      const code = formatCode('SUP', Number(total) + 1);
+      const year = new Date().getFullYear();
+      const code = await generateNextScopedCode(tx, {
+        organisationId,
+        counterKey: `supplier:${year}`,
+        prefix: 'SUP',
+        includeYear: true,
+        padLength: 4,
+        seedFloor: Number(total),
+      });
       const [row] = await tx
         .insert(suppliers)
         .values({
@@ -820,26 +876,43 @@ const defaultFinanceDeps: FinanceRouterDeps = {
           notes: data.notes,
         })
         .returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, row);
+      }
       return row;
     });
   },
 
-  async updateSupplier(organisationId, supplierId, updates) {
-    const [updated] = await db
-      .update(suppliers)
-      .set({ ...updates, updatedAt: new Date() })
-      .where(and(eq(suppliers.id, supplierId), eq(suppliers.organisationId, organisationId)))
-      .returning();
-    return updated ?? null;
+  async updateSupplier(organisationId, supplierId, updates, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(suppliers)
+        .set({ ...updates, updatedAt: new Date() })
+        .where(and(eq(suppliers.id, supplierId), eq(suppliers.organisationId, organisationId)))
+        .returning();
+      if (!updated) return null;
+      if (onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
 
-  async createWarranty({ organisationId, data }) {
+  async createWarranty({ organisationId, data, onAuditInTx }) {
     return db.transaction(async (tx) => {
       const [{ total }] = await tx
         .select({ total: count() })
         .from(warranties)
         .where(eq(warranties.organisationId, organisationId));
-      const code = formatCode('WRN', Number(total) + 1);
+      const year = new Date().getFullYear();
+      const code = await generateNextScopedCode(tx, {
+        organisationId,
+        counterKey: `warranty:${year}`,
+        prefix: 'WRN',
+        includeYear: true,
+        padLength: 4,
+        seedFloor: Number(total),
+      });
       const [row] = await tx
         .insert(warranties)
         .values({
@@ -856,17 +929,26 @@ const defaultFinanceDeps: FinanceRouterDeps = {
           notes: data.notes,
         })
         .returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, row);
+      }
       return row;
     });
   },
 
-  async updateWarranty(organisationId, warrantyId, updates) {
-    const [updated] = await db
-      .update(warranties)
-      .set({ ...updates, updatedAt: new Date() })
-      .where(and(eq(warranties.id, warrantyId), eq(warranties.organisationId, organisationId)))
-      .returning();
-    return updated ?? null;
+  async updateWarranty(organisationId, warrantyId, updates, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(warranties)
+        .set({ ...updates, updatedAt: new Date() })
+        .where(and(eq(warranties.id, warrantyId), eq(warranties.organisationId, organisationId)))
+        .returning();
+      if (!updated) return null;
+      if (onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
 
   async createWarrantyClaim(input) {
@@ -875,7 +957,15 @@ const defaultFinanceDeps: FinanceRouterDeps = {
         .select({ total: count() })
         .from(warrantyClaims)
         .where(eq(warrantyClaims.organisationId, input.organisationId));
-      const code = formatCode('CLM', Number(total) + 1);
+      const year = new Date().getFullYear();
+      const code = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `warranty_claim:${year}`,
+        prefix: 'CLM',
+        includeYear: true,
+        padLength: 4,
+        seedFloor: Number(total),
+      });
       const [row] = await tx
         .insert(warrantyClaims)
         .values({
@@ -893,28 +983,45 @@ const defaultFinanceDeps: FinanceRouterDeps = {
           submittedByName: input.actorName,
         })
         .returning();
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, row);
+      }
       return row;
     });
   },
 
-  async updateWarrantyClaim(organisationId, claimId, updates) {
-    const [updated] = await db
-      .update(warrantyClaims)
-      .set({ ...updates, updatedAt: new Date() })
-      .where(
-        and(eq(warrantyClaims.id, claimId), eq(warrantyClaims.organisationId, organisationId))
-      )
-      .returning();
-    return updated ?? null;
+  async updateWarrantyClaim(organisationId, claimId, updates, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(warrantyClaims)
+        .set({ ...updates, updatedAt: new Date() })
+        .where(
+          and(eq(warrantyClaims.id, claimId), eq(warrantyClaims.organisationId, organisationId))
+        )
+        .returning();
+      if (!updated) return null;
+      if (onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
 
-  async createContract({ organisationId, currency, data }) {
+  async createContract({ organisationId, currency, data, onAuditInTx }) {
     return db.transaction(async (tx) => {
       const [{ total }] = await tx
         .select({ total: count() })
         .from(serviceContracts)
         .where(eq(serviceContracts.organisationId, organisationId));
-      const code = formatCode('CTR', Number(total) + 1);
+      const year = new Date().getFullYear();
+      const code = await generateNextScopedCode(tx, {
+        organisationId,
+        counterKey: `contract:${year}`,
+        prefix: 'CTR',
+        includeYear: true,
+        padLength: 4,
+        seedFloor: Number(total),
+      });
       const [row] = await tx
         .insert(serviceContracts)
         .values({
@@ -934,31 +1041,48 @@ const defaultFinanceDeps: FinanceRouterDeps = {
           notes: data.notes,
         })
         .returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, row);
+      }
       return row;
     });
   },
 
-  async updateContract(organisationId, contractId, updates) {
-    const [updated] = await db
-      .update(serviceContracts)
-      .set({ ...updates, updatedAt: new Date() })
-      .where(
-        and(
-          eq(serviceContracts.id, contractId),
-          eq(serviceContracts.organisationId, organisationId)
+  async updateContract(organisationId, contractId, updates, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(serviceContracts)
+        .set({ ...updates, updatedAt: new Date() })
+        .where(
+          and(
+            eq(serviceContracts.id, contractId),
+            eq(serviceContracts.organisationId, organisationId)
+          )
         )
-      )
-      .returning();
-    return updated ?? null;
+        .returning();
+      if (!updated) return null;
+      if (onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
 
-  async createPolicy({ organisationId, currency, data }) {
+  async createPolicy({ organisationId, currency, data, onAuditInTx }) {
     return db.transaction(async (tx) => {
       const [{ total }] = await tx
         .select({ total: count() })
         .from(insurancePolicies)
         .where(eq(insurancePolicies.organisationId, organisationId));
-      const code = formatCode('INS', Number(total) + 1);
+      const year = new Date().getFullYear();
+      const code = await generateNextScopedCode(tx, {
+        organisationId,
+        counterKey: `policy:${year}`,
+        prefix: 'INS',
+        includeYear: true,
+        padLength: 4,
+        seedFloor: Number(total),
+      });
       const [row] = await tx
         .insert(insurancePolicies)
         .values({
@@ -978,22 +1102,31 @@ const defaultFinanceDeps: FinanceRouterDeps = {
           notes: data.notes,
         })
         .returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, row);
+      }
       return row;
     });
   },
 
-  async updatePolicy(organisationId, policyId, updates) {
-    const [updated] = await db
-      .update(insurancePolicies)
-      .set({ ...updates, updatedAt: new Date() })
-      .where(
-        and(
-          eq(insurancePolicies.id, policyId),
-          eq(insurancePolicies.organisationId, organisationId)
+  async updatePolicy(organisationId, policyId, updates, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(insurancePolicies)
+        .set({ ...updates, updatedAt: new Date() })
+        .where(
+          and(
+            eq(insurancePolicies.id, policyId),
+            eq(insurancePolicies.organisationId, organisationId)
+          )
         )
-      )
-      .returning();
-    return updated ?? null;
+        .returning();
+      if (!updated) return null;
+      if (onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
 };
 
@@ -1398,6 +1531,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
           return;
         }
 
+        let auditedInTx = false;
         const financial = await deps.upsertAssetFinancial({
           organisationId: orgId,
           assetId,
@@ -1412,17 +1546,34 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
           depreciationMethod: parsed.data.depreciationMethod,
           replacementThresholdPercent: parsed.data.replacementThresholdPercent,
           notes: parsed.data.notes,
+          onAuditInTx: async (tx, row) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'finance.profile_updated',
+                entityType: 'asset_financial',
+                entityId: String(assetId),
+                summary: `Updated financial metadata for ${asset.assetCode} (${row.depreciationMethod}, ${row.usefulLifeYears}y life).`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'finance.profile_updated',
-          entityType: 'asset_financial',
-          entityId: String(assetId),
-          summary: `Updated financial metadata for ${asset.assetCode} (${financial.depreciationMethod}, ${financial.usefulLifeYears}y life).`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'finance.profile_updated',
+            entityType: 'asset_financial',
+            entityId: String(assetId),
+            summary: `Updated financial metadata for ${asset.assetCode} (${financial.depreciationMethod}, ${financial.usefulLifeYears}y life).`,
+          });
+        }
 
         res.json({ financial });
       } catch (error) {
@@ -1463,6 +1614,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
           method: existing?.depreciationMethod || 'straight_line',
         });
 
+        let auditedInTx = false;
         const financial = await deps.approveAssetValuation({
           organisationId: orgId,
           assetId,
@@ -1475,17 +1627,34 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
           defaultMethod: calc.method,
           openingBookValue: calc.estimatedBookValue.toFixed(2),
           accumulatedDepreciation: calc.accumulatedDepreciation.toFixed(2),
+          onAuditInTx: async (tx) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'finance.valuation_approved',
+                entityType: 'asset_financial',
+                entityId: String(assetId),
+                summary: `Approved accounting book value (${parsed.data.approvedBookValue}) for ${asset.assetCode}.`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'finance.valuation_approved',
-          entityType: 'asset_financial',
-          entityId: String(assetId),
-          summary: `Approved accounting book value (${parsed.data.approvedBookValue}) for ${asset.assetCode}.`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'finance.valuation_approved',
+            entityType: 'asset_financial',
+            entityId: String(assetId),
+            summary: `Approved accounting book value (${parsed.data.approvedBookValue}) for ${asset.assetCode}.`,
+          });
+        }
 
         res.json({ financial });
       } catch (error) {
@@ -1512,21 +1681,38 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
           res.status(404).json({ error: 'Asset not found.' });
           return;
         }
-        const unlocked = await deps.unlockAssetFinancial(orgId, assetId);
+        let auditedInTx = false;
+        const unlocked = await deps.unlockAssetFinancial(orgId, assetId, async (tx) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'finance.valuation_unlocked',
+              entityType: 'asset_financial',
+              entityId: String(assetId),
+              summary: `Unlocked financial profile for ${asset.assetCode} for revision.`,
+            },
+            tx
+          );
+        });
         if (!unlocked) {
           res.status(404).json({ error: 'Asset financial profile not found.' });
           return;
         }
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'finance.valuation_unlocked',
-          entityType: 'asset_financial',
-          entityId: String(assetId),
-          summary: `Unlocked financial profile for ${asset.assetCode} for revision.`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'finance.valuation_unlocked',
+            entityType: 'asset_financial',
+            entityId: String(assetId),
+            summary: `Unlocked financial profile for ${asset.assetCode} for revision.`,
+          });
+        }
 
         res.json({ financial: unlocked });
       } catch (error) {
@@ -1636,17 +1822,34 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
           };
         });
 
-        const inserted = await deps.insertDepreciationSnapshots(orgId, entriesToInsert);
-
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'finance.depreciation_run',
-          entityType: 'depreciation_entry',
-          entityId: asOfDate,
-          summary: `Recorded ${inserted.length} estimated depreciation snapshot(s) as of ${asOfDate}.`,
+        let auditedInTx = false;
+        const inserted = await deps.insertDepreciationSnapshots(orgId, entriesToInsert, async (tx, rows) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'finance.depreciation_run',
+              entityType: 'depreciation_entry',
+              entityId: asOfDate,
+              summary: `Recorded ${rows.length} estimated depreciation snapshot(s) as of ${asOfDate}.`,
+            },
+            tx
+          );
         });
+
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'finance.depreciation_run',
+            entityType: 'depreciation_entry',
+            entityId: asOfDate,
+            summary: `Recorded ${inserted.length} estimated depreciation snapshot(s) as of ${asOfDate}.`,
+          });
+        }
 
         await deps.recordBackgroundJob({
           organisationId: orgId,
@@ -1736,6 +1939,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
         if (assetDeptId) await deps.assertDepartmentInOrg(orgId, assetDeptId, assetBranchId ?? undefined);
         if (assetCatId) await deps.assertCategoryInOrg(orgId, assetCatId);
 
+        let auditedInTx = false;
         const created = await deps.createTransaction({
           organisationId: orgId,
           assetId: d.assetId ?? null,
@@ -1753,17 +1957,34 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
           description: d.description,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, row) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'finance.transaction_created',
+                entityType: 'financial_transaction',
+                entityId: String(row.id),
+                summary: `Recorded ${row.transactionCode} (${row.transactionType}): ${row.amount} ${row.currency}.`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'finance.transaction_created',
-          entityType: 'financial_transaction',
-          entityId: String(created.id),
-          summary: `Recorded ${created.transactionCode} (${created.transactionType}): ${created.amount} ${created.currency}.`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'finance.transaction_created',
+            entityType: 'financial_transaction',
+            entityId: String(created.id),
+            summary: `Recorded ${created.transactionCode} (${created.transactionType}): ${created.amount} ${created.currency}.`,
+          });
+        }
 
         res.status(201).json({ transaction: created });
       } catch (error) {
@@ -1785,25 +2006,43 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
       }
       try {
         const orgId = req.orgContext!.organisation.id;
+        let auditedInTx = false;
         const updated = await deps.approveTransaction({
           organisationId: orgId,
           transactionId: txId,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, row) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'finance.transaction_approved',
+                entityType: 'financial_transaction',
+                entityId: String(txId),
+                summary: `Approved financial transaction ${row.transactionCode} (${row.amount} ${row.currency}).`,
+              },
+              tx
+            );
+          },
         });
         if (!updated) {
           res.status(404).json({ error: 'Financial transaction not found.' });
           return;
         }
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'finance.transaction_approved',
-          entityType: 'financial_transaction',
-          entityId: String(txId),
-          summary: `Approved financial transaction ${updated.transactionCode} (${updated.amount} ${updated.currency}).`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'finance.transaction_approved',
+            entityType: 'financial_transaction',
+            entityId: String(txId),
+            summary: `Approved financial transaction ${updated.transactionCode} (${updated.amount} ${updated.currency}).`,
+          });
+        }
         res.json({ transaction: updated });
       } catch (error) {
         handleDomainError(res, error, 'Failed to approve financial transaction.');
@@ -1853,16 +2092,37 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
       }
       try {
         const orgId = req.orgContext!.organisation.id;
-        const created = await deps.createSupplier({ organisationId: orgId, data: parsed.data });
-        await deps.recordAuditLog({
+        let auditedInTx = false;
+        const created = await deps.createSupplier({
           organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'supplier.created',
-          entityType: 'supplier',
-          entityId: String(created.id),
-          summary: `Added supplier ${created.supplierCode} ("${created.name}").`,
+          data: parsed.data,
+          onAuditInTx: async (tx, row) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'supplier.created',
+                entityType: 'supplier',
+                entityId: String(row.id),
+                summary: `Added supplier ${row.supplierCode} ("${row.name}").`,
+              },
+              tx
+            );
+          },
         });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'supplier.created',
+            entityType: 'supplier',
+            entityId: String(created.id),
+            summary: `Added supplier ${created.supplierCode} ("${created.name}").`,
+          });
+        }
         res.status(201).json({ supplier: created });
       } catch (error) {
         handleDomainError(res, error, 'Failed to add supplier.');
@@ -1889,20 +2149,37 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
       try {
         const orgId = req.orgContext!.organisation.id;
         await deps.assertSupplierInOrg(orgId, supplierId);
-        const updated = await deps.updateSupplier(orgId, supplierId, parsed.data);
+        let auditedInTx = false;
+        const updated = await deps.updateSupplier(orgId, supplierId, parsed.data, async (tx, row) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'supplier.updated',
+              entityType: 'supplier',
+              entityId: String(supplierId),
+              summary: `Updated supplier ${row.supplierCode} ("${row.name}").`,
+            },
+            tx
+          );
+        });
         if (!updated) {
           res.status(404).json({ error: 'Supplier not found.' });
           return;
         }
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'supplier.updated',
-          entityType: 'supplier',
-          entityId: String(supplierId),
-          summary: `Updated supplier ${updated.supplierCode} ("${updated.name}").`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'supplier.updated',
+            entityType: 'supplier',
+            entityId: String(supplierId),
+            summary: `Updated supplier ${updated.supplierCode} ("${updated.name}").`,
+          });
+        }
         res.json({ supplier: updated });
       } catch (error) {
         handleDomainError(res, error, 'Failed to update supplier.');
@@ -1965,16 +2242,37 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
         if (parsed.data.supplierId) {
           await deps.assertSupplierInOrg(orgId, parsed.data.supplierId);
         }
-        const created = await deps.createWarranty({ organisationId: orgId, data: parsed.data });
-        await deps.recordAuditLog({
+        let auditedInTx = false;
+        const created = await deps.createWarranty({
           organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'warranty.created',
-          entityType: 'warranty',
-          entityId: String(created.id),
-          summary: `Recorded warranty ${created.warrantyCode} for ${asset.assetCode} (expires ${created.expiryDate}).`,
+          data: parsed.data,
+          onAuditInTx: async (tx, row) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'warranty.created',
+                entityType: 'warranty',
+                entityId: String(row.id),
+                summary: `Recorded warranty ${row.warrantyCode} for ${asset.assetCode} (expires ${row.expiryDate}).`,
+              },
+              tx
+            );
+          },
         });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'warranty.created',
+            entityType: 'warranty',
+            entityId: String(created.id),
+            summary: `Recorded warranty ${created.warrantyCode} for ${asset.assetCode} (expires ${created.expiryDate}).`,
+          });
+        }
         res.status(201).json({ warranty: created });
       } catch (error) {
         handleDomainError(res, error, 'Failed to create warranty record.');
@@ -2008,7 +2306,37 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
         if (parsed.data.supplierId) {
           await deps.assertSupplierInOrg(orgId, parsed.data.supplierId);
         }
-        const updated = await deps.updateWarranty(orgId, warrantyId, parsed.data);
+        let auditedInTx = false;
+        const updated = await deps.updateWarranty(orgId, warrantyId, parsed.data, async (tx, row) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'warranty.updated',
+              entityType: 'warranty',
+              entityId: String(warrantyId),
+              summary: `Updated warranty ${row.warrantyCode} (${row.status}).`,
+            },
+            tx
+          );
+        });
+        if (!updated) {
+          res.status(404).json({ error: 'Warranty not found.' });
+          return;
+        }
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'warranty.updated',
+            entityType: 'warranty',
+            entityId: String(warrantyId),
+            summary: `Updated warranty ${updated.warrantyCode} (${updated.status}).`,
+          });
+        }
         res.json({ warranty: updated });
       } catch (error) {
         handleDomainError(res, error, 'Failed to update warranty.');
@@ -2042,6 +2370,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
         if (parsed.data.workOrderId) {
           await deps.assertWorkOrderInOrg(orgId, parsed.data.workOrderId);
         }
+        let auditedInTx = false;
         const claim = await deps.createWarrantyClaim({
           organisationId: orgId,
           warrantyId,
@@ -2053,16 +2382,33 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
           resolutionNotes: parsed.data.resolutionNotes,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, row) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'warranty_claim.created',
+                entityType: 'warranty_claim',
+                entityId: String(row.id),
+                summary: `Submitted warranty claim ${row.claimCode} on ${warranty.warrantyCode}.`,
+              },
+              tx
+            );
+          },
         });
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'warranty_claim.created',
-          entityType: 'warranty_claim',
-          entityId: String(claim.id),
-          summary: `Submitted warranty claim ${claim.claimCode} on ${warranty.warrantyCode}.`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'warranty_claim.created',
+            entityType: 'warranty_claim',
+            entityId: String(claim.id),
+            summary: `Submitted warranty claim ${claim.claimCode} on ${warranty.warrantyCode}.`,
+          });
+        }
         res.status(201).json({ claim });
       } catch (error) {
         handleDomainError(res, error, 'Failed to file warranty claim.');
@@ -2088,20 +2434,37 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
       }
       try {
         const orgId = req.orgContext!.organisation.id;
-        const updated = await deps.updateWarrantyClaim(orgId, claimId, parsed.data);
+        let auditedInTx = false;
+        const updated = await deps.updateWarrantyClaim(orgId, claimId, parsed.data, async (tx, row) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'warranty_claim.updated',
+              entityType: 'warranty_claim',
+              entityId: String(claimId),
+              summary: `Updated claim ${row.claimCode} status to "${row.status}".`,
+            },
+            tx
+          );
+        });
         if (!updated) {
           res.status(404).json({ error: 'Warranty claim not found.' });
           return;
         }
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'warranty_claim.updated',
-          entityType: 'warranty_claim',
-          entityId: String(claimId),
-          summary: `Updated claim ${updated.claimCode} status to "${updated.status}".`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'warranty_claim.updated',
+            entityType: 'warranty_claim',
+            entityId: String(claimId),
+            summary: `Updated claim ${updated.claimCode} status to "${updated.status}".`,
+          });
+        }
         res.json({ claim: updated });
       } catch (error) {
         handleDomainError(res, error, 'Failed to update warranty claim.');
@@ -2156,20 +2519,38 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
         if (parsed.data.supplierId) {
           await deps.assertSupplierInOrg(org.id, parsed.data.supplierId);
         }
+        let auditedInTx = false;
         const created = await deps.createContract({
           organisationId: org.id,
           currency: org.currency,
           data: parsed.data,
+          onAuditInTx: async (tx, row) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: org.id,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'service_contract.created',
+                entityType: 'service_contract',
+                entityId: String(row.id),
+                summary: `Added service contract ${row.contractCode} ("${row.title}").`,
+              },
+              tx
+            );
+          },
         });
-        await deps.recordAuditLog({
-          organisationId: org.id,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'service_contract.created',
-          entityType: 'service_contract',
-          entityId: String(created.id),
-          summary: `Added service contract ${created.contractCode} ("${created.title}").`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: org.id,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'service_contract.created',
+            entityType: 'service_contract',
+            entityId: String(created.id),
+            summary: `Added service contract ${created.contractCode} ("${created.title}").`,
+          });
+        }
         res.status(201).json({ contract: created });
       } catch (error) {
         handleDomainError(res, error, 'Failed to create service contract.');
@@ -2203,7 +2584,37 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
         if (parsed.data.supplierId) {
           await deps.assertSupplierInOrg(orgId, parsed.data.supplierId);
         }
-        const updated = await deps.updateContract(orgId, contractId, parsed.data);
+        let auditedInTx = false;
+        const updated = await deps.updateContract(orgId, contractId, parsed.data, async (tx, row) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'service_contract.updated',
+              entityType: 'service_contract',
+              entityId: String(contractId),
+              summary: `Updated service contract ${row.contractCode} (${row.status}).`,
+            },
+            tx
+          );
+        });
+        if (!updated) {
+          res.status(404).json({ error: 'Service contract not found.' });
+          return;
+        }
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'service_contract.updated',
+            entityType: 'service_contract',
+            entityId: String(contractId),
+            summary: `Updated service contract ${updated.contractCode} (${updated.status}).`,
+          });
+        }
         res.json({ contract: updated });
       } catch (error) {
         handleDomainError(res, error, 'Failed to update service contract.');
@@ -2257,20 +2668,38 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
         if (parsed.data.supplierId) {
           await deps.assertSupplierInOrg(org.id, parsed.data.supplierId);
         }
+        let auditedInTx = false;
         const created = await deps.createPolicy({
           organisationId: org.id,
           currency: org.currency,
           data: parsed.data,
+          onAuditInTx: async (tx, row) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: org.id,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'insurance_policy.created',
+                entityType: 'insurance_policy',
+                entityId: String(row.id),
+                summary: `Added insurance policy ${row.policyCode} (#${row.policyNumber}).`,
+              },
+              tx
+            );
+          },
         });
-        await deps.recordAuditLog({
-          organisationId: org.id,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'insurance_policy.created',
-          entityType: 'insurance_policy',
-          entityId: String(created.id),
-          summary: `Added insurance policy ${created.policyCode} (#${created.policyNumber}).`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: org.id,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'insurance_policy.created',
+            entityType: 'insurance_policy',
+            entityId: String(created.id),
+            summary: `Added insurance policy ${created.policyCode} (#${created.policyNumber}).`,
+          });
+        }
         res.status(201).json({ policy: created });
       } catch (error) {
         handleDomainError(res, error, 'Failed to create insurance policy.');
@@ -2304,7 +2733,37 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
         if (parsed.data.supplierId) {
           await deps.assertSupplierInOrg(orgId, parsed.data.supplierId);
         }
-        const updated = await deps.updatePolicy(orgId, policyId, parsed.data);
+        let auditedInTx = false;
+        const updated = await deps.updatePolicy(orgId, policyId, parsed.data, async (tx, row) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'insurance_policy.updated',
+              entityType: 'insurance_policy',
+              entityId: String(policyId),
+              summary: `Updated insurance policy ${row.policyCode} (${row.status}).`,
+            },
+            tx
+          );
+        });
+        if (!updated) {
+          res.status(404).json({ error: 'Insurance policy not found.' });
+          return;
+        }
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'insurance_policy.updated',
+            entityType: 'insurance_policy',
+            entityId: String(policyId),
+            summary: `Updated insurance policy ${updated.policyCode} (${updated.status}).`,
+          });
+        }
         res.json({ policy: updated });
       } catch (error) {
         handleDomainError(res, error, 'Failed to update insurance policy.');

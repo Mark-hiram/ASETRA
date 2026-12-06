@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { onAuthStateChanged, reauthenticateWithPopup, signInWithPopup, signOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import { apiRequest } from '../lib/api';
@@ -20,9 +20,10 @@ interface AuthContextValue {
   activeOrg: OrgMembershipSummary | null;
   platformStatus: PlatformPublicStatus | null;
   setActiveOrgId: (orgId: number) => void;
-  getToken: () => Promise<string>;
+  getToken: (forceRefresh?: boolean) => Promise<string>;
   refreshSession: (preferredOrgId?: number) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
+  reauthenticateWithGoogle: () => Promise<boolean>;
   signOutUser: () => Promise<void>;
   showWelcome: boolean;
   dismissWelcome: () => void;
@@ -34,42 +35,6 @@ interface AuthContextValue {
   clearAuthError: () => void;
 }
 
-const WELCOME_KEY_PREFIX = 'asetra_welcomed:';
-
-function readWelcomeSeen(uid: string): boolean {
-  try {
-    return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(`${WELCOME_KEY_PREFIX}${uid}`) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeWelcomeSeen(uid: string): void {
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(`${WELCOME_KEY_PREFIX}${uid}`, '1');
-    }
-  } catch {
-    // ignore storage errors in private contexts
-  }
-}
-
-function clearWelcomeFlags(): void {
-  try {
-    if (typeof sessionStorage === 'undefined') return;
-    const keys: string[] = [];
-    for (let i = 0; i < sessionStorage.length; i += 1) {
-      const k = sessionStorage.key(i);
-      if (k && k.startsWith(WELCOME_KEY_PREFIX)) {
-        keys.push(k);
-      }
-    }
-    keys.forEach((k) => sessionStorage.removeItem(k));
-  } catch {
-    // ignore storage errors
-  }
-}
-
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -79,7 +44,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [memberships, setMemberships] = useState<OrgMembershipSummary[]>([]);
   const [platformStatus, setPlatformStatus] = useState<PlatformPublicStatus | null>(null);
   const [activeOrgIdState, setActiveOrgIdState] = useState<number | null>(null);
-  const [showWelcome, setShowWelcome] = useState<boolean>(false);
   const [showGoodbye, setShowGoodbye] = useState<boolean>(false);
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -96,8 +60,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setMemberships([]);
         setPlatformStatus(null);
         setActiveOrgIdState(null);
-        setShowWelcome(false);
-        clearWelcomeFlags();
 
         if (opts?.showGoodbyeScreen) {
           setShowGoodbye(true);
@@ -128,7 +90,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setPlatformStatus(data.platformStatus ?? null);
       setShowGoodbye(false);
       setSessionExpiredMessage(null);
-      setShowWelcome(!readWelcomeSeen(data.user.uid));
 
       if (data.memberships.length > 0) {
         setActiveOrgIdState((prev) => {
@@ -154,7 +115,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setMemberships([]);
         setPlatformStatus(null);
         setActiveOrgIdState(null);
-        setShowWelcome(false);
         setLoading(false);
         return;
       }
@@ -168,7 +128,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthUser(null);
         setMemberships([]);
         setIdToken(null);
-        setShowWelcome(false);
         setAuthError(err?.message || 'Unable to verify session with server.');
       } finally {
         setLoading(false);
@@ -191,30 +150,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.removeEventListener('asetra:session-expired', handleSessionExpired);
   }, [authUser, performSecureCleanup]);
 
-  const getToken = useCallback(async () => {
-    if (auth.currentUser) {
-      try {
-        const fresh = await auth.currentUser.getIdToken();
-        setIdToken(fresh);
-        return fresh;
-      } catch (err: any) {
-        const code = err?.code || '';
-        if (
-          code === 'auth/id-token-expired' ||
-          code === 'auth/id-token-revoked' ||
-          code === 'auth/user-token-expired'
-        ) {
-          await performSecureCleanup({
-            showGoodbyeScreen: true,
-            expiryNotice: 'Your authentication token expired. Please sign in again.',
-          });
+  const getToken = useCallback(
+    async (forceRefresh = false) => {
+      if (auth.currentUser) {
+        try {
+          const fresh = await auth.currentUser.getIdToken(forceRefresh);
+          setIdToken(fresh);
+          return fresh;
+        } catch (err: any) {
+          const code = err?.code || '';
+          if (
+            code === 'auth/id-token-expired' ||
+            code === 'auth/id-token-revoked' ||
+            code === 'auth/user-token-expired'
+          ) {
+            await performSecureCleanup({
+              showGoodbyeScreen: true,
+              expiryNotice: 'Your authentication token expired. Please sign in again.',
+            });
+          }
+          throw err;
         }
-        throw err;
       }
-    }
-    if (idToken) return idToken;
-    throw new Error('Not authenticated.');
-  }, [idToken, performSecureCleanup]);
+      if (idToken) return idToken;
+      throw new Error('Not authenticated.');
+    },
+    [idToken, performSecureCleanup]
+  );
 
   const refreshSession = useCallback(
     async (preferredOrgId?: number) => {
@@ -239,17 +201,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  const reauthenticateWithGoogle = useCallback(async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    setAuthError(null);
+    try {
+      await reauthenticateWithPopup(auth.currentUser, googleAuthProvider);
+      const fresh = await auth.currentUser.getIdToken(true);
+      setIdToken(fresh);
+      return true;
+    } catch (err: any) {
+      if (err?.code === 'auth/popup-closed-by-user') {
+        setAuthError('Re-authentication was cancelled before completing.');
+      } else {
+        setAuthError(err?.message || 'Re-authentication failed. Please try again.');
+      }
+      return false;
+    }
+  }, []);
+
   const signOutUser = useCallback(async () => {
     setAuthError(null);
     await performSecureCleanup({ showGoodbyeScreen: true, expiryNotice: null });
   }, [performSecureCleanup]);
 
-  const dismissWelcome = useCallback(() => {
-    if (authUser?.uid) {
-      writeWelcomeSeen(authUser.uid);
-    }
-    setShowWelcome(false);
-  }, [authUser]);
+  const dismissWelcome = useCallback(() => {}, []);
 
   const dismissGoodbye = useCallback(() => {
     setShowGoodbye(false);
@@ -271,8 +246,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         getToken,
         refreshSession,
         signInWithGoogle,
+        reauthenticateWithGoogle,
         signOutUser,
-        showWelcome,
+        showWelcome: false,
         dismissWelcome,
         showGoodbye,
         dismissGoodbye,

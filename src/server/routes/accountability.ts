@@ -204,7 +204,6 @@ const updateCampaignSchema = z
     description: z.string().trim().max(1500).optional(),
     assignedAuditorMembershipId: z.number().int().positive().nullable().optional(),
     dueDate: isoDateSchema.optional(),
-    status: z.enum(['planned', 'in_progress', 'pending_approval', 'approved', 'closed']).optional(),
   })
   .strict();
 
@@ -622,6 +621,10 @@ export interface AccountabilityRouterDeps {
     onAuditInTx?: (tx: any, result: typeof auditCampaigns.$inferSelect) => Promise<void>;
   }) => Promise<typeof auditCampaigns.$inferSelect>;
 
+  getVerificationInOrg: (
+    organisationId: number,
+    verificationId: number
+  ) => Promise<typeof physicalVerifications.$inferSelect | null>;
   listFindings: (organisationId: number) => Promise<
     Array<{
       finding: typeof auditFindings.$inferSelect;
@@ -1588,6 +1591,20 @@ export const defaultAccountabilityDeps: AccountabilityRouterDeps = {
     return asset ?? null;
   },
 
+  async getVerificationInOrg(organisationId, verificationId) {
+    const [row] = await db
+      .select()
+      .from(physicalVerifications)
+      .where(
+        and(
+          eq(physicalVerifications.id, verificationId),
+          eq(physicalVerifications.organisationId, organisationId)
+        )
+      )
+      .limit(1);
+    return row ?? null;
+  },
+
   async listVerifications(organisationId) {
     return db
       .select({
@@ -2053,6 +2070,10 @@ export const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         padLength: 4,
       });
 
+      const normalizedBranchId = input.scopeType === 'branch' ? input.branchId : null;
+      const normalizedDepartmentId = input.scopeType === 'department' ? input.departmentId : null;
+      const normalizedCategoryId = input.scopeType === 'category' ? input.categoryId : null;
+
       const [created] = await tx
         .insert(auditCampaigns)
         .values({
@@ -2061,9 +2082,9 @@ export const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           title: input.title,
           description: input.description,
           scopeType: input.scopeType,
-          branchId: input.branchId,
-          departmentId: input.departmentId,
-          categoryId: input.categoryId,
+          branchId: normalizedBranchId,
+          departmentId: normalizedDepartmentId,
+          categoryId: normalizedCategoryId,
           assignedAuditorMembershipId: input.assignedAuditorMembershipId,
           assignedAuditorName: input.assignedAuditorName,
           startDate: input.startDate,
@@ -3666,10 +3687,10 @@ export function createAccountabilityRouter(
           title: parsed.data.title,
           description: parsed.data.description,
           scopeType: parsed.data.scopeType,
-          branchId: parsed.data.branchId ?? null,
-          departmentId: parsed.data.departmentId ?? null,
-          categoryId: parsed.data.categoryId ?? null,
-          customAssetIds: parsed.data.customAssetIds,
+          branchId: parsed.data.scopeType === 'branch' ? parsed.data.branchId ?? null : null,
+          departmentId: parsed.data.scopeType === 'department' ? parsed.data.departmentId ?? null : null,
+          categoryId: parsed.data.scopeType === 'category' ? parsed.data.categoryId ?? null : null,
+          customAssetIds: parsed.data.scopeType === 'custom' ? parsed.data.customAssetIds : undefined,
           assignedAuditorMembershipId: parsed.data.assignedAuditorMembershipId ?? null,
           assignedAuditorName: auditorName,
           assignedAuditorUserId: auditorUserId,
@@ -3731,14 +3752,6 @@ export function createAccountabilityRouter(
         return;
       }
 
-      if (parsed.data.status === 'approved' || parsed.data.status === 'closed') {
-        res.status(403).json({
-          error:
-            'Audit campaigns must be approved or closed via POST /api/accountability/campaigns/:id/approve so verification and separation-of-duties checks are enforced.',
-        });
-        return;
-      }
-
       try {
         const orgId = req.orgContext!.organisation.id;
         const existing = await deps.getCampaignInOrg(orgId, campaignId);
@@ -3754,15 +3767,6 @@ export function createAccountabilityRouter(
         }
         if (parsed.data.dueDate !== undefined && parsed.data.dueDate < existing.startDate) {
           res.status(400).json({ error: 'Campaign due date cannot be earlier than start date.' });
-          return;
-        }
-        if (
-          parsed.data.status !== undefined &&
-          !canTransitionAuditCampaignStatus(existing.status, parsed.data.status)
-        ) {
-          res.status(409).json({
-            error: `Cannot transition audit campaign from "${existing.status}" to "${parsed.data.status}".`,
-          });
           return;
         }
 
@@ -3815,6 +3819,79 @@ export function createAccountabilityRouter(
         res.json({ campaign: updated });
       } catch (error) {
         handleDomainError(res, error, 'Failed to update audit campaign.');
+      }
+    }
+  );
+
+  router.post(
+    '/campaigns/:id/submit',
+    authGuard,
+    orgGuard,
+    requireAnyPermission(['audits:verify', 'audits:manage']),
+    async (req: AuthRequest, res: Response) => {
+      const campaignId = Number(req.params.id);
+      if (!Number.isInteger(campaignId) || campaignId <= 0) {
+        res.status(400).json({ error: 'Invalid audit campaign ID.' });
+        return;
+      }
+
+      try {
+        const orgId = req.orgContext!.organisation.id;
+        const existing = await deps.getCampaignInOrg(orgId, campaignId);
+        if (!existing) {
+          res.status(404).json({ error: 'Audit campaign not found.' });
+          return;
+        }
+        if (!canTransitionAuditCampaignStatus(existing.status, 'pending_approval')) {
+          res.status(409).json({
+            error: `Cannot submit audit campaign ${existing.campaignCode} from status "${existing.status}" for approval.`,
+          });
+          return;
+        }
+        if (existing.verifiedAssetsCount === 0) {
+          res.status(409).json({
+            error: 'Cannot submit an audit campaign with zero recorded verifications.',
+          });
+          return;
+        }
+
+        let auditedInTx = false;
+        const updated = await deps.updateCampaign(
+          orgId,
+          campaignId,
+          { status: 'pending_approval' },
+          async (tx, camp) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'audit_campaign.submitted',
+                entityType: 'audit_campaign',
+                entityId: String(campaignId),
+                summary: `Submitted audit campaign ${camp.campaignCode} for supervisor approval.`,
+              },
+              tx
+            );
+          }
+        );
+
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'audit_campaign.submitted',
+            entityType: 'audit_campaign',
+            entityId: String(campaignId),
+            summary: `Submitted audit campaign ${existing.campaignCode} for supervisor approval.`,
+          });
+        }
+
+        res.json({ campaign: updated });
+      } catch (error) {
+        handleDomainError(res, error, 'Failed to submit audit campaign for approval.');
       }
     }
   );
@@ -3992,6 +4069,13 @@ export function createAccountabilityRouter(
           const camp = await deps.getCampaignInOrg(orgId, parsed.data.auditCampaignId);
           if (!camp) {
             res.status(404).json({ error: 'Selected audit campaign not found.' });
+            return;
+          }
+        }
+        if (parsed.data.verificationId) {
+          const ver = await deps.getVerificationInOrg(orgId, parsed.data.verificationId);
+          if (!ver) {
+            res.status(404).json({ error: 'Selected physical verification record not found.' });
             return;
           }
         }

@@ -477,7 +477,13 @@ function createSecurityHarness() {
     },
 
     async createAssetInOrg(input) {
-      const created = { id: seqId++, ...input, createdAt: new Date(), updatedAt: new Date() };
+      const created = {
+        id: seqId++,
+        ...input,
+        assetCode: input.assetCode || `${input.assetIdPrefix || 'AST'}-${input.branchCode || 'HQ'}-2026-${seqId}`,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
       assetsStore.push(created);
       return created;
     },

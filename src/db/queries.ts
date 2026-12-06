@@ -13,6 +13,7 @@ import {
   insurancePolicies,
   organisationMemberships,
   organisations,
+  platformAuditLogs,
   platformSettings,
   serviceContracts,
   suppliers,
@@ -36,11 +37,13 @@ export class InvitationValidationError extends Error {
 
 export class TenantOwnershipError extends Error {
   statusCode: number;
+  details?: Record<string, unknown>;
 
-  constructor(statusCode: number, message: string) {
+  constructor(statusCode: number, message: string, details?: Record<string, unknown>) {
     super(message);
     this.name = 'TenantOwnershipError';
     this.statusCode = statusCode;
+    this.details = details;
   }
 }
 
@@ -541,6 +544,16 @@ export async function transferPlatformOwnership(input: {
         entityId: String(input.targetUserId),
         summary: `Blocked unauthorized platform ownership transfer attempt by ${actorRow?.email ?? `user#${input.actorUserId}`}.`,
       });
+      await tx.insert(platformAuditLogs).values({
+        actorUserId: actorRow?.id ?? null,
+        actorEmail: actorRow?.email ?? `user#${input.actorUserId}`,
+        action: 'platform.ownership_transfer_denied',
+        targetOrganisationId: null,
+        targetEntityType: 'user',
+        targetEntityId: String(input.targetUserId),
+        reason: input.reason || '',
+        summary: `Blocked unauthorized platform ownership transfer attempt by ${actorRow?.email ?? `user#${input.actorUserId}`}.`,
+      });
       return { status: 'not_owner' as const };
     }
 
@@ -569,6 +582,16 @@ export async function transferPlatformOwnership(input: {
         entityId: String(targetUser.id),
         summary: `Platform ownership transfer aborted due to confirmation email mismatch for target user #${targetUser.id}.`,
       });
+      await tx.insert(platformAuditLogs).values({
+        actorUserId: currentOwner.id,
+        actorEmail: currentOwner.email,
+        action: 'platform.ownership_transfer_denied',
+        targetOrganisationId: null,
+        targetEntityType: 'user',
+        targetEntityId: String(targetUser.id),
+        reason: input.reason || '',
+        summary: `Platform ownership transfer aborted due to confirmation email mismatch for target user #${targetUser.id}.`,
+      });
       return { status: 'email_mismatch' as const };
     }
 
@@ -592,6 +615,7 @@ export async function transferPlatformOwnership(input: {
       throw new Error('Sole Platform Super Administrator invariant violated during ownership handover.');
     }
 
+    const transferSummary = `Sole Platform Super Administrator ownership atomically transferred from ${currentOwner.email} to ${promotedOwner.email}. Reason: ${input.reason}`;
     await tx.insert(auditLogs).values({
       organisationId: null,
       actorUserId: currentOwner.id,
@@ -599,7 +623,17 @@ export async function transferPlatformOwnership(input: {
       action: 'platform.ownership_transferred',
       entityType: 'user',
       entityId: String(promotedOwner.id),
-      summary: `Sole Platform Super Administrator ownership atomically transferred from ${currentOwner.email} to ${promotedOwner.email}. Reason: ${input.reason}`,
+      summary: transferSummary,
+    });
+    await tx.insert(platformAuditLogs).values({
+      actorUserId: currentOwner.id,
+      actorEmail: currentOwner.email,
+      action: 'platform.ownership_transferred',
+      targetOrganisationId: null,
+      targetEntityType: 'user',
+      targetEntityId: String(promotedOwner.id),
+      reason: input.reason,
+      summary: transferSummary,
     });
 
     return {
@@ -620,14 +654,31 @@ export async function recoverPlatformOwnership(input: {
   const normalizedActor = input.actorEmail.trim().toLowerCase();
 
   if (!input.emailVerified) {
-    await recordAuditLog({
-      organisationId: null,
-      actorUserId: input.actorUserId,
-      actorEmail: normalizedActor || `user#${input.actorUserId}`,
-      action: 'platform.ownership_recovery_denied',
-      entityType: 'user',
-      entityId: String(input.actorUserId),
-      summary: 'Platform owner recovery denied: verified email address is required.',
+    await db.transaction(async (tx) => {
+      await recordAuditLog(
+        {
+          organisationId: null,
+          actorUserId: input.actorUserId,
+          actorEmail: normalizedActor || `user#${input.actorUserId}`,
+          action: 'platform.ownership_recovery_denied',
+          entityType: 'user',
+          entityId: String(input.actorUserId),
+          summary: 'Platform owner recovery denied: verified email address is required.',
+        },
+        tx
+      );
+      await recordPlatformAuditLog(
+        {
+          actorUserId: input.actorUserId,
+          actorEmail: normalizedActor || `user#${input.actorUserId}`,
+          action: 'platform.ownership_recovery_denied',
+          targetEntityType: 'user',
+          targetEntityId: String(input.actorUserId),
+          reason: input.reason || '',
+          summary: 'Platform owner recovery denied: verified email address is required.',
+        },
+        tx
+      );
     });
     return { status: 'forbidden' as const, message: 'Verified email address is required.' };
   }
@@ -639,14 +690,31 @@ export async function recoverPlatformOwnership(input: {
     .toLowerCase();
 
   if (!configuredRecoveryEmail || !configuredRecoveryEmail.includes('@')) {
-    await recordAuditLog({
-      organisationId: null,
-      actorUserId: input.actorUserId,
-      actorEmail: normalizedActor,
-      action: 'platform.ownership_recovery_denied',
-      entityType: 'user',
-      entityId: String(input.actorUserId),
-      summary: `Platform owner recovery denied for ${normalizedActor}: server recovery identity is not configured.`,
+    await db.transaction(async (tx) => {
+      await recordAuditLog(
+        {
+          organisationId: null,
+          actorUserId: input.actorUserId,
+          actorEmail: normalizedActor,
+          action: 'platform.ownership_recovery_denied',
+          entityType: 'user',
+          entityId: String(input.actorUserId),
+          summary: `Platform owner recovery denied for ${normalizedActor}: server recovery identity is not configured.`,
+        },
+        tx
+      );
+      await recordPlatformAuditLog(
+        {
+          actorUserId: input.actorUserId,
+          actorEmail: normalizedActor,
+          action: 'platform.ownership_recovery_denied',
+          targetEntityType: 'user',
+          targetEntityId: String(input.actorUserId),
+          reason: input.reason || '',
+          summary: `Platform owner recovery denied for ${normalizedActor}: server recovery identity is not configured.`,
+        },
+        tx
+      );
     });
     return {
       status: 'not_configured' as const,
@@ -655,14 +723,31 @@ export async function recoverPlatformOwnership(input: {
   }
 
   if (!timingSafeStringMatch(normalizedActor, configuredRecoveryEmail)) {
-    await recordAuditLog({
-      organisationId: null,
-      actorUserId: input.actorUserId,
-      actorEmail: normalizedActor,
-      action: 'platform.ownership_recovery_denied',
-      entityType: 'user',
-      entityId: String(input.actorUserId),
-      summary: `Blocked unauthorized platform owner recovery attempt by ${normalizedActor}.`,
+    await db.transaction(async (tx) => {
+      await recordAuditLog(
+        {
+          organisationId: null,
+          actorUserId: input.actorUserId,
+          actorEmail: normalizedActor,
+          action: 'platform.ownership_recovery_denied',
+          entityType: 'user',
+          entityId: String(input.actorUserId),
+          summary: `Blocked unauthorized platform owner recovery attempt by ${normalizedActor}.`,
+        },
+        tx
+      );
+      await recordPlatformAuditLog(
+        {
+          actorUserId: input.actorUserId,
+          actorEmail: normalizedActor,
+          action: 'platform.ownership_recovery_denied',
+          targetEntityType: 'user',
+          targetEntityId: String(input.actorUserId),
+          reason: input.reason || '',
+          summary: `Blocked unauthorized platform owner recovery attempt by ${normalizedActor}.`,
+        },
+        tx
+      );
     });
     return {
       status: 'forbidden' as const,
@@ -674,14 +759,31 @@ export async function recoverPlatformOwnership(input: {
   if (configuredRecoveryCode) {
     const providedCode = String(input.recoveryCode || '').trim();
     if (!providedCode || !timingSafeStringMatch(providedCode, configuredRecoveryCode)) {
-      await recordAuditLog({
-        organisationId: null,
-        actorUserId: input.actorUserId,
-        actorEmail: normalizedActor,
-        action: 'platform.ownership_recovery_denied',
-        entityType: 'user',
-        entityId: String(input.actorUserId),
-        summary: `Blocked platform owner recovery attempt by ${normalizedActor}: invalid recovery verification code.`,
+      await db.transaction(async (tx) => {
+        await recordAuditLog(
+          {
+            organisationId: null,
+            actorUserId: input.actorUserId,
+            actorEmail: normalizedActor,
+            action: 'platform.ownership_recovery_denied',
+            entityType: 'user',
+            entityId: String(input.actorUserId),
+            summary: `Blocked platform owner recovery attempt by ${normalizedActor}: invalid recovery verification code.`,
+          },
+          tx
+        );
+        await recordPlatformAuditLog(
+          {
+            actorUserId: input.actorUserId,
+            actorEmail: normalizedActor,
+            action: 'platform.ownership_recovery_denied',
+            targetEntityType: 'user',
+            targetEntityId: String(input.actorUserId),
+            reason: input.reason || '',
+            summary: `Blocked platform owner recovery attempt by ${normalizedActor}: invalid recovery verification code.`,
+          },
+          tx
+        );
       });
       return {
         status: 'forbidden' as const,
@@ -706,6 +808,16 @@ export async function recoverPlatformOwnership(input: {
         action: 'platform.ownership_recovery_denied',
         entityType: 'user',
         entityId: String(input.actorUserId),
+        summary: `Platform owner recovery denied: user #${input.actorUserId} not found.`,
+      });
+      await tx.insert(platformAuditLogs).values({
+        actorUserId: null,
+        actorEmail: normalizedActor,
+        action: 'platform.ownership_recovery_denied',
+        targetOrganisationId: null,
+        targetEntityType: 'user',
+        targetEntityId: String(input.actorUserId),
+        reason: input.reason || '',
         summary: `Platform owner recovery denied: user #${input.actorUserId} not found.`,
       });
       return { status: 'forbidden' as const, message: 'User record not found.' };
@@ -742,6 +854,11 @@ export async function recoverPlatformOwnership(input: {
       throw new Error('Sole Platform Super Administrator invariant violated during owner recovery.');
     }
 
+    const recoverySummary = `Executed platform owner recovery to ${recoveredOwner.email}${
+      previousOwnerEmails.length > 0
+        ? ` (replaced ${previousOwnerEmails.join(', ')})`
+        : ''
+    }. Reason: ${input.reason}`;
     await tx.insert(auditLogs).values({
       organisationId: null,
       actorUserId: recoveredOwner.id,
@@ -749,11 +866,17 @@ export async function recoverPlatformOwnership(input: {
       action: 'platform.ownership_recovered',
       entityType: 'user',
       entityId: String(recoveredOwner.id),
-      summary: `Executed platform owner recovery to ${recoveredOwner.email}${
-        previousOwnerEmails.length > 0
-          ? ` (replaced ${previousOwnerEmails.join(', ')})`
-          : ''
-      }. Reason: ${input.reason}`,
+      summary: recoverySummary,
+    });
+    await tx.insert(platformAuditLogs).values({
+      actorUserId: recoveredOwner.id,
+      actorEmail: recoveredOwner.email,
+      action: 'platform.ownership_recovered',
+      targetOrganisationId: null,
+      targetEntityType: 'user',
+      targetEntityId: String(recoveredOwner.id),
+      reason: input.reason,
+      summary: recoverySummary,
     });
 
     return {
@@ -801,40 +924,59 @@ export async function upsertUserByUid(
 
     let user: typeof users.$inferSelect;
     try {
-      const [upserted] = await db
-        .insert(users)
-        .values({
-          uid,
-          email: normalizedEmail,
-          fullName: fullName || normalizedEmail.split('@')[0] || 'User',
-          avatarUrl: avatarUrl || '',
-          ...(grantSoleOwner ? { isPlatformSuperAdmin: true } : { isPlatformSuperAdmin: false }),
-          updatedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: users.uid,
-          set: {
+      user = await db.transaction(async (tx) => {
+        const [upserted] = await tx
+          .insert(users)
+          .values({
+            uid,
             email: normalizedEmail,
-            fullName: fullName || undefined,
-            avatarUrl: avatarUrl || undefined,
-            ...(grantSoleOwner ? { isPlatformSuperAdmin: true } : {}),
+            fullName: fullName || normalizedEmail.split('@')[0] || 'User',
+            avatarUrl: avatarUrl || '',
+            ...(grantSoleOwner ? { isPlatformSuperAdmin: true } : { isPlatformSuperAdmin: false }),
             updatedAt: new Date(),
-          },
-        })
-        .returning();
-      user = upserted;
+          })
+          .onConflictDoUpdate({
+            target: users.uid,
+            set: {
+              email: normalizedEmail,
+              fullName: fullName || undefined,
+              avatarUrl: avatarUrl || undefined,
+              ...(grantSoleOwner ? { isPlatformSuperAdmin: true } : {}),
+              updatedAt: new Date(),
+            },
+          })
+          .returning();
 
-      if (newlyBootstrappedOwner && user.isPlatformSuperAdmin) {
-        await recordAuditLog({
-          organisationId: null,
-          actorUserId: user.id,
-          actorEmail: user.email,
-          action: 'platform.sole_owner_bootstrapped',
-          entityType: 'user',
-          entityId: String(user.id),
-          summary: `Designated initial sole Platform Super Administrator account (${user.email}).`,
-        });
-      }
+        if (newlyBootstrappedOwner && upserted.isPlatformSuperAdmin) {
+          const summary = `Designated initial sole Platform Super Administrator account (${upserted.email}).`;
+          await recordAuditLog(
+            {
+              organisationId: null,
+              actorUserId: upserted.id,
+              actorEmail: upserted.email,
+              action: 'platform.sole_owner_bootstrapped',
+              entityType: 'user',
+              entityId: String(upserted.id),
+              summary,
+            },
+            tx
+          );
+          await recordPlatformAuditLog(
+            {
+              actorUserId: upserted.id,
+              actorEmail: upserted.email,
+              action: 'platform.sole_owner_bootstrapped',
+              targetEntityType: 'user',
+              targetEntityId: String(upserted.id),
+              reason: 'Initial platform owner bootstrap',
+              summary,
+            },
+            tx
+          );
+        }
+
+        return upserted;
+      });
     } catch (insertError: any) {
       // If a concurrent bootstrap hit the single super-admin unique index, safely upsert without elevating
       if (insertError?.code === '23505' && grantSoleOwner) {
@@ -1134,6 +1276,33 @@ export async function recordAuditLog(
   executor: Pick<typeof db, 'insert'> = db
 ) {
   await executor.insert(auditLogs).values(entry);
+}
+
+export async function recordPlatformAuditLog(
+  entry: {
+    actorUserId: number | null;
+    actorEmail: string;
+    action: string;
+    targetOrganisationId?: number | null;
+    targetEntityType?: string;
+    targetEntityId?: string;
+    reason?: string;
+    summary: string;
+    metadata?: Record<string, unknown>;
+  },
+  executor: Pick<typeof db, 'insert'> = db
+) {
+  await executor.insert(platformAuditLogs).values({
+    actorUserId: entry.actorUserId,
+    actorEmail: entry.actorEmail,
+    action: entry.action,
+    targetOrganisationId: entry.targetOrganisationId ?? null,
+    targetEntityType: entry.targetEntityType ?? '',
+    targetEntityId: entry.targetEntityId ?? '',
+    reason: entry.reason ?? '',
+    summary: entry.summary,
+    metadataJson: JSON.stringify(entry.metadata ?? {}),
+  });
 }
 
 export interface ScopedCodeOptions {

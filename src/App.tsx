@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -47,8 +47,8 @@ import {
 } from './lib/navigation';
 import type { ActiveRoute } from './lib/navigation';
 import { BackButton } from './components/BackButton';
+import { IctBackground, IctTerminalLoader } from './components/IctBackground';
 import { SignInView } from './components/SignInView';
-import { WelcomeView } from './components/WelcomeView';
 import { GoodbyeView } from './components/GoodbyeView';
 import { RegisterOrgModal } from './components/RegisterOrgModal';
 import { DashboardView } from './components/DashboardView';
@@ -76,7 +76,6 @@ import { SuppliersContractsView } from './components/SuppliersContractsView';
 import { AssetIntelligenceView } from './components/AssetIntelligenceView';
 import { FinancialReportsView } from './components/FinancialReportsView';
 import { OfflineSyncView } from './components/OfflineSyncView';
-import { PlatformAdminView } from './components/PlatformAdminView';
 import {
   OfflineStatusChip,
   PWAInstallButton,
@@ -84,6 +83,10 @@ import {
 } from './components/PWAInstallButton';
 import { getRoleLabel, hasPermission } from './shared/asetra';
 import type { MaintenanceNotificationsPayload } from './types/client';
+
+const PlatformConsoleApp = React.lazy(() => import('./components/PlatformConsoleApp'));
+
+const REGISTER_AFTER_SIGNIN_KEY = 'asetra_open_register_after_signin';
 
 function WorkspaceShell() {
   const {
@@ -95,8 +98,6 @@ function WorkspaceShell() {
     setActiveOrgId,
     signInWithGoogle,
     signOutUser,
-    showWelcome,
-    dismissWelcome,
     showGoodbye,
     dismissGoodbye,
     sessionExpiredMessage,
@@ -262,15 +263,20 @@ function WorkspaceShell() {
     }
   }, [authUser, pendingVerifyToken]);
 
+  useEffect(() => {
+    if (authUser && memberships.length > 0 && typeof sessionStorage !== 'undefined') {
+      const pendingRegister = sessionStorage.getItem(REGISTER_AFTER_SIGNIN_KEY) === '1';
+      if (pendingRegister) {
+        sessionStorage.removeItem(REGISTER_AFTER_SIGNIN_KEY);
+        if (authUser.isPlatformSuperAdmin || (platformStatus?.allowPublicOrgRegistration ?? true)) {
+          setShowNewOrgModal(true);
+        }
+      }
+    }
+  }, [authUser, memberships.length, platformStatus?.allowPublicOrgRegistration]);
+
   if (loading) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-center">
-          <div className="text-lg font-bold text-[#0F1E36] font-display tracking-tight">ASETRA</div>
-          <p className="mt-2 text-xs text-slate-500">Verifying workspace session…</p>
-        </div>
-      </div>
-    );
+    return <IctTerminalLoader variant="light" />;
   }
 
   if (!firebaseUser || !authUser) {
@@ -286,43 +292,25 @@ function WorkspaceShell() {
 
     return (
       <SignInView
-        onSignIn={signInWithGoogle}
+        onSignIn={async () => {
+          try {
+            sessionStorage.removeItem(REGISTER_AFTER_SIGNIN_KEY);
+          } catch {
+            // ignore storage errors
+          }
+          await signInWithGoogle();
+        }}
+        onRegisterOrganisation={async () => {
+          try {
+            sessionStorage.setItem(REGISTER_AFTER_SIGNIN_KEY, '1');
+          } catch {
+            // ignore storage errors
+          }
+          await signInWithGoogle();
+        }}
         authError={authError}
         pendingVerifyToken={pendingVerifyToken}
       />
-    );
-  }
-
-  if (showWelcome) {
-    return (
-      <WelcomeView
-        user={authUser}
-        organisationName={activeOrg?.organisation.name ?? null}
-        onEnterWorkspace={dismissWelcome}
-        onSignOut={signOutUser}
-      />
-    );
-  }
-
-  if (authUser.isPlatformSuperAdmin && (route === 'platform_admin' || (memberships.length === 0 && !pendingVerifyToken))) {
-    return (
-      <>
-        <PlatformAdminView
-          hasOrgMemberships={memberships.length > 0 && Boolean(activeOrg)}
-          onOpenNewOrgModal={() => setShowNewOrgModal(true)}
-          onExitPlatformShell={() => navigate('dashboard')}
-          onInspectOrgWorkspace={(orgId) => {
-            setActiveOrgId(orgId);
-            navigate('dashboard');
-          }}
-        />
-        {showNewOrgModal && (
-          <RegisterOrgModal
-            isOnboarding={false}
-            onClose={() => setShowNewOrgModal(false)}
-          />
-        )}
-      </>
     );
   }
 
@@ -367,7 +355,7 @@ function WorkspaceShell() {
     authUser.isPlatformSuperAdmin || (platformStatus?.allowPublicOrgRegistration ?? true);
 
   const currentBreadcrumb = ROUTE_LABELS[route] || 'Dashboard';
-  const showPageBackBar = route !== 'dashboard' && route !== 'platform_admin' && !isOrgSuspended;
+  const showPageBackBar = route !== 'dashboard' && !isOrgSuspended;
   const backTargetInfo = showPageBackBar
     ? resolveBackDestination(
         route,
@@ -559,24 +547,26 @@ function WorkspaceShell() {
   ].filter((item) => item.visible);
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-[#0F1E36] text-slate-200 select-none">
-      {/* Brand */}
-      <div className="px-5 h-16 flex items-center justify-between border-b border-white/10 shrink-0">
-        <div>
-          <div className="text-base font-bold tracking-tight text-white font-display">ASETRA</div>
-          <div className="text-[10px] text-teal-300 tracking-wide">
-            Asset & Accountability
+    <div className="relative overflow-hidden flex flex-col h-full bg-[#0F1E36] text-slate-200 select-none">
+      <IctBackground variant="subtle" tone="dark" />
+      <div className="relative z-10 flex flex-col h-full">
+        {/* Brand */}
+        <div className="px-5 h-16 flex items-center justify-between border-b border-white/10 shrink-0">
+          <div>
+            <div className="text-base font-bold tracking-tight text-white font-display">ASETRA</div>
+            <div className="text-[10px] text-teal-300 tracking-wide">
+              Asset & Accountability
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close navigation"
+            className="lg:hidden p-1.5 text-slate-300 hover:text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setSidebarOpen(false)}
-          aria-label="Close navigation"
-          className="lg:hidden p-1.5 text-slate-300 hover:text-white cursor-pointer"
-        >
-          <X className="w-5 h-5" />
-        </button>
-      </div>
 
       {/* Organisation Switcher */}
       <div className="p-4 border-b border-white/10">
@@ -752,28 +742,6 @@ function WorkspaceShell() {
             </button>
           </div>
         </div>
-
-        {authUser.isPlatformSuperAdmin === true && (
-          <div>
-            <div className="px-2.5 mb-2 text-[11px] font-semibold text-teal-300">
-              Platform Administration
-            </div>
-            <div className="space-y-1">
-              <button
-                type="button"
-                onClick={() => navigate('platform_admin')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                  route === 'platform_admin'
-                    ? 'bg-teal-600 text-white'
-                    : 'text-slate-200 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span className="truncate">Platform Super Admin</span>
-              </button>
-            </div>
-          </div>
-        )}
       </nav>
 
       {/* User Footer */}
@@ -809,6 +777,7 @@ function WorkspaceShell() {
             <LogOut className="w-4 h-4" />
           </button>
         </div>
+      </div>
       </div>
     </div>
   );
@@ -869,8 +838,9 @@ function WorkspaceShell() {
           </div>
         )}
 
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="relative h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
+          <IctBackground variant="subtle" tone="light" />
+          <div className="relative z-10 flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
@@ -889,7 +859,7 @@ function WorkspaceShell() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="relative z-10 flex items-center gap-2 sm:gap-3 shrink-0">
             <OfflineStatusChip onClick={() => navigate('offline_sync')} />
             <PWAInstallButton compact />
 
@@ -1037,17 +1007,7 @@ function WorkspaceShell() {
             </div>
           )}
 
-          {route === 'platform_admin' ? (
-            <PlatformAdminView
-              hasOrgMemberships={memberships.length > 0 && Boolean(activeOrg)}
-              onOpenNewOrgModal={() => setShowNewOrgModal(true)}
-              onExitPlatformShell={() => navigate('dashboard')}
-              onInspectOrgWorkspace={(orgId) => {
-                setActiveOrgId(orgId);
-                navigate('dashboard');
-              }}
-            />
-          ) : isOrgSuspended ? (
+          {isOrgSuspended ? (
             <div className="bg-white border border-red-200 rounded-lg p-8 max-w-xl mx-auto my-8 text-center space-y-3">
               <ShieldAlert className="w-10 h-10 text-red-600 mx-auto" />
               <h2 className="text-lg font-bold text-[#0F1E36]">
@@ -1254,7 +1214,33 @@ function WorkspaceShell() {
   );
 }
 
+function isPlatformConsolePath(): boolean {
+  if (typeof window === 'undefined') return false;
+  const normalized = window.location.pathname.replace(/\/+$/, '') || '/';
+  return normalized === '/platform' || normalized === '/admin' || normalized === '/platform/login';
+}
+
 export default function App() {
+  const isPlatformConsole = isPlatformConsolePath();
+
+  if (isPlatformConsole) {
+    return (
+      <AuthProvider>
+        <Suspense
+          fallback={
+            <IctTerminalLoader
+              variant="dark"
+              label="Loading Platform Console"
+              sublabel="Initializing isolated Platform Administration interface…"
+            />
+          }
+        >
+          <PlatformConsoleApp />
+        </Suspense>
+      </AuthProvider>
+    );
+  }
+
   return (
     <AuthProvider>
       <OfflineSyncProvider>

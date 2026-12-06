@@ -717,6 +717,11 @@ function createAccountabilityHarness() {
       return c as any;
     },
 
+    getVerificationInOrg: async (orgId, verificationId) => {
+      const v = verificationsStore.find((item) => item.id === verificationId);
+      if (!v || v.organisationId !== orgId) return null;
+      return v as any;
+    },
     listFindings: async (orgId) =>
       findingsStore
         .filter((f) => f.organisationId === orgId)
@@ -1120,11 +1125,10 @@ describe('ASETRA Phase 3 Asset Accountability & Audit Management', () => {
     });
     assert.equal(editClosedFinding.status, 409);
 
-    const submitCampRes = await callJson(baseUrl, `/api/accountability/campaigns/${campaignId}`, {
-      method: 'PATCH',
+    const submitCampRes = await callJson(baseUrl, `/api/accountability/campaigns/${campaignId}/submit`, {
+      method: 'POST',
       userId: 14,
       orgId: 1,
-      body: { status: 'pending_approval' },
     });
     assert.equal(submitCampRes.status, 200);
 
@@ -1366,14 +1370,14 @@ describe('ASETRA Phase 3 Asset Accountability & Audit Management', () => {
       assert.equal(camp.status, 201);
       const cid = camp.data.campaign.id;
 
-      // PATCH cannot set status=approved directly (even for org admin)
+      // PATCH cannot set status=approved directly (removed from updateCampaignSchema -> 400)
       const patchApproveBypass = await callJson(pUrl, `/api/accountability/campaigns/${cid}`, {
         method: 'PATCH',
         userId: 10,
         orgId: 1,
         body: { status: 'approved' },
       });
-      assert.equal(patchApproveBypass.status, 403);
+      assert.equal(patchApproveBypass.status, 400);
 
       // Cannot approve campaign before any verification is recorded (409)
       const zeroVerifyApprove = await callJson(pUrl, `/api/accountability/campaigns/${cid}/approve`, {
@@ -1411,12 +1415,11 @@ describe('ASETRA Phase 3 Asset Accountability & Audit Management', () => {
       });
       assert.equal(skipResolveClose.status, 409);
 
-      // Submit campaign for approval first (in_progress -> pending_approval)
-      const submitForApprove = await callJson(pUrl, `/api/accountability/campaigns/${cid}`, {
-        method: 'PATCH',
+      // Submit campaign for approval first (in_progress -> pending_approval via /submit)
+      const submitForApprove = await callJson(pUrl, `/api/accountability/campaigns/${cid}/submit`, {
+        method: 'POST',
         userId: 14,
         orgId: 1,
-        body: { status: 'pending_approval' },
       });
       assert.equal(submitForApprove.status, 200);
 
@@ -1458,6 +1461,53 @@ describe('ASETRA Phase 3 Asset Accountability & Audit Management', () => {
         body: { title: 'Post-approval edit attempt' },
       });
       assert.equal(postApproveEdit.status, 409);
+
+      // 6. Cross-org verificationId rejected (404) on POST /findings, and org-scoped campaign ignores mismatched branchId/departmentId/categoryId
+      const orgBVer = await callJson(pUrl, '/api/accountability/verifications', {
+        method: 'POST',
+        userId: 20,
+        orgId: 2,
+        body: {
+          assetId: 400,
+          verificationMethod: 'manual',
+          verificationOutcome: 'verified',
+        },
+      });
+      assert.equal(orgBVer.status, 201);
+
+      const crossOrgVerFinding = await callJson(pUrl, '/api/accountability/findings', {
+        method: 'POST',
+        userId: 11,
+        orgId: 1,
+        body: {
+          assetId: 300,
+          verificationId: orgBVer.data.verification.id,
+          findingType: 'condition_change',
+          severity: 'medium',
+          title: 'Cross-org verification reference attempt',
+          description: 'Cross-organisation verification lookup must fail with 404.',
+        },
+      });
+      assert.equal(crossOrgVerFinding.status, 404);
+
+      const orgWideWithMismatchedFilters = await callJson(pUrl, '/api/accountability/campaigns', {
+        method: 'POST',
+        userId: 10,
+        orgId: 1,
+        body: {
+          title: 'Org Wide Ignored Scope Params',
+          scopeType: 'organisation',
+          branchId: 10,
+          departmentId: 1000,
+          categoryId: 50,
+          startDate: '2026-06-01',
+          dueDate: '2026-06-15',
+        },
+      });
+      assert.equal(orgWideWithMismatchedFilters.status, 201);
+      assert.equal(orgWideWithMismatchedFilters.data.campaign.branchId, null);
+      assert.equal(orgWideWithMismatchedFilters.data.campaign.departmentId, null);
+      assert.equal(orgWideWithMismatchedFilters.data.campaign.categoryId, null);
     } finally {
       await new Promise<void>((resolve, reject) =>
         pServer.close((err) => (err ? reject(err) : resolve()))

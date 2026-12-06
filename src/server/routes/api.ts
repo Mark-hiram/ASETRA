@@ -252,7 +252,10 @@ function sendZodError(res: Response, parsedError: z.ZodError) {
 
 function handleOwnershipError(res: Response, error: unknown, fallbackMessage: string) {
   if (error instanceof TenantOwnershipError) {
-    res.status(error.statusCode).json({ error: error.message });
+    res.status(error.statusCode).json({
+      error: error.message,
+      ...(error.details ? { details: error.details } : {}),
+    });
     return;
   }
   if ((error as any)?.code === '23505') {
@@ -281,7 +284,9 @@ export interface ApiRouterDeps {
   assertMembershipInOrg: typeof assertMembershipInOrg;
   createAssetInOrg: (input: {
     organisationId: number;
-    assetCode: string;
+    assetCode?: string;
+    assetIdPrefix?: string;
+    branchCode?: string;
     qrToken: string;
     name: string;
     categoryId: number;
@@ -318,24 +323,29 @@ export interface ApiRouterDeps {
     actorName: string,
     onAuditInTx?: (tx: any, updatedAsset: typeof assets.$inferSelect) => Promise<void>
   ) => Promise<typeof assets.$inferSelect>;
-  insertMemberInOrg: (values: {
-    organisationId: number;
-    invitedEmail: string;
-    fullName: string;
-    role: string;
-    branchId: number | null;
-    departmentId: number | null;
-    status: string;
-  }) => Promise<typeof organisationMemberships.$inferSelect>;
+  insertMemberInOrg: (
+    values: {
+      organisationId: number;
+      invitedEmail: string;
+      fullName: string;
+      role: string;
+      branchId: number | null;
+      departmentId: number | null;
+      status: string;
+    },
+    onAuditInTx?: (tx: any, createdMember: typeof organisationMemberships.$inferSelect) => Promise<void>
+  ) => Promise<typeof organisationMemberships.$inferSelect>;
   updateMemberInOrg: (
     organisationId: number,
     membershipId: number,
-    updates: Record<string, unknown>
+    updates: Record<string, unknown>,
+    onAuditInTx?: (tx: any, updatedMember: typeof organisationMemberships.$inferSelect) => Promise<void>
   ) => Promise<typeof organisationMemberships.$inferSelect | null>;
   getOrganisationProfile: (organisationId: number) => Promise<typeof organisations.$inferSelect | null>;
   updateOrganisationProfile: (
     organisationId: number,
-    updatePayload: Record<string, unknown>
+    updatePayload: Record<string, unknown>,
+    onAuditInTx?: (tx: any, updatedOrg: typeof organisations.$inferSelect) => Promise<void>
   ) => Promise<typeof organisations.$inferSelect>;
   getDashboardSnapshot: (organisationId: number) => Promise<{
     allAssets: Array<typeof assets.$inferSelect>;
@@ -360,7 +370,8 @@ export interface ApiRouterDeps {
   }>;
   createBranchInOrg: (
     organisationId: number,
-    data: z.infer<typeof branchSchema>
+    data: z.infer<typeof branchSchema>,
+    onAuditInTx?: (tx: any, createdBranch: typeof branches.$inferSelect) => Promise<void>
   ) => Promise<typeof branches.$inferSelect>;
   deleteBranchInOrg: (
     organisationId: number,
@@ -369,7 +380,8 @@ export interface ApiRouterDeps {
   ) => Promise<typeof branches.$inferSelect | null>;
   createBuildingInOrg: (
     organisationId: number,
-    data: z.infer<typeof buildingSchema>
+    data: z.infer<typeof buildingSchema>,
+    onAuditInTx?: (tx: any, createdBuilding: typeof buildings.$inferSelect) => Promise<void>
   ) => Promise<typeof buildings.$inferSelect>;
   deleteBuildingInOrg: (
     organisationId: number,
@@ -378,7 +390,8 @@ export interface ApiRouterDeps {
   ) => Promise<typeof buildings.$inferSelect | null>;
   createDepartmentInOrg: (
     organisationId: number,
-    data: z.infer<typeof departmentSchema>
+    data: z.infer<typeof departmentSchema>,
+    onAuditInTx?: (tx: any, createdDept: typeof departments.$inferSelect) => Promise<void>
   ) => Promise<typeof departments.$inferSelect>;
   deleteDepartmentInOrg: (
     organisationId: number,
@@ -388,7 +401,8 @@ export interface ApiRouterDeps {
   listCategoriesInOrg: (organisationId: number) => Promise<Array<typeof assetCategories.$inferSelect>>;
   createCategoryInOrg: (
     organisationId: number,
-    data: z.infer<typeof categorySchema>
+    data: z.infer<typeof categorySchema>,
+    onAuditInTx?: (tx: any, createdCat: typeof assetCategories.$inferSelect) => Promise<void>
   ) => Promise<typeof assetCategories.$inferSelect>;
   deleteCategoryInOrg: (
     organisationId: number,
@@ -445,11 +459,21 @@ export const defaultApiDeps: ApiRouterDeps = {
   assertMembershipInOrg,
   async createAssetInOrg(input) {
     return db.transaction(async (tx) => {
+      const resolvedAssetCode =
+        input.assetCode && input.assetCode.trim()
+          ? input.assetCode.trim().toUpperCase()
+          : await generateNextAssetCode(
+              input.organisationId,
+              input.assetIdPrefix || 'AST',
+              input.branchCode || 'HQ',
+              tx
+            );
+
       const [asset] = await tx
         .insert(assets)
         .values({
           organisationId: input.organisationId,
-          assetCode: input.assetCode,
+          assetCode: resolvedAssetCode,
           qrToken: input.qrToken,
           name: input.name,
           categoryId: input.categoryId,
@@ -529,11 +553,16 @@ export const defaultApiDeps: ApiRouterDeps = {
       return row;
     });
   },
-  async insertMemberInOrg(values) {
-    const [member] = await db.insert(organisationMemberships).values(values).returning();
-    return member;
+  async insertMemberInOrg(values, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [member] = await tx.insert(organisationMemberships).values(values).returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, member);
+      }
+      return member;
+    });
   },
-  async updateMemberInOrg(organisationId, membershipId, updates) {
+  async updateMemberInOrg(organisationId, membershipId, updates, onAuditInTx) {
     return db.transaction(async (tx) => {
       // Serialize concurrent administrator modifications per organisation
       await tx
@@ -616,6 +645,9 @@ export const defaultApiDeps: ApiRouterDeps = {
           )
         )
         .returning();
+      if (updated && onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
       return updated ?? null;
     });
   },
@@ -627,13 +659,18 @@ export const defaultApiDeps: ApiRouterDeps = {
       .limit(1);
     return org ?? null;
   },
-  async updateOrganisationProfile(organisationId, updatePayload) {
-    const [updated] = await db
-      .update(organisations)
-      .set(updatePayload)
-      .where(eq(organisations.id, organisationId))
-      .returning();
-    return updated;
+  async updateOrganisationProfile(organisationId, updatePayload, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(organisations)
+        .set(updatePayload)
+        .where(eq(organisations.id, organisationId))
+        .returning();
+      if (updated && onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
   async getDashboardSnapshot(organisationId) {
     const [allAssets, allCategories, allBranches, allDepartments, recentEvents] = await Promise.all([
@@ -668,16 +705,21 @@ export const defaultApiDeps: ApiRouterDeps = {
     ]);
     return { branches: branchRows, buildings: buildingRows, departments: departmentRows };
   },
-  async createBranchInOrg(organisationId, data) {
-    const [created] = await db
-      .insert(branches)
-      .values({
-        ...data,
-        code: data.code.toUpperCase(),
-        organisationId,
-      })
-      .returning();
-    return created;
+  async createBranchInOrg(organisationId, data, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(branches)
+        .values({
+          ...data,
+          code: data.code.toUpperCase(),
+          organisationId,
+        })
+        .returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, created);
+      }
+      return created;
+    });
   },
   async deleteBranchInOrg(organisationId, branchId, onAuditInTx) {
     return db.transaction(async (tx) => {
@@ -689,33 +731,35 @@ export const defaultApiDeps: ApiRouterDeps = {
         .limit(1);
       if (!existing) return null;
 
-      const [childBuilding, childDept, refAsset, refCampaign] = await Promise.all([
+      const [[bldRow], [deptRow], [assetRow], [campRow]] = await Promise.all([
         tx
-          .select({ id: buildings.id })
+          .select({ total: count() })
           .from(buildings)
-          .where(and(eq(buildings.organisationId, organisationId), eq(buildings.branchId, branchId)))
-          .limit(1),
+          .where(and(eq(buildings.organisationId, organisationId), eq(buildings.branchId, branchId))),
         tx
-          .select({ id: departments.id })
+          .select({ total: count() })
           .from(departments)
-          .where(and(eq(departments.organisationId, organisationId), eq(departments.branchId, branchId)))
-          .limit(1),
+          .where(and(eq(departments.organisationId, organisationId), eq(departments.branchId, branchId))),
         tx
-          .select({ id: assets.id })
+          .select({ total: count() })
           .from(assets)
-          .where(and(eq(assets.organisationId, organisationId), eq(assets.branchId, branchId)))
-          .limit(1),
+          .where(and(eq(assets.organisationId, organisationId), eq(assets.branchId, branchId))),
         tx
-          .select({ id: auditCampaigns.id })
+          .select({ total: count() })
           .from(auditCampaigns)
-          .where(and(eq(auditCampaigns.organisationId, organisationId), eq(auditCampaigns.branchId, branchId)))
-          .limit(1),
+          .where(and(eq(auditCampaigns.organisationId, organisationId), eq(auditCampaigns.branchId, branchId))),
       ]);
 
-      if (childBuilding[0] || childDept[0] || refAsset[0] || refCampaign[0]) {
+      const buildingsCount = Number(bldRow?.total ?? 0);
+      const departmentsCount = Number(deptRow?.total ?? 0);
+      const assetsCount = Number(assetRow?.total ?? 0);
+      const campaignsCount = Number(campRow?.total ?? 0);
+
+      if (buildingsCount > 0 || departmentsCount > 0 || assetsCount > 0 || campaignsCount > 0) {
         throw new TenantOwnershipError(
           409,
-          'Cannot delete branch while buildings, departments, assets, or audit campaigns reference it.'
+          `Cannot delete branch while ${buildingsCount} building(s), ${departmentsCount} department(s), ${assetsCount} asset(s), and ${campaignsCount} audit campaign(s) reference it.`,
+          { buildingsCount, departmentsCount, assetsCount, campaignsCount }
         );
       }
 
@@ -729,16 +773,21 @@ export const defaultApiDeps: ApiRouterDeps = {
       return deleted ?? null;
     });
   },
-  async createBuildingInOrg(organisationId, data) {
-    const [created] = await db
-      .insert(buildings)
-      .values({
-        ...data,
-        code: data.code.toUpperCase(),
-        organisationId,
-      })
-      .returning();
-    return created;
+  async createBuildingInOrg(organisationId, data, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(buildings)
+        .values({
+          ...data,
+          code: data.code.toUpperCase(),
+          organisationId,
+        })
+        .returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, created);
+      }
+      return created;
+    });
   },
   async deleteBuildingInOrg(organisationId, buildingId, onAuditInTx) {
     return db.transaction(async (tx) => {
@@ -750,15 +799,16 @@ export const defaultApiDeps: ApiRouterDeps = {
         .limit(1);
       if (!existing) return null;
 
-      const [refAsset] = await tx
-        .select({ id: assets.id })
+      const [assetRow] = await tx
+        .select({ total: count() })
         .from(assets)
-        .where(and(eq(assets.organisationId, organisationId), eq(assets.buildingId, buildingId)))
-        .limit(1);
-      if (refAsset) {
+        .where(and(eq(assets.organisationId, organisationId), eq(assets.buildingId, buildingId)));
+      const assetsCount = Number(assetRow?.total ?? 0);
+      if (assetsCount > 0) {
         throw new TenantOwnershipError(
           409,
-          'Cannot delete building while assets are located in it.'
+          `Cannot delete building while ${assetsCount} asset(s) are located in it.`,
+          { assetsCount }
         );
       }
 
@@ -772,17 +822,22 @@ export const defaultApiDeps: ApiRouterDeps = {
       return deleted ?? null;
     });
   },
-  async createDepartmentInOrg(organisationId, data) {
-    const [created] = await db
-      .insert(departments)
-      .values({
-        ...data,
-        branchId: data.branchId ?? null,
-        code: data.code.toUpperCase(),
-        organisationId,
-      })
-      .returning();
-    return created;
+  async createDepartmentInOrg(organisationId, data, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(departments)
+        .values({
+          ...data,
+          branchId: data.branchId ?? null,
+          code: data.code.toUpperCase(),
+          organisationId,
+        })
+        .returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, created);
+      }
+      return created;
+    });
   },
   async deleteDepartmentInOrg(organisationId, deptId, onAuditInTx) {
     return db.transaction(async (tx) => {
@@ -794,48 +849,50 @@ export const defaultApiDeps: ApiRouterDeps = {
         .limit(1);
       if (!existing) return null;
 
-      const [refAsset, refAssign, refMember, refCampaign] = await Promise.all([
+      const [[assetRow], [assignRow], [memberRow], [campRow]] = await Promise.all([
         tx
-          .select({ id: assets.id })
+          .select({ total: count() })
           .from(assets)
-          .where(and(eq(assets.organisationId, organisationId), eq(assets.departmentId, deptId)))
-          .limit(1),
+          .where(and(eq(assets.organisationId, organisationId), eq(assets.departmentId, deptId))),
         tx
-          .select({ id: assetAssignments.id })
+          .select({ total: count() })
           .from(assetAssignments)
           .where(
             and(
               eq(assetAssignments.organisationId, organisationId),
               eq(assetAssignments.custodianDepartmentId, deptId)
             )
-          )
-          .limit(1),
+          ),
         tx
-          .select({ id: organisationMemberships.id })
+          .select({ total: count() })
           .from(organisationMemberships)
           .where(
             and(
               eq(organisationMemberships.organisationId, organisationId),
               eq(organisationMemberships.departmentId, deptId)
             )
-          )
-          .limit(1),
+          ),
         tx
-          .select({ id: auditCampaigns.id })
+          .select({ total: count() })
           .from(auditCampaigns)
           .where(
             and(
               eq(auditCampaigns.organisationId, organisationId),
               eq(auditCampaigns.departmentId, deptId)
             )
-          )
-          .limit(1),
+          ),
       ]);
 
-      if (refAsset[0] || refAssign[0] || refMember[0] || refCampaign[0]) {
+      const assetsCount = Number(assetRow?.total ?? 0);
+      const assignmentsCount = Number(assignRow?.total ?? 0);
+      const membersCount = Number(memberRow?.total ?? 0);
+      const campaignsCount = Number(campRow?.total ?? 0);
+
+      if (assetsCount > 0 || assignmentsCount > 0 || membersCount > 0 || campaignsCount > 0) {
         throw new TenantOwnershipError(
           409,
-          'Cannot delete department while assets, assignments, members, or audit campaigns reference it.'
+          `Cannot delete department while ${assetsCount} asset(s), ${assignmentsCount} assignment(s), ${membersCount} member(s), and ${campaignsCount} audit campaign(s) reference it.`,
+          { assetsCount, assignmentsCount, membersCount, campaignsCount }
         );
       }
 
@@ -856,16 +913,21 @@ export const defaultApiDeps: ApiRouterDeps = {
       .where(eq(assetCategories.organisationId, organisationId))
       .orderBy(assetCategories.name);
   },
-  async createCategoryInOrg(organisationId, data) {
-    const [created] = await db
-      .insert(assetCategories)
-      .values({
-        ...data,
-        code: data.code.toUpperCase(),
-        organisationId,
-      })
-      .returning();
-    return created;
+  async createCategoryInOrg(organisationId, data, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(assetCategories)
+        .values({
+          ...data,
+          code: data.code.toUpperCase(),
+          organisationId,
+        })
+        .returning();
+      if (onAuditInTx) {
+        await onAuditInTx(tx, created);
+      }
+      return created;
+    });
   },
   async deleteCategoryInOrg(organisationId, categoryId, onAuditInTx) {
     return db.transaction(async (tx) => {
@@ -1107,17 +1169,34 @@ apiRouter.patch(
       if (parsed.data.assetIdPrefix) {
         updatePayload.assetIdPrefix = parsed.data.assetIdPrefix.toUpperCase();
       }
-      const updated = await deps.updateOrganisationProfile(orgId, updatePayload);
-
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'organisation.updated',
-        entityType: 'organisation',
-        entityId: String(orgId),
-        summary: `Updated organisation profile for "${updated.name}"`,
+      let auditedInTx = false;
+      const updated = await deps.updateOrganisationProfile(orgId, updatePayload, async (tx, row) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(
+          {
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'organisation.updated',
+            entityType: 'organisation',
+            entityId: String(orgId),
+            summary: `Updated organisation profile for "${row.name}"`,
+          },
+          tx
+        );
       });
+
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'organisation.updated',
+          entityType: 'organisation',
+          entityId: String(orgId),
+          summary: `Updated organisation profile for "${updated.name}"`,
+        });
+      }
 
       res.json({ organisation: updated });
     } catch (error: any) {
@@ -1244,17 +1323,34 @@ apiRouter.post(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const created = await deps.createBranchInOrg(orgId, parsed.data);
-
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'branch.created',
-        entityType: 'branch',
-        entityId: String(created.id),
-        summary: `Added branch "${created.name}" (${created.code})`,
+      let auditedInTx = false;
+      const created = await deps.createBranchInOrg(orgId, parsed.data, async (tx, row) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(
+          {
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'branch.created',
+            entityType: 'branch',
+            entityId: String(row.id),
+            summary: `Added branch "${row.name}" (${row.code})`,
+          },
+          tx
+        );
       });
+
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'branch.created',
+          entityType: 'branch',
+          entityId: String(created.id),
+          summary: `Added branch "${created.name}" (${created.code})`,
+        });
+      }
 
       res.status(201).json({ branch: created });
     } catch (error: any) {
@@ -1337,17 +1433,34 @@ apiRouter.post(
     try {
       const orgId = req.orgContext!.organisation.id;
       const branch = await deps.assertBranchInOrg(orgId, parsed.data.branchId);
-      const created = await deps.createBuildingInOrg(orgId, parsed.data);
-
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'building.created',
-        entityType: 'building',
-        entityId: String(created.id),
-        summary: `Added building "${created.name}" (${created.code}) under ${branch.name}`,
+      let auditedInTx = false;
+      const created = await deps.createBuildingInOrg(orgId, parsed.data, async (tx, row) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(
+          {
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'building.created',
+            entityType: 'building',
+            entityId: String(row.id),
+            summary: `Added building "${row.name}" (${row.code}) under ${branch.name}`,
+          },
+          tx
+        );
       });
+
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'building.created',
+          entityType: 'building',
+          entityId: String(created.id),
+          summary: `Added building "${created.name}" (${created.code}) under ${branch.name}`,
+        });
+      }
 
       res.status(201).json({ building: created });
     } catch (error: any) {
@@ -1430,17 +1543,34 @@ apiRouter.post(
         await deps.assertBranchInOrg(orgId, parsed.data.branchId);
       }
 
-      const created = await deps.createDepartmentInOrg(orgId, parsed.data);
-
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'department.created',
-        entityType: 'department',
-        entityId: String(created.id),
-        summary: `Created department "${created.name}" (${created.code})`,
+      let auditedInTx = false;
+      const created = await deps.createDepartmentInOrg(orgId, parsed.data, async (tx, row) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(
+          {
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'department.created',
+            entityType: 'department',
+            entityId: String(row.id),
+            summary: `Created department "${row.name}" (${row.code})`,
+          },
+          tx
+        );
       });
+
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'department.created',
+          entityType: 'department',
+          entityId: String(created.id),
+          summary: `Created department "${created.name}" (${created.code})`,
+        });
+      }
 
       res.status(201).json({ department: created });
     } catch (error: any) {
@@ -1535,17 +1665,34 @@ apiRouter.post(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const created = await deps.createCategoryInOrg(orgId, parsed.data);
-
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'category.created',
-        entityType: 'asset_category',
-        entityId: String(created.id),
-        summary: `Added asset category "${created.name}" (${created.code})`,
+      let auditedInTx = false;
+      const created = await deps.createCategoryInOrg(orgId, parsed.data, async (tx, row) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(
+          {
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'category.created',
+            entityType: 'asset_category',
+            entityId: String(row.id),
+            summary: `Added asset category "${row.name}" (${row.code})`,
+          },
+          tx
+        );
       });
+
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'category.created',
+          entityType: 'asset_category',
+          entityId: String(created.id),
+          summary: `Added asset category "${created.name}" (${created.code})`,
+        });
+      }
 
       res.status(201).json({ category: created });
     } catch (error: any) {
@@ -1684,13 +1831,17 @@ apiRouter.post(
 
       const assetCode = parsed.data.assetCode
         ? parsed.data.assetCode.toUpperCase()
-        : await deps.generateNextAssetCode(orgId, org.assetIdPrefix, branchCode);
+        : overrides.generateNextAssetCode
+          ? await deps.generateNextAssetCode(orgId, org.assetIdPrefix, branchCode)
+          : '';
       const qrToken = crypto.randomUUID();
 
       let auditedInTx = false;
       const created = await deps.createAssetInOrg({
         organisationId: orgId,
         assetCode,
+        assetIdPrefix: org.assetIdPrefix,
+        branchCode,
         qrToken,
         name: parsed.data.name,
         categoryId: parsed.data.categoryId,
@@ -2170,25 +2321,45 @@ apiRouter.post(
 
       const normalizedEmail = parsed.data.email.toLowerCase();
 
-      const member = await deps.insertMemberInOrg({
-        organisationId: orgId,
-        invitedEmail: normalizedEmail,
-        fullName: parsed.data.fullName,
-        role: parsed.data.role,
-        branchId,
-        departmentId,
-        status: 'invited',
-      });
+      let auditedInTx = false;
+      const member = await deps.insertMemberInOrg(
+        {
+          organisationId: orgId,
+          invitedEmail: normalizedEmail,
+          fullName: parsed.data.fullName,
+          role: parsed.data.role,
+          branchId,
+          departmentId,
+          status: 'invited',
+        },
+        async (tx, row) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'member.invited',
+              entityType: 'membership',
+              entityId: String(row.id),
+              summary: `Provisioned access for ${normalizedEmail} with role "${parsed.data.role}"`,
+            },
+            tx
+          );
+        }
+      );
 
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'member.invited',
-        entityType: 'membership',
-        entityId: String(member.id),
-        summary: `Provisioned access for ${normalizedEmail} with role "${parsed.data.role}"`,
-      });
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'member.invited',
+          entityType: 'membership',
+          entityId: String(member.id),
+          summary: `Provisioned access for ${normalizedEmail} with role "${parsed.data.role}"`,
+        });
+      }
 
       res.status(201).json({ member });
     } catch (error: any) {
@@ -2266,21 +2437,38 @@ apiRouter.patch(
       if (data.departmentId !== undefined) updates.departmentId = data.departmentId;
       if (data.status !== undefined) updates.status = data.status;
 
-      const updated = await deps.updateMemberInOrg(orgId, membershipId, updates);
+      let auditedInTx = false;
+      const updated = await deps.updateMemberInOrg(orgId, membershipId, updates, async (tx, row) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(
+          {
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'member.updated',
+            entityType: 'membership',
+            entityId: String(membershipId),
+            summary: `Updated role/status for ${row.invitedEmail} (${row.role}, ${row.status})`,
+          },
+          tx
+        );
+      });
       if (!updated) {
         res.status(404).json({ error: 'Member not found.' });
         return;
       }
 
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'member.updated',
-        entityType: 'membership',
-        entityId: String(membershipId),
-        summary: `Updated role/status for ${updated.invitedEmail} (${updated.role}, ${updated.status})`,
-      });
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'member.updated',
+          entityType: 'membership',
+          entityId: String(membershipId),
+          summary: `Updated role/status for ${updated.invitedEmail} (${updated.role}, ${updated.status})`,
+        });
+      }
 
       res.json({ member: updated });
     } catch (error) {

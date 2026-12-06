@@ -1285,5 +1285,50 @@ export const backgroundJobs = pgTable(
   (table) => [index('background_jobs_created_idx').on(table.createdAt)]
 );
 
+export const platformAuditLogs = pgTable(
+  'platform_audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    actorUserId: integer('actor_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    actorEmail: text('actor_email').notNull().default(''),
+    action: text('action').notNull(),
+    targetOrganisationId: integer('target_organisation_id').references(() => organisations.id, {
+      onDelete: 'set null',
+    }),
+    targetEntityType: text('target_entity_type').notNull().default(''),
+    targetEntityId: text('target_entity_id').notNull().default(''),
+    reason: text('reason').notNull().default(''),
+    summary: text('summary').notNull(),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('platform_audit_logs_created_idx').on(table.createdAt),
+    index('platform_audit_logs_org_created_idx').on(table.targetOrganisationId, table.createdAt),
+  ]
+);
 
-
+export const platformSupportSessions = pgTable(
+  'platform_support_sessions',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    adminUserId: integer('admin_user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    adminEmail: text('admin_email').notNull(),
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('active'), // active | ended | expired
+    expiresAt: timestamp('expires_at').notNull(),
+    endedAt: timestamp('ended_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('platform_support_sessions_org_status_idx').on(table.organisationId, table.status),
+    index('platform_support_sessions_admin_status_idx').on(table.adminUserId, table.status),
+  ]
+);

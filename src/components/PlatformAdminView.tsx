@@ -8,13 +8,14 @@ import {
   CheckCircle2,
   CreditCard,
   Database,
+  FileText,
   Globe,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Package,
   Play,
-  Plus,
   RefreshCw,
   Server,
   ShieldCheck,
@@ -26,7 +27,9 @@ import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { resolvePlatformBackSection } from '../lib/navigation';
 import { BackButton } from './BackButton';
+import { IctBackground } from './IctBackground';
 import type {
+  PlatformAuditLogRecord,
   PlatformCommandSection,
   PlatformInfrastructurePayload,
   PlatformIntegrationsPayload,
@@ -34,14 +37,18 @@ import type {
   PlatformOrganisationSummary,
   PlatformOverviewPayload,
   PlatformSecurityPayload,
+  PlatformSupportInspectionPayload,
+  PlatformSupportSessionRecord,
   PlatformUsersPayload,
 } from '../types/client';
 import {
   OrganisationsSection,
+  PlatformAuditLogsSection,
   SecurityAuditSection,
   SubscriptionsSection,
   UsersAccessSection,
 } from './platform/PlatformGovernanceViews';
+import type { CreatePlatformOrgInput } from './platform/PlatformGovernanceViews';
 import {
   BackgroundJobsSection,
   GlobalConfigSection,
@@ -59,9 +66,8 @@ import {
 } from './platform/PlatformVisuals';
 
 interface Props {
-  onOpenNewOrgModal?: () => void;
   onExitPlatformShell?: () => void;
-  onInspectOrgWorkspace?: (orgId: number) => void;
+  onRequireReauth?: () => void;
   hasOrgMemberships?: boolean;
 }
 
@@ -85,6 +91,7 @@ const NAV_GROUPS: Array<{
   {
     heading: 'Security & Operations',
     items: [
+      { id: 'audit_logs', label: 'Platform Audit Log', icon: FileText },
       { id: 'security', label: 'Security & Audit Centre', icon: ShieldCheck },
       { id: 'infrastructure', label: 'Infrastructure & DB Health', icon: Database },
       { id: 'jobs', label: 'Background Jobs', icon: Play },
@@ -107,7 +114,7 @@ const SECTION_META: Record<PlatformCommandSection, { title: string; subtitle: st
   },
   organisations: {
     title: 'Organisation Management',
-    subtitle: 'Tenant directory, lifecycle suspension controls, quota overrides, and operational posture.',
+    subtitle: 'Provision tenants, apply lifecycle holds or deletions, manage quotas, and open read-only Support Access.',
   },
   subscriptions: {
     title: 'Subscription & Plan Management',
@@ -115,7 +122,11 @@ const SECTION_META: Record<PlatformCommandSection, { title: string; subtitle: st
   },
   users: {
     title: 'Platform Users & Access',
-    subtitle: 'Global identity directory, organisation role bindings, and Platform Super Administrator privileges.',
+    subtitle: 'Global identity directory, organisation role bindings, and sole Platform Super Administrator ownership.',
+  },
+  audit_logs: {
+    title: 'Platform Audit Log',
+    subtitle: 'Immutable ledger of platform console sign-ins, tenant lifecycle actions, and Support Access sessions.',
   },
   security: {
     title: 'Security & Audit Centre',
@@ -144,10 +155,9 @@ const SECTION_META: Record<PlatformCommandSection, { title: string; subtitle: st
 };
 
 export const PlatformAdminView: React.FC<Props> = ({
-  onOpenNewOrgModal,
   onExitPlatformShell,
-  onInspectOrgWorkspace,
-  hasOrgMemberships = true,
+  onRequireReauth,
+  hasOrgMemberships = false,
 }) => {
   const { authUser, getToken, refreshSession, signOutUser } = useAuth();
   const [section, setSection] = useState<PlatformCommandSection>('overview');
@@ -156,6 +166,10 @@ export const PlatformAdminView: React.FC<Props> = ({
 
   const [overview, setOverview] = useState<PlatformOverviewPayload | null>(null);
   const [organisations, setOrganisations] = useState<PlatformOrganisationSummary[]>([]);
+  const [supportSessions, setSupportSessions] = useState<PlatformSupportSessionRecord[]>([]);
+  const [activeSupportInspection, setActiveSupportInspection] =
+    useState<PlatformSupportInspectionPayload | null>(null);
+  const [platformAuditLogs, setPlatformAuditLogs] = useState<PlatformAuditLogRecord[]>([]);
   const [usersData, setUsersData] = useState<PlatformUsersPayload | null>(null);
   const [securityData, setSecurityData] = useState<PlatformSecurityPayload | null>(null);
   const [infraData, setInfraData] = useState<PlatformInfrastructurePayload | null>(null);
@@ -180,6 +194,16 @@ export const PlatformAdminView: React.FC<Props> = ({
     webhookUrl: '',
   });
 
+  const handleActionError = useCallback(
+    (err: any, fallbackMessage: string) => {
+      if (err?.code === 'REAUTH_REQUIRED' && onRequireReauth) {
+        onRequireReauth();
+      }
+      setError(err?.message || fallbackMessage);
+    },
+    [onRequireReauth]
+  );
+
   const loadCore = useCallback(async () => {
     if (!authUser?.isPlatformSuperAdmin) {
       setLoadingCore(false);
@@ -189,14 +213,18 @@ export const PlatformAdminView: React.FC<Props> = ({
     setError(null);
     try {
       const token = await getToken();
-      const [ov, orgList] = await Promise.all([
+      const [ov, orgList, supRes] = await Promise.all([
         apiRequest<PlatformOverviewPayload>('/api/platform/overview', { token }),
         apiRequest<{ organisations: PlatformOrganisationSummary[] }>('/api/platform/organisations', {
           token,
         }),
+        apiRequest<{ sessions: PlatformSupportSessionRecord[] }>('/api/platform/support-access', {
+          token,
+        }).catch(() => ({ sessions: [] })),
       ]);
       setOverview(ov);
       setOrganisations(orgList.organisations);
+      setSupportSessions(supRes.sessions);
       setSettingsForm({
         maintenanceMode: ov.settings.maintenanceMode,
         allowPublicOrgRegistration: ov.settings.allowPublicOrgRegistration,
@@ -206,16 +234,20 @@ export const PlatformAdminView: React.FC<Props> = ({
         webhookUrl: ov.settings.webhookUrl || '',
       });
     } catch (err: any) {
-      setError(err?.message || 'Failed to load platform command telemetry.');
+      handleActionError(err, 'Failed to load platform command telemetry.');
     } finally {
       setLoadingCore(false);
     }
-  }, [authUser?.isPlatformSuperAdmin, getToken]);
+  }, [authUser?.isPlatformSuperAdmin, getToken, handleActionError]);
 
   const loadSectionData = useCallback(
     async (target: PlatformCommandSection) => {
       if (!authUser?.isPlatformSuperAdmin) return;
-      if (!['users', 'security', 'infrastructure', 'integrations', 'notifications'].includes(target)) {
+      if (
+        !['users', 'audit_logs', 'security', 'infrastructure', 'integrations', 'notifications'].includes(
+          target
+        )
+      ) {
         return;
       }
       setLoadingSection(true);
@@ -224,6 +256,12 @@ export const PlatformAdminView: React.FC<Props> = ({
         const token = await getToken();
         if (target === 'users') {
           setUsersData(await apiRequest<PlatformUsersPayload>('/api/platform/users', { token }));
+        } else if (target === 'audit_logs') {
+          const res = await apiRequest<{ auditLogs: PlatformAuditLogRecord[] }>(
+            '/api/platform/audit-logs',
+            { token }
+          );
+          setPlatformAuditLogs(res.auditLogs);
         } else if (target === 'security') {
           setSecurityData(
             await apiRequest<PlatformSecurityPayload>('/api/platform/security', { token })
@@ -246,12 +284,12 @@ export const PlatformAdminView: React.FC<Props> = ({
           );
         }
       } catch (err: any) {
-        setError(err?.message || `Failed to load ${SECTION_META[target].title.toLowerCase()}.`);
+        handleActionError(err, `Failed to load ${SECTION_META[target].title.toLowerCase()}.`);
       } finally {
         setLoadingSection(false);
       }
     },
-    [authUser?.isPlatformSuperAdmin, getToken]
+    [authUser?.isPlatformSuperAdmin, getToken, handleActionError]
   );
 
   useEffect(() => {
@@ -275,6 +313,7 @@ export const PlatformAdminView: React.FC<Props> = ({
     orgId: number,
     payload: {
       status: string;
+      reason: string;
       suspensionReason: string;
       subscriptionPlan: string;
       maxAssetsLimit: number | null;
@@ -294,7 +333,124 @@ export const PlatformAdminView: React.FC<Props> = ({
       await Promise.all([loadCore(), refreshSession()]);
       return true;
     } catch (err: any) {
-      setError(err?.message || 'Failed to update organisation settings.');
+      handleActionError(err, 'Failed to update organisation settings.');
+      return false;
+    }
+  };
+
+  const handleCreateOrganisation = async (payload: CreatePlatformOrgInput): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      const res = await apiRequest<{
+        organisation: { name: string };
+        invitedAdminEmail: string | null;
+      }>('/api/platform/organisations', {
+        method: 'POST',
+        token,
+        body: payload,
+      });
+      setMessage(
+        `Provisioned organisation "${res.organisation.name}"${
+          res.invitedAdminEmail ? ` and invited ${res.invitedAdminEmail}` : ''
+        }.`
+      );
+      await loadCore();
+      return true;
+    } catch (err: any) {
+      handleActionError(err, 'Failed to create organisation.');
+      return false;
+    }
+  };
+
+  const handleDeleteOrganisation = async (
+    orgId: number,
+    payload: { confirmName: string; reason: string }
+  ): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      const res = await apiRequest<{ name: string }>(`/api/platform/organisations/${orgId}`, {
+        method: 'DELETE',
+        token,
+        body: payload,
+      });
+      setMessage(`Permanently deleted organisation "${res.name}".`);
+      await Promise.all([loadCore(), refreshSession()]);
+      return true;
+    } catch (err: any) {
+      handleActionError(err, 'Failed to delete organisation.');
+      return false;
+    }
+  };
+
+  const handleStartSupportSession = async (payload: {
+    organisationId: number;
+    reason: string;
+    durationMinutes: number;
+  }): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      const started = await apiRequest<{
+        session: PlatformSupportSessionRecord;
+        organisation: { name: string };
+      }>('/api/platform/support-access/start', {
+        method: 'POST',
+        token,
+        body: payload,
+      });
+      const snapshot = await apiRequest<PlatformSupportInspectionPayload>(
+        `/api/platform/support-access/${started.session.id}/organisation`,
+        { token }
+      );
+      setActiveSupportInspection(snapshot);
+      setMessage(`Started Support Access session #${started.session.id} for ${started.organisation.name}.`);
+      await loadCore();
+      return true;
+    } catch (err: any) {
+      handleActionError(err, 'Failed to open Support Access session.');
+      return false;
+    }
+  };
+
+  const handleInspectSupportSession = async (sessionId: number): Promise<boolean> => {
+    setError(null);
+    try {
+      const token = await getToken();
+      const snapshot = await apiRequest<PlatformSupportInspectionPayload>(
+        `/api/platform/support-access/${sessionId}/organisation`,
+        { token }
+      );
+      setActiveSupportInspection(snapshot);
+      return true;
+    } catch (err: any) {
+      handleActionError(err, 'Failed to inspect Support Access session.');
+      await loadCore();
+      return false;
+    }
+  };
+
+  const handleEndSupportSession = async (sessionId: number): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      await apiRequest(`/api/platform/support-access/${sessionId}/end`, {
+        method: 'POST',
+        token,
+      });
+      if (activeSupportInspection?.session.id === sessionId) {
+        setActiveSupportInspection(null);
+      }
+      setMessage(`Closed Support Access session #${sessionId}.`);
+      await loadCore();
+      return true;
+    } catch (err: any) {
+      handleActionError(err, 'Failed to end Support Access session.');
       return false;
     }
   };
@@ -312,7 +468,7 @@ export const PlatformAdminView: React.FC<Props> = ({
       setMessage(`Updated subscription plan to ${subscriptionPlan}.`);
       await Promise.all([loadCore(), refreshSession()]);
     } catch (err: any) {
-      setError(err?.message || 'Failed to update subscription tier.');
+      handleActionError(err, 'Failed to update subscription tier.');
     }
   };
 
@@ -335,7 +491,7 @@ export const PlatformAdminView: React.FC<Props> = ({
       onExitPlatformShell?.();
       return true;
     } catch (err: any) {
-      setError(err?.message || 'Failed to complete platform ownership transfer.');
+      handleActionError(err, 'Failed to complete platform ownership transfer.');
       return false;
     }
   };
@@ -355,7 +511,7 @@ export const PlatformAdminView: React.FC<Props> = ({
       setMessage('Global platform configuration saved.');
       await Promise.all([loadCore(), refreshSession()]);
     } catch (err: any) {
-      setError(err?.message || 'Failed to save global configuration.');
+      handleActionError(err, 'Failed to save global configuration.');
     } finally {
       setSavingSettings(false);
     }
@@ -375,7 +531,7 @@ export const PlatformAdminView: React.FC<Props> = ({
       setMessage(res.job?.summary || 'Background job executed.');
       await Promise.all([loadCore(), loadSectionData(section)]);
     } catch (err: any) {
-      setError(err?.message || 'Failed to run platform job.');
+      handleActionError(err, 'Failed to run platform job.');
     } finally {
       setRunningJob(false);
     }
@@ -401,7 +557,7 @@ export const PlatformAdminView: React.FC<Props> = ({
       await loadSectionData('notifications');
       return true;
     } catch (err: any) {
-      setError(err?.message || 'Failed to dispatch broadcast.');
+      handleActionError(err, 'Failed to dispatch broadcast.');
       return false;
     }
   };
@@ -425,101 +581,104 @@ export const PlatformAdminView: React.FC<Props> = ({
   };
 
   const commandRail = (
-    <div className="flex flex-col h-full bg-[#081221] border-r border-slate-800/90 text-slate-200 select-none">
-      {/* Brand */}
-      <div className="px-5 h-16 flex items-center justify-between border-b border-slate-800/90 shrink-0">
-        <div>
-          <div className="text-sm font-bold tracking-wider text-white font-display flex items-center gap-2">
-            <span className="w-2 h-2 rounded-xs bg-teal-400 inline-block" />
-            <span>ASETRA</span>
+    <div className="relative overflow-hidden flex flex-col h-full bg-[#081221] border-r border-slate-800/90 text-slate-200 select-none">
+      <IctBackground variant="subtle" tone="dark" />
+      <div className="relative z-10 flex flex-col h-full">
+        {/* Brand */}
+        <div className="px-5 h-16 flex items-center justify-between border-b border-slate-800/90 shrink-0">
+          <div>
+            <div className="text-sm font-bold tracking-wider text-white font-display flex items-center gap-2">
+              <span className="w-2 h-2 rounded-xs bg-teal-400 inline-block" />
+              <span>ASETRA</span>
+            </div>
+            <div className="text-[11px] text-cyan-300 font-medium mt-0.5">
+              Platform Console
+            </div>
           </div>
-          <div className="text-[11px] text-cyan-300 font-medium mt-0.5">
-            Single-Owner Control Centre
-          </div>
+          <button
+            type="button"
+            onClick={() => setMobileRailOpen(false)}
+            aria-label="Close platform navigation"
+            className="lg:hidden p-1.5 text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setMobileRailOpen(false)}
-          aria-label="Close platform navigation"
-          className="lg:hidden p-1.5 text-slate-400 hover:text-white cursor-pointer"
-        >
-          <X className="w-5 h-5" />
-        </button>
-      </div>
 
-      {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-        {NAV_GROUPS.map((group) => (
-          <div key={group.heading}>
-            <div className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              {group.heading}
+        {/* Navigation */}
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.heading}>
+              <div className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {group.heading}
+              </div>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = section === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateSection(item.id)}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
+                          : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
+                      }`}
+                    >
+                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-300' : 'text-slate-400'}`} />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="space-y-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const active = section === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => navigateSection(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
-                        : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
-                    }`}
-                  >
-                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-300' : 'text-slate-400'}`} />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-      </nav>
+          ))}
+        </nav>
 
-      {/* Bottom Workspace Return & Identity */}
-      <div className="p-3 border-t border-slate-800/90 space-y-2.5 shrink-0">
-        {onExitPlatformShell && hasOrgMemberships && (
-          <button
-            type="button"
-            onClick={onExitPlatformShell}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md cursor-pointer transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5 text-cyan-300" />
-            <span>Switch to Org Workspace</span>
-          </button>
-        )}
-
-        <div className="flex items-center gap-2.5 px-1 pt-1">
-          {authUser.avatarUrl ? (
-            <img
-              src={authUser.avatarUrl}
-              alt={authUser.fullName}
-              referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded object-cover border border-slate-700 shrink-0"
-            />
-          ) : (
-            <div className="w-8 h-8 rounded bg-teal-500/20 border border-teal-500/30 text-teal-300 text-xs font-semibold flex items-center justify-center shrink-0">
-              {(authUser.fullName || authUser.email).slice(0, 2).toUpperCase()}
-            </div>
+        {/* Bottom Identity & Sign Out */}
+        <div className="p-3 border-t border-slate-800/90 space-y-2.5 shrink-0">
+          {onExitPlatformShell && hasOrgMemberships && (
+            <button
+              type="button"
+              onClick={onExitPlatformShell}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md cursor-pointer transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-cyan-300" />
+              <span>Return to Application</span>
+            </button>
           )}
-          <div className="min-w-0 flex-1">
-            <div className="text-xs font-medium text-white truncate">
-              {authUser.fullName || authUser.email}
+
+          <div className="flex items-center gap-2.5 px-1 pt-1">
+            {authUser.avatarUrl ? (
+              <img
+                src={authUser.avatarUrl}
+                alt={authUser.fullName}
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded object-cover border border-slate-700 shrink-0"
+              />
+            ) : (
+              <div className="w-8 h-8 rounded bg-teal-500/20 border border-teal-500/30 text-teal-300 text-xs font-semibold flex items-center justify-center shrink-0">
+                {(authUser.fullName || authUser.email).slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-medium text-white truncate">
+                {authUser.fullName || authUser.email}
+              </div>
+              <div className="text-[11px] text-cyan-300 truncate">Sole Platform Owner (1/1)</div>
             </div>
-            <div className="text-[11px] text-cyan-300 truncate">Sole Platform Owner (1/1)</div>
+            <button
+              type="button"
+              onClick={signOutUser}
+              title="Sign Out"
+              aria-label="Sign Out"
+              className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-white/5 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={signOutUser}
-            title="Sign Out"
-            aria-label="Sign Out"
-            className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-white/5 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
         </div>
       </div>
     </div>
@@ -544,73 +703,74 @@ export const PlatformAdminView: React.FC<Props> = ({
 
       {/* Main Command Canvas */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-[#081221]/95 backdrop-blur-xs border-b border-slate-800/90 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileRailOpen(true)}
-              aria-label="Open platform navigation"
-              className="lg:hidden p-2 text-slate-300 hover:text-white rounded-md hover:bg-white/5 cursor-pointer"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <span className="font-mono text-cyan-300 hidden sm:inline">Sole-Owner Control Centre</span>
-                <span className="hidden sm:inline text-slate-600">/</span>
-                <span className="font-semibold text-white text-sm truncate">{meta.title}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            {overview && (
-              <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded bg-[#0C182B] border border-slate-800 text-[11px] font-mono tabular-nums text-slate-300">
-                <span>
-                  PG{' '}
-                  <strong
-                    className={
-                      overview.health.databaseStatus === 'healthy' ? 'text-emerald-300' : 'text-rose-300'
-                    }
-                  >
-                    {overview.health.databaseStatus === 'healthy' ? 'OK' : 'DEGRADED'}
-                  </strong>{' '}
-                  ({overview.health.databaseLatencyMs}ms)
-                </span>
-                <span className="text-slate-700">|</span>
-                <span>
-                  API{' '}
-                  <strong className="text-cyan-300">
-                    {overview.apiTelemetry?.availabilityPercent != null
-                      ? `${overview.apiTelemetry.availabilityPercent}%`
-                      : 'Active'}
-                  </strong>
-                </span>
-              </div>
-            )}
-
-            {onOpenNewOrgModal && (
+        <header className="relative overflow-hidden h-16 bg-[#081221]/95 backdrop-blur-xs border-b border-slate-800/90 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
+          <IctBackground variant="subtle" tone="dark" />
+          <div className="relative z-10 flex items-center justify-between gap-4 w-full">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
-                onClick={onOpenNewOrgModal}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md cursor-pointer whitespace-nowrap"
+                onClick={() => setMobileRailOpen(true)}
+                aria-label="Open platform navigation"
+                className="lg:hidden p-2 text-slate-300 hover:text-white rounded-md hover:bg-white/5 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Onboard Org</span>
+                <Menu className="w-5 h-5" />
               </button>
-            )}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <span className="font-mono text-cyan-300 hidden sm:inline">Platform Console</span>
+                  <span className="hidden sm:inline text-slate-600">/</span>
+                  <span className="font-semibold text-white text-sm truncate">{meta.title}</span>
+                </div>
+              </div>
+            </div>
 
-            <button
-              type="button"
-              onClick={refreshAll}
-              disabled={loadingCore || loadingSection}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md disabled:opacity-50 cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loadingCore || loadingSection ? 'animate-spin' : ''}`}
-              />
-              <span className="hidden sm:inline">Refresh</span>
-            </button>
+            <div className="flex items-center gap-2.5 shrink-0">
+              {overview && (
+                <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded bg-[#0C182B] border border-slate-800 text-[11px] font-mono tabular-nums text-slate-300">
+                  <span>
+                    PG{' '}
+                    <strong
+                      className={
+                        overview.health.databaseStatus === 'healthy' ? 'text-emerald-300' : 'text-rose-300'
+                      }
+                    >
+                      {overview.health.databaseStatus === 'healthy' ? 'OK' : 'DEGRADED'}
+                    </strong>{' '}
+                    ({overview.health.databaseLatencyMs}ms)
+                  </span>
+                  <span className="text-slate-700">|</span>
+                  <span>
+                    API{' '}
+                    <strong className="text-cyan-300">
+                      {overview.apiTelemetry?.availabilityPercent != null
+                        ? `${overview.apiTelemetry.availabilityPercent}%`
+                        : 'Active'}
+                    </strong>
+                  </span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={refreshAll}
+                disabled={loadingCore || loadingSection}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingCore || loadingSection ? 'animate-spin' : ''}`}
+                />
+                <span className="hidden sm:inline">Refresh</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={signOutUser}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-rose-950/50 border border-slate-700 hover:border-rose-500/40 rounded-md cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5 text-rose-300" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
+            </div>
           </div>
         </header>
 
@@ -764,6 +924,52 @@ export const PlatformAdminView: React.FC<Props> = ({
                     </div>
                   </div>
 
+                  {/* Recovery Safeguard Status Card */}
+                  {overview.recoveryStatus && (
+                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded bg-teal-500/15 border border-teal-500/30 flex items-center justify-center">
+                          <Lock className="w-4 h-4 text-teal-400" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-semibold text-white">
+                            Platform Super Administrator Recovery Posture
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            Sole-owner constraint enforced with audited recovery and 15-minute re-authentication checks.
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusLabel
+                          tone={overview.recoveryStatus.recoveryEmailConfigured ? 'emerald' : 'amber'}
+                          label={
+                            overview.recoveryStatus.recoveryEmailConfigured
+                              ? 'Recovery Email Configured'
+                              : 'Recovery Email Unset'
+                          }
+                          icon={overview.recoveryStatus.recoveryEmailConfigured ? 'ok' : 'warn'}
+                        />
+                        <StatusLabel
+                          tone={overview.recoveryStatus.recoveryCodeConfigured ? 'teal' : 'slate'}
+                          label={
+                            overview.recoveryStatus.recoveryCodeConfigured
+                              ? 'Recovery Code Required'
+                              : 'Code Optional'
+                          }
+                        />
+                        <StatusLabel
+                          tone={overview.recoveryStatus.bootstrapEmailConfigured ? 'cyan' : 'slate'}
+                          label={
+                            overview.recoveryStatus.bootstrapEmailConfigured
+                              ? 'Bootstrap Identity Set'
+                              : 'Bootstrap Unset'
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {/* Growth Trend + Subscription Distribution */}
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                     <div className="lg:col-span-2 bg-[#0C182B] border border-slate-800 rounded-lg p-5 space-y-3">
@@ -876,10 +1082,10 @@ export const PlatformAdminView: React.FC<Props> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => navigateSection('security')}
+                          onClick={() => navigateSection('audit_logs')}
                           className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
                         >
-                          Full Audit Centre →
+                          Platform Audit Log →
                         </button>
                       </div>
                       <div className="divide-y divide-slate-800/80 max-h-[340px] overflow-y-auto">
@@ -923,9 +1129,15 @@ export const PlatformAdminView: React.FC<Props> = ({
           {section === 'organisations' && (
             <OrganisationsSection
               organisations={organisations}
+              supportSessions={supportSessions}
+              activeSupportInspection={activeSupportInspection}
               onSaveOrgGovernance={handleSaveOrgGovernance}
-              onOpenNewOrgModal={onOpenNewOrgModal}
-              onInspectOrgWorkspace={onInspectOrgWorkspace}
+              onCreateOrganisation={handleCreateOrganisation}
+              onDeleteOrganisation={handleDeleteOrganisation}
+              onStartSupportSession={handleStartSupportSession}
+              onInspectSupportSession={handleInspectSupportSession}
+              onEndSupportSession={handleEndSupportSession}
+              onClearSupportInspection={() => setActiveSupportInspection(null)}
             />
           )}
 
@@ -946,6 +1158,10 @@ export const PlatformAdminView: React.FC<Props> = ({
               loading={loadingSection}
               onTransferOwnership={handleTransferOwnership}
             />
+          )}
+
+          {section === 'audit_logs' && (
+            <PlatformAuditLogsSection logs={platformAuditLogs} loading={loadingSection} />
           )}
 
           {section === 'security' && (

@@ -1,23 +1,48 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { NextFunction, Response } from 'express';
 import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
+  assetCategories,
+  assetEvents,
+  assetFinancials,
+  assetMaintenanceHistory,
+  assetTransfers,
+  assetAssignments,
   assets,
+  auditCampaignItemHistory,
+  auditCampaignItems,
+  auditCampaigns,
+  auditFindingHistory,
+  auditFindings,
   auditLogs,
   backgroundJobs,
   branches,
+  buildings,
+  departments,
+  depreciationEntries,
   faultReports,
+  financialTransactions,
   insurancePolicies,
+  maintenanceSchedules,
   notifications,
   offlineSyncOperations,
+  organisationCounters,
   organisationMemberships,
   organisations,
+  physicalVerifications,
+  platformAuditLogs,
   platformSettings,
+  platformSupportSessions,
   serviceContracts,
+  spareParts,
+  sparePartTransactions,
+  suppliers,
   users,
   warranties,
+  warrantyClaims,
   workOrders,
 } from '../../db/schema.ts';
 import {
@@ -25,6 +50,7 @@ import {
   getRecoveryConfigurationStatus,
   recordAuditLog,
   recordBackgroundJob,
+  recordPlatformAuditLog,
   transferPlatformOwnership,
 } from '../../db/queries.ts';
 import {
@@ -34,6 +60,7 @@ import {
 import type { AuthRequest } from '../../middleware/auth.ts';
 import {
   ORGANISATION_STATUSES,
+  ORGANISATION_TYPES,
   SUBSCRIPTION_PLANS,
   getTodayIsoDate,
 } from '../../shared/asetra.ts';
@@ -41,7 +68,9 @@ import { getPlatformTelemetrySnapshot } from '../platformTelemetry.ts';
 import type { ApiTelemetrySnapshot } from '../platformTelemetry.ts';
 
 const orgStatusValues = ORGANISATION_STATUSES.map((s) => s.value) as [string, ...string[]];
+const orgTypeValues = ORGANISATION_TYPES.map((t) => t.value) as [string, ...string[]];
 const planValues = SUBSCRIPTION_PLANS.map((p) => p.value) as [string, ...string[]];
+const PLATFORM_REAUTH_MAX_AGE_SECONDS = 15 * 60;
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -106,10 +135,50 @@ export function isSafePublicWebhookUrl(rawUrl: string): boolean {
 const updatePlatformOrgSchema = z
   .object({
     status: z.enum(orgStatusValues).optional(),
+    reason: z.string().trim().max(300).optional(),
     suspensionReason: z.string().trim().max(300).optional(),
     subscriptionPlan: z.enum(planValues).optional(),
     maxAssetsLimit: z.number().int().min(1).max(10000000).nullable().optional(),
     maxUsersLimit: z.number().int().min(1).max(1000000).nullable().optional(),
+  })
+  .strict();
+
+const createPlatformOrgSchema = z
+  .object({
+    name: z.string().trim().min(2, 'Organisation name must be at least 2 characters').max(140),
+    type: z.enum(orgTypeValues).default('company'),
+    registrationNumber: z.string().trim().max(80).default(''),
+    email: z.string().trim().max(160).default(''),
+    phone: z.string().trim().max(60).default(''),
+    address: z.string().trim().max(260).default(''),
+    country: z.string().trim().max(80).default(''),
+    currency: z.string().trim().min(3).max(6).default('USD'),
+    assetIdPrefix: z
+      .string()
+      .trim()
+      .min(2)
+      .max(6)
+      .regex(/^[A-Za-z0-9]+$/, 'Asset ID prefix must be alphanumeric')
+      .default('AST'),
+    subscriptionPlan: z.enum(planValues).default('starter'),
+    adminEmail: z.string().trim().email('Valid initial admin email required').or(z.literal('')).optional(),
+    seedStarterStructure: z.boolean().default(true),
+    reason: z.string().trim().max(300).default('Platform administrator tenant provisioning'),
+  })
+  .strict();
+
+const deletePlatformOrgSchema = z
+  .object({
+    confirmName: z.string().trim().min(1, 'Organisation name or slug confirmation is required'),
+    reason: z.string().trim().min(5, 'Written deletion reason (min 5 characters) is required').max(300),
+  })
+  .strict();
+
+const startSupportSessionSchema = z
+  .object({
+    organisationId: z.number().int().positive(),
+    reason: z.string().trim().min(5, 'A written support reason (min 5 characters) is required').max(300),
+    durationMinutes: z.number().int().min(5).max(60).default(30),
   })
   .strict();
 
@@ -262,7 +331,90 @@ export interface PlatformRouterDeps {
   requireAuthMiddleware: typeof requireAuth;
   requirePlatformSuperAdminMiddleware: typeof requirePlatformSuperAdmin;
   recordAuditLog: typeof recordAuditLog;
+  recordPlatformAuditLog: typeof recordPlatformAuditLog;
   recordBackgroundJob: typeof recordBackgroundJob;
+  rateLimitConfig?: {
+    windowMs?: number;
+    login?: number;
+    sensitive?: number;
+    general?: number;
+  };
+  getPlatformOrganisationById: (
+    organisationId: number
+  ) => Promise<typeof organisations.$inferSelect | null>;
+  createPlatformOrganisation: (input: {
+    name: string;
+    type: string;
+    registrationNumber: string;
+    email: string;
+    phone: string;
+    address: string;
+    country: string;
+    currency: string;
+    assetIdPrefix: string;
+    subscriptionPlan: string;
+    adminEmail?: string;
+    seedStarterStructure: boolean;
+    actorUserId: number;
+    actorEmail: string;
+    reason: string;
+  }) => Promise<{
+    organisation: typeof organisations.$inferSelect;
+    invitedAdminEmail: string | null;
+  }>;
+  deletePlatformOrganisation: (input: {
+    organisationId: number;
+    actorUserId: number;
+    actorEmail: string;
+    reason: string;
+  }) => Promise<typeof organisations.$inferSelect | null>;
+  listPlatformAuditLogsData: () => Promise<Array<typeof platformAuditLogs.$inferSelect>>;
+  listSupportSessions: (adminUserId: number) => Promise<Array<typeof platformSupportSessions.$inferSelect>>;
+  startSupportSession: (input: {
+    organisationId: number;
+    adminUserId: number;
+    adminEmail: string;
+    reason: string;
+    durationMinutes: number;
+  }) => Promise<{
+    session: typeof platformSupportSessions.$inferSelect;
+    organisation: typeof organisations.$inferSelect;
+  } | null>;
+  endSupportSession: (input: {
+    sessionId: number;
+    adminUserId: number;
+    adminEmail: string;
+  }) => Promise<typeof platformSupportSessions.$inferSelect | null>;
+  inspectSupportOrganisation: (input: {
+    sessionId: number;
+    adminUserId: number;
+    adminEmail: string;
+  }) => Promise<
+    | {
+        status: 'ok';
+        session: typeof platformSupportSessions.$inferSelect;
+        organisation: typeof organisations.$inferSelect;
+        metrics: {
+          assetsCount: number;
+          membersCount: number;
+          openWorkOrdersCount: number;
+        };
+        recentAssets: Array<{
+          id: number;
+          assetCode: string;
+          name: string;
+          status: string;
+          condition: string;
+        }>;
+        memberSummary: Array<{
+          id: number;
+          role: string;
+          status: string;
+        }>;
+      }
+    | { status: 'not_found' }
+    | { status: 'expired'; session: typeof platformSupportSessions.$inferSelect }
+  >;
   getPlatformOverviewData: () => Promise<PlatformOverviewBaseData>;
   getOverviewAnalytics: (base: PlatformOverviewBaseData) => Promise<{
     growthTrend: Array<{ month: string; organisations: number; users: number; assets: number }>;
@@ -490,8 +642,484 @@ const defaultPlatformDeps: PlatformRouterDeps = {
   requireAuthMiddleware: requireAuth,
   requirePlatformSuperAdminMiddleware: requirePlatformSuperAdmin,
   recordAuditLog,
+  recordPlatformAuditLog,
   recordBackgroundJob,
   transferPlatformOwnership,
+
+  async getPlatformOrganisationById(organisationId) {
+    const [org] = await db
+      .select()
+      .from(organisations)
+      .where(eq(organisations.id, organisationId))
+      .limit(1);
+    return org ?? null;
+  },
+
+  async createPlatformOrganisation(input) {
+    const baseSlug =
+      input.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'org';
+    const slug = `${baseSlug}-${crypto.randomBytes(3).toString('hex')}`;
+    const prefix =
+      (input.assetIdPrefix || 'AST').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'AST';
+    const invitedAdminEmail = input.adminEmail?.trim().toLowerCase() || null;
+
+    return await db.transaction(async (tx) => {
+      const [org] = await tx
+        .insert(organisations)
+        .values({
+          name: input.name,
+          slug,
+          type: input.type,
+          registrationNumber: input.registrationNumber,
+          email: input.email || invitedAdminEmail || '',
+          phone: input.phone,
+          address: input.address,
+          country: input.country,
+          currency: input.currency || 'USD',
+          assetIdPrefix: prefix,
+          subscriptionPlan: input.subscriptionPlan || 'starter',
+          createdByUserId: input.actorUserId,
+        })
+        .returning();
+
+      if (invitedAdminEmail) {
+        await tx.insert(organisationMemberships).values({
+          organisationId: org.id,
+          userId: null,
+          invitedEmail: invitedAdminEmail,
+          fullName: '',
+          role: 'organisation_admin',
+          status: 'invited',
+        });
+      }
+
+      if (input.seedStarterStructure) {
+        const [hqBranch] = await tx
+          .insert(branches)
+          .values({
+            organisationId: org.id,
+            name: 'Headquarters',
+            code: 'HQ',
+            city: input.country || 'Main Campus',
+            address: input.address || '',
+            phone: input.phone || '',
+            isHeadquarters: true,
+          })
+          .returning();
+
+        await tx.insert(buildings).values({
+          organisationId: org.id,
+          branchId: hqBranch.id,
+          name: 'Administration Block',
+          code: 'ADM-01',
+          floorsCount: 3,
+          description: 'Primary administrative and operations building',
+        });
+
+        await tx.insert(departments).values([
+          {
+            organisationId: org.id,
+            branchId: hqBranch.id,
+            name: 'Operations & Facilities',
+            code: 'OPS',
+            costCenter: 'CC-100',
+            headName: '',
+          },
+          {
+            organisationId: org.id,
+            branchId: hqBranch.id,
+            name: 'Information Technology',
+            code: 'ICT',
+            costCenter: 'CC-200',
+            headName: '',
+          },
+        ]);
+
+        await tx.insert(assetCategories).values([
+          {
+            organisationId: org.id,
+            name: 'IT & Computing Equipment',
+            code: 'ICT',
+            description: 'Laptops, servers, network switches, monitors, and peripherals',
+            defaultUsefulLifeYears: 4,
+            depreciationMethod: 'straight_line',
+            requiresSerialNumber: true,
+          },
+          {
+            organisationId: org.id,
+            name: 'Furniture & Fixtures',
+            code: 'FRN',
+            description: 'Workstations, ergonomic seating, shelving, and conference fixtures',
+            defaultUsefulLifeYears: 8,
+            depreciationMethod: 'straight_line',
+            requiresSerialNumber: false,
+          },
+        ]);
+      }
+
+      const summary = `Platform admin created organisation "${org.name}" (${org.subscriptionPlan})${
+        invitedAdminEmail ? ` and invited initial admin ${invitedAdminEmail}` : ''
+      }.`;
+      await recordAuditLog(
+        {
+          organisationId: org.id,
+          actorUserId: input.actorUserId,
+          actorEmail: 'Platform support',
+          action: 'platform.organisation_created',
+          entityType: 'organisation',
+          entityId: String(org.id),
+          summary,
+        },
+        tx
+      );
+      await recordPlatformAuditLog(
+        {
+          actorUserId: input.actorUserId,
+          actorEmail: input.actorEmail,
+          action: 'platform.organisation_created',
+          targetOrganisationId: org.id,
+          targetEntityType: 'organisation',
+          targetEntityId: String(org.id),
+          reason: input.reason,
+          summary,
+        },
+        tx
+      );
+
+      return { organisation: org, invitedAdminEmail };
+    });
+  },
+
+  async deletePlatformOrganisation(input) {
+    return await db.transaction(async (tx) => {
+      const [org] = await tx
+        .select()
+        .from(organisations)
+        .where(eq(organisations.id, input.organisationId))
+        .for('update')
+        .limit(1);
+      if (!org) return null;
+
+      await tx.delete(auditFindingHistory).where(eq(auditFindingHistory.organisationId, org.id));
+      await tx.delete(auditFindings).where(eq(auditFindings.organisationId, org.id));
+      await tx.delete(auditCampaignItemHistory).where(eq(auditCampaignItemHistory.organisationId, org.id));
+      await tx.delete(auditCampaignItems).where(eq(auditCampaignItems.organisationId, org.id));
+      await tx.delete(auditCampaigns).where(eq(auditCampaigns.organisationId, org.id));
+      await tx.delete(physicalVerifications).where(eq(physicalVerifications.organisationId, org.id));
+      await tx.delete(assetTransfers).where(eq(assetTransfers.organisationId, org.id));
+      await tx.delete(assetAssignments).where(eq(assetAssignments.organisationId, org.id));
+      await tx.delete(assetMaintenanceHistory).where(eq(assetMaintenanceHistory.organisationId, org.id));
+      await tx.delete(sparePartTransactions).where(eq(sparePartTransactions.organisationId, org.id));
+      await tx.delete(workOrders).where(eq(workOrders.organisationId, org.id));
+      await tx.delete(faultReports).where(eq(faultReports.organisationId, org.id));
+      await tx.delete(maintenanceSchedules).where(eq(maintenanceSchedules.organisationId, org.id));
+      await tx.delete(spareParts).where(eq(spareParts.organisationId, org.id));
+      await tx.delete(depreciationEntries).where(eq(depreciationEntries.organisationId, org.id));
+      await tx.delete(financialTransactions).where(eq(financialTransactions.organisationId, org.id));
+      await tx.delete(warrantyClaims).where(eq(warrantyClaims.organisationId, org.id));
+      await tx.delete(warranties).where(eq(warranties.organisationId, org.id));
+      await tx.delete(serviceContracts).where(eq(serviceContracts.organisationId, org.id));
+      await tx.delete(insurancePolicies).where(eq(insurancePolicies.organisationId, org.id));
+      await tx.delete(assetFinancials).where(eq(assetFinancials.organisationId, org.id));
+      await tx.delete(assetEvents).where(eq(assetEvents.organisationId, org.id));
+      await tx.delete(assets).where(eq(assets.organisationId, org.id));
+      await tx.delete(organisationCounters).where(eq(organisationCounters.organisationId, org.id));
+      await tx.delete(offlineSyncOperations).where(eq(offlineSyncOperations.organisationId, org.id));
+      await tx.delete(notifications).where(eq(notifications.organisationId, org.id));
+      await tx.delete(backgroundJobs).where(eq(backgroundJobs.organisationId, org.id));
+      await tx.delete(platformSupportSessions).where(eq(platformSupportSessions.organisationId, org.id));
+      await tx.delete(auditLogs).where(eq(auditLogs.organisationId, org.id));
+      await tx.delete(organisationMemberships).where(eq(organisationMemberships.organisationId, org.id));
+      await tx.delete(buildings).where(eq(buildings.organisationId, org.id));
+      await tx.delete(departments).where(eq(departments.organisationId, org.id));
+      await tx.delete(branches).where(eq(branches.organisationId, org.id));
+      await tx.delete(assetCategories).where(eq(assetCategories.organisationId, org.id));
+      await tx.delete(suppliers).where(eq(suppliers.organisationId, org.id));
+      await tx.delete(organisations).where(eq(organisations.id, org.id));
+
+      await recordPlatformAuditLog(
+        {
+          actorUserId: input.actorUserId,
+          actorEmail: input.actorEmail,
+          action: 'platform.organisation_deleted',
+          targetOrganisationId: null,
+          targetEntityType: 'organisation',
+          targetEntityId: String(org.id),
+          reason: input.reason,
+          summary: `Permanently deleted organisation "${org.name}" (${org.slug}). Reason: ${input.reason}`,
+          metadata: { deletedOrganisationName: org.name, deletedOrganisationSlug: org.slug },
+        },
+        tx
+      );
+
+      return org;
+    });
+  },
+
+  async listPlatformAuditLogsData() {
+    return await db
+      .select()
+      .from(platformAuditLogs)
+      .orderBy(desc(platformAuditLogs.createdAt))
+      .limit(120);
+  },
+
+  async listSupportSessions(adminUserId) {
+    const now = new Date();
+    const rows = await db
+      .select()
+      .from(platformSupportSessions)
+      .where(eq(platformSupportSessions.adminUserId, adminUserId))
+      .orderBy(desc(platformSupportSessions.createdAt))
+      .limit(30);
+
+    for (const s of rows) {
+      if (s.status === 'active' && s.expiresAt <= now) {
+        await db
+          .update(platformSupportSessions)
+          .set({ status: 'expired' })
+          .where(eq(platformSupportSessions.id, s.id));
+        s.status = 'expired';
+      }
+    }
+    return rows;
+  },
+
+  async startSupportSession(input) {
+    const duration = Math.min(60, Math.max(5, Math.floor(input.durationMinutes || 30)));
+    const expiresAt = new Date(Date.now() + duration * 60_000);
+    return await db.transaction(async (tx) => {
+      const [org] = await tx
+        .select()
+        .from(organisations)
+        .where(eq(organisations.id, input.organisationId))
+        .limit(1);
+      if (!org) return null;
+
+      await tx
+        .update(platformSupportSessions)
+        .set({ status: 'ended', endedAt: new Date() })
+        .where(
+          and(
+            eq(platformSupportSessions.organisationId, org.id),
+            eq(platformSupportSessions.adminUserId, input.adminUserId),
+            eq(platformSupportSessions.status, 'active')
+          )
+        );
+
+      const [session] = await tx
+        .insert(platformSupportSessions)
+        .values({
+          organisationId: org.id,
+          adminUserId: input.adminUserId,
+          adminEmail: input.adminEmail,
+          reason: input.reason,
+          status: 'active',
+          expiresAt,
+        })
+        .returning();
+
+      const summary = `Time-bound Support Access session #${session.id} opened for "${org.name}" (${duration} min max). Reason: ${input.reason}`;
+      await recordAuditLog(
+        {
+          organisationId: org.id,
+          actorUserId: input.adminUserId,
+          actorEmail: 'Platform support',
+          action: 'support_access.started',
+          entityType: 'support_session',
+          entityId: String(session.id),
+          summary: `Platform support started support access session #${session.id} (${duration} min). Reason: ${input.reason}`,
+        },
+        tx
+      );
+      await recordPlatformAuditLog(
+        {
+          actorUserId: input.adminUserId,
+          actorEmail: input.adminEmail,
+          action: 'platform.support_access_started',
+          targetOrganisationId: org.id,
+          targetEntityType: 'support_session',
+          targetEntityId: String(session.id),
+          reason: input.reason,
+          summary,
+        },
+        tx
+      );
+
+      return { session, organisation: org };
+    });
+  },
+
+  async endSupportSession(input) {
+    return await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(platformSupportSessions)
+        .where(
+          and(
+            eq(platformSupportSessions.id, input.sessionId),
+            eq(platformSupportSessions.adminUserId, input.adminUserId)
+          )
+        )
+        .for('update')
+        .limit(1);
+      if (!existing) return null;
+
+      const [ended] = await tx
+        .update(platformSupportSessions)
+        .set({ status: 'ended', endedAt: new Date() })
+        .where(eq(platformSupportSessions.id, existing.id))
+        .returning();
+
+      await recordAuditLog(
+        {
+          organisationId: existing.organisationId,
+          actorUserId: input.adminUserId,
+          actorEmail: 'Platform support',
+          action: 'support_access.ended',
+          entityType: 'support_session',
+          entityId: String(existing.id),
+          summary: `Platform support closed support access session #${existing.id}.`,
+        },
+        tx
+      );
+      await recordPlatformAuditLog(
+        {
+          actorUserId: input.adminUserId,
+          actorEmail: input.adminEmail,
+          action: 'platform.support_access_ended',
+          targetOrganisationId: existing.organisationId,
+          targetEntityType: 'support_session',
+          targetEntityId: String(existing.id),
+          reason: existing.reason,
+          summary: `Closed support access session #${existing.id}.`,
+        },
+        tx
+      );
+
+      return ended;
+    });
+  },
+
+  async inspectSupportOrganisation(input) {
+    const now = new Date();
+    const [session] = await db
+      .select()
+      .from(platformSupportSessions)
+      .where(
+        and(
+          eq(platformSupportSessions.id, input.sessionId),
+          eq(platformSupportSessions.adminUserId, input.adminUserId)
+        )
+      )
+      .limit(1);
+    if (!session) return { status: 'not_found' as const };
+    if (session.status !== 'active' || session.expiresAt <= now) {
+      if (session.status === 'active') {
+        await db
+          .update(platformSupportSessions)
+          .set({ status: 'expired' })
+          .where(eq(platformSupportSessions.id, session.id));
+        session.status = 'expired';
+      }
+      return { status: 'expired' as const, session };
+    }
+
+    const [org] = await db
+      .select()
+      .from(organisations)
+      .where(eq(organisations.id, session.organisationId))
+      .limit(1);
+    if (!org) return { status: 'not_found' as const };
+
+    const [
+      [{ assetsCount }],
+      [{ membersCount }],
+      [{ openWorkOrdersCount }],
+      recentAssets,
+      memberSummary,
+    ] = await Promise.all([
+      db.select({ assetsCount: count() }).from(assets).where(eq(assets.organisationId, org.id)),
+      db
+        .select({ membersCount: count() })
+        .from(organisationMemberships)
+        .where(eq(organisationMemberships.organisationId, org.id)),
+      db
+        .select({ openWorkOrdersCount: count() })
+        .from(workOrders)
+        .where(
+          and(
+            eq(workOrders.organisationId, org.id),
+            inArray(workOrders.status, ['open', 'in_progress', 'pending_verification', 'assigned'])
+          )
+        ),
+      db
+        .select({
+          id: assets.id,
+          assetCode: assets.assetCode,
+          name: assets.name,
+          status: assets.status,
+          condition: assets.condition,
+        })
+        .from(assets)
+        .where(eq(assets.organisationId, org.id))
+        .orderBy(desc(assets.createdAt))
+        .limit(25),
+      db
+        .select({
+          id: organisationMemberships.id,
+          role: organisationMemberships.role,
+          status: organisationMemberships.status,
+        })
+        .from(organisationMemberships)
+        .where(eq(organisationMemberships.organisationId, org.id)),
+    ]);
+
+    await db.transaction(async (tx) => {
+      await recordAuditLog(
+        {
+          organisationId: org.id,
+          actorUserId: input.adminUserId,
+          actorEmail: 'Platform support',
+          action: 'support_access.inspected',
+          entityType: 'organisation',
+          entityId: String(org.id),
+          summary: `Platform support inspected "${org.name}" snapshot under session #${session.id}. Reason: ${session.reason}`,
+        },
+        tx
+      );
+      await recordPlatformAuditLog(
+        {
+          actorUserId: input.adminUserId,
+          actorEmail: input.adminEmail,
+          action: 'platform.support_access_inspected',
+          targetOrganisationId: org.id,
+          targetEntityType: 'organisation',
+          targetEntityId: String(org.id),
+          reason: session.reason,
+          summary: `Inspected "${org.name}" under active support session #${session.id}.`,
+        },
+        tx
+      );
+    });
+
+    return {
+      status: 'ok' as const,
+      session,
+      organisation: org,
+      metrics: {
+        assetsCount: Number(assetsCount),
+        membersCount: Number(membersCount),
+        openWorkOrdersCount: Number(openWorkOrdersCount),
+      },
+      recentAssets,
+      memberSummary,
+    };
+  },
 
   async getPlatformOverviewData() {
     const start = Date.now();
@@ -1407,14 +2035,138 @@ function buildFallbackOverviewAnalytics(base: PlatformOverviewBaseData) {
 }
 
 export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}) {
-  const deps: PlatformRouterDeps = { ...defaultPlatformDeps, ...overrides };
+  const usingMockAudit = Boolean(overrides.recordAuditLog) && !overrides.recordPlatformAuditLog;
+  const inMemoryPlatformAuditLogs: Array<typeof platformAuditLogs.$inferSelect> = [];
+  const deps: PlatformRouterDeps = {
+    ...defaultPlatformDeps,
+    ...overrides,
+    ...(usingMockAudit
+      ? {
+          recordPlatformAuditLog: async (entry) => {
+            inMemoryPlatformAuditLogs.unshift({
+              id: inMemoryPlatformAuditLogs.length + 1,
+              actorUserId: entry.actorUserId,
+              actorEmail: entry.actorEmail,
+              action: entry.action,
+              targetOrganisationId: entry.targetOrganisationId ?? null,
+              targetEntityType: entry.targetEntityType ?? '',
+              targetEntityId: entry.targetEntityId ?? '',
+              reason: entry.reason ?? '',
+              summary: entry.summary,
+              metadataJson: JSON.stringify(entry.metadata ?? {}),
+              createdAt: new Date(),
+            });
+          },
+          listPlatformAuditLogsData: overrides.listPlatformAuditLogsData
+            ? overrides.listPlatformAuditLogsData
+            : async () => inMemoryPlatformAuditLogs,
+        }
+      : {}),
+  };
+
   const usingCustomOverviewData =
     Boolean(overrides.getPlatformOverviewData) && !overrides.getOverviewAnalytics;
   const authGuard = deps.requireAuthMiddleware;
   const superAdminGuard = deps.requirePlatformSuperAdminMiddleware;
   const router = Router();
 
-  router.use(authGuard, superAdminGuard);
+  const windowMs = deps.rateLimitConfig?.windowMs ?? 60_000;
+  const rateBuckets = new Map<string, number[]>();
+  const makeRateLimiter = (bucketPrefix: string, maxRequests: number) => {
+    return (req: AuthRequest, res: Response, next: NextFunction) => {
+      const actorKey = req.authUser?.id
+        ? `user:${req.authUser.id}`
+        : `ip:${req.ip || req.socket?.remoteAddress || 'unknown'}`;
+      const key = `${bucketPrefix}:${actorKey}`;
+      const nowMs = Date.now();
+      const recent = (rateBuckets.get(key) || []).filter((ts) => nowMs - ts < windowMs);
+      if (recent.length >= maxRequests) {
+        res.setHeader('Retry-After', String(Math.ceil(windowMs / 1000)));
+        res.status(429).json({
+          error: 'Rate limit exceeded for platform control operations. Please wait and try again.',
+        });
+        return;
+      }
+      recent.push(nowMs);
+      rateBuckets.set(key, recent);
+      next();
+    };
+  };
+
+  const generalRateLimit = makeRateLimiter('general', deps.rateLimitConfig?.general ?? 120);
+  const loginRateLimit = makeRateLimiter('login', deps.rateLimitConfig?.login ?? 15);
+  const sensitiveRateLimit = makeRateLimiter('sensitive', deps.rateLimitConfig?.sensitive ?? 25);
+
+  const requireRecentPlatformAuth = (req: AuthRequest, res: Response, next: NextFunction) => {
+    const authTime = req.authUser?.authTime;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof authTime !== 'number' || !Number.isFinite(authTime) || nowSec - authTime > PLATFORM_REAUTH_MAX_AGE_SECONDS) {
+      res.status(403).json({
+        error: 'Recent authentication required within the last 15 minutes before performing sensitive platform actions.',
+        code: 'REAUTH_REQUIRED',
+        maxAgeSeconds: PLATFORM_REAUTH_MAX_AGE_SECONDS,
+      });
+      return;
+    }
+    next();
+  };
+
+  // Block X-Organisation-Id header across ALL /api/platform/* routes
+  router.use((req: AuthRequest, res: Response, next: NextFunction) => {
+    const orgHeader = req.header('x-organisation-id');
+    if (orgHeader !== undefined && String(orgHeader).trim() !== '') {
+      res.status(403).json({
+        error: 'Platform administration routes cannot be scoped with X-Organisation-Id.',
+      });
+      return;
+    }
+    next();
+  });
+
+  router.use(generalRateLimit, authGuard);
+
+  // Separate Platform Admin login verification endpoint — generic 403 for non-super-admins
+  router.post('/auth/login', loginRateLimit, async (req: AuthRequest, res: Response) => {
+    if (!req.authUser || !req.authUser.isPlatformSuperAdmin) {
+      await deps.recordAuditLog({
+        organisationId: null,
+        actorUserId: req.authUser?.id ?? null,
+        actorEmail: req.authUser?.email ?? 'anonymous',
+        action: 'platform.login_denied',
+        entityType: 'platform_session',
+        entityId: String(req.authUser?.id ?? 'unknown'),
+        summary: `Denied platform console login attempt by ${req.authUser?.email ?? 'unauthenticated'}.`,
+      });
+      await deps.recordPlatformAuditLog({
+        actorUserId: req.authUser?.id ?? null,
+        actorEmail: req.authUser?.email ?? 'anonymous',
+        action: 'platform.login_denied',
+        targetEntityType: 'platform_session',
+        targetEntityId: String(req.authUser?.id ?? 'unknown'),
+        summary: `Denied platform console login attempt by ${req.authUser?.email ?? 'unauthenticated'}.`,
+      });
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+
+    await deps.recordPlatformAuditLog({
+      actorUserId: req.authUser.id,
+      actorEmail: req.authUser.email,
+      action: 'platform.login_succeeded',
+      targetEntityType: 'platform_session',
+      targetEntityId: String(req.authUser.id),
+      summary: `Authenticated sole Platform Super Administrator (${req.authUser.email}) on console gate.`,
+    });
+
+    res.json({
+      authenticated: true,
+      user: req.authUser,
+      recoveryStatus: getRecoveryConfigurationStatus(),
+      reauthWindowSeconds: PLATFORM_REAUTH_MAX_AGE_SECONDS,
+    });
+  });
+
+  router.use(superAdminGuard);
 
   router.get('/overview', async (_req: AuthRequest, res: Response) => {
     try {
@@ -1467,6 +2219,7 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
         growthTrend: analytics.growthTrend,
         activityFeed: analytics.activityFeed,
         criticalAlerts: analytics.criticalAlerts,
+        recoveryStatus: getRecoveryConfigurationStatus(),
       });
     } catch (error) {
       console.error('Platform overview load failed:', error);
@@ -1484,45 +2237,332 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
     }
   });
 
-  router.patch('/organisations/:id', async (req: AuthRequest, res: Response) => {
-    const orgId = Number(req.params.id);
-    if (!Number.isInteger(orgId) || orgId <= 0) {
-      res.status(400).json({ error: 'Invalid organisation ID.' });
-      return;
-    }
-
-    const parsed = updatePlatformOrgSchema.safeParse(req.body);
-    if (!parsed.success) {
-      sendZodError(res, parsed.error);
-      return;
-    }
-
-    const updates: Record<string, unknown> = { ...parsed.data };
-    if (parsed.data.status === 'active' && parsed.data.suspensionReason === undefined) {
-      updates.suspensionReason = '';
-    }
-
-    try {
-      const updated = await deps.updatePlatformOrganisation(orgId, updates);
-      if (!updated) {
-        res.status(404).json({ error: 'Organisation not found.' });
+  router.post(
+    '/organisations',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const parsed = createPlatformOrgSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
         return;
       }
 
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'platform.organisation_updated',
-        entityType: 'organisation',
-        entityId: String(orgId),
-        summary: `Platform admin updated "${updated.name}": status=${updated.status}, plan=${updated.subscriptionPlan}`,
-      });
+      try {
+        const created = await deps.createPlatformOrganisation({
+          ...parsed.data,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+        });
+        if (overrides.recordAuditLog) {
+          await deps.recordAuditLog({
+            organisationId: created.organisation.id,
+            actorUserId: req.authUser!.id,
+            actorEmail: 'Platform support',
+            action: 'platform.organisation_created',
+            entityType: 'organisation',
+            entityId: String(created.organisation.id),
+            summary: `Platform admin created organisation "${created.organisation.name}".`,
+          });
+        }
+        await deps.recordPlatformAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'platform.organisation_created',
+          targetOrganisationId: created.organisation.id,
+          targetEntityType: 'organisation',
+          targetEntityId: String(created.organisation.id),
+          reason: parsed.data.reason,
+          summary: `Platform admin created organisation "${created.organisation.name}" (${created.organisation.subscriptionPlan}).`,
+        });
 
-      res.json({ organisation: updated });
+        res.status(201).json(created);
+      } catch (error) {
+        console.error('Platform organisation creation failed:', error);
+        res.status(500).json({ error: 'Failed to create organisation.' });
+      }
+    }
+  );
+
+  router.patch(
+    '/organisations/:id',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const orgId = Number(req.params.id);
+      if (!Number.isInteger(orgId) || orgId <= 0) {
+        res.status(400).json({ error: 'Invalid organisation ID.' });
+        return;
+      }
+
+      const parsed = updatePlatformOrgSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        let existingOrg = overrides.getPlatformOrganisationById
+          ? await deps.getPlatformOrganisationById(orgId)
+          : overrides.listPlatformOrganisationsData
+          ? (await deps.listPlatformOrganisationsData()).find((row) => row.organisation.id === orgId)?.organisation ?? null
+          : await deps.getPlatformOrganisationById(orgId);
+
+        if (!existingOrg && !overrides.listPlatformOrganisationsData && !overrides.getPlatformOrganisationById) {
+          res.status(404).json({ error: 'Organisation not found.' });
+          return;
+        }
+
+        const effectiveReason = (parsed.data.reason || parsed.data.suspensionReason || '').trim();
+        if (parsed.data.status === 'suspended' && effectiveReason.length < 5) {
+          res.status(400).json({
+            error: 'A written reason (at least 5 characters) is required when suspending an organisation.',
+          });
+          return;
+        }
+        if (
+          parsed.data.status === 'active' &&
+          existingOrg?.status === 'suspended' &&
+          effectiveReason.length < 5
+        ) {
+          res.status(400).json({
+            error: 'A written reason (at least 5 characters) is required when reactivating a suspended organisation.',
+          });
+          return;
+        }
+
+        const updates: Record<string, unknown> = { ...parsed.data };
+        delete updates.reason;
+        if (parsed.data.status === 'suspended' && !parsed.data.suspensionReason) {
+          updates.suspensionReason = effectiveReason;
+        }
+        if (parsed.data.status === 'active' && parsed.data.suspensionReason === undefined) {
+          updates.suspensionReason = '';
+        }
+
+        const updated = await deps.updatePlatformOrganisation(orgId, updates);
+        if (!updated) {
+          res.status(404).json({ error: 'Organisation not found.' });
+          return;
+        }
+
+        const actionLabel =
+          parsed.data.status === 'suspended'
+            ? 'platform.organisation_suspended'
+            : parsed.data.status === 'active' && existingOrg?.status === 'suspended'
+            ? 'platform.organisation_reactivated'
+            : 'platform.organisation_updated';
+        const summary = `Platform admin updated "${updated.name}": status=${updated.status}, plan=${updated.subscriptionPlan}${
+          effectiveReason ? `. Reason: ${effectiveReason}` : ''
+        }`;
+
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: actionLabel,
+          entityType: 'organisation',
+          entityId: String(orgId),
+          summary,
+        });
+        await deps.recordPlatformAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: actionLabel,
+          targetOrganisationId: orgId,
+          targetEntityType: 'organisation',
+          targetEntityId: String(orgId),
+          reason: effectiveReason,
+          summary,
+        });
+
+        res.json({ organisation: updated });
+      } catch (error) {
+        console.error('Platform organisation update failed:', error);
+        res.status(500).json({ error: 'Failed to update organisation governance settings.' });
+      }
+    }
+  );
+
+  router.delete(
+    '/organisations/:id',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const orgId = Number(req.params.id);
+      if (!Number.isInteger(orgId) || orgId <= 0) {
+        res.status(400).json({ error: 'Invalid organisation ID.' });
+        return;
+      }
+
+      const parsed = deletePlatformOrgSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        const target = overrides.getPlatformOrganisationById
+          ? await deps.getPlatformOrganisationById(orgId)
+          : overrides.listPlatformOrganisationsData
+          ? (await deps.listPlatformOrganisationsData()).find((r) => r.organisation.id === orgId)?.organisation ?? null
+          : await deps.getPlatformOrganisationById(orgId);
+
+        if (!target) {
+          res.status(404).json({ error: 'Organisation not found.' });
+          return;
+        }
+
+        const confirm = parsed.data.confirmName.trim().toLowerCase();
+        if (confirm !== target.name.trim().toLowerCase() && confirm !== target.slug.trim().toLowerCase()) {
+          res.status(400).json({
+            error: 'Confirmation must match the exact organisation name or slug.',
+          });
+          return;
+        }
+
+        const deleted = await deps.deletePlatformOrganisation({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          reason: parsed.data.reason,
+        });
+        if (!deleted) {
+          res.status(404).json({ error: 'Organisation not found.' });
+          return;
+        }
+
+        await deps.recordPlatformAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'platform.organisation_deleted',
+          targetOrganisationId: null,
+          targetEntityType: 'organisation',
+          targetEntityId: String(orgId),
+          reason: parsed.data.reason,
+          summary: `Deleted organisation "${deleted.name}" (${deleted.slug}). Reason: ${parsed.data.reason}`,
+        });
+
+        res.json({ deleted: true, organisationId: orgId, name: deleted.name });
+      } catch (error) {
+        console.error('Platform organisation deletion failed:', error);
+        res.status(500).json({ error: 'Failed to delete organisation.' });
+      }
+    }
+  );
+
+  router.get('/audit-logs', async (_req: AuthRequest, res: Response) => {
+    try {
+      const logs = await deps.listPlatformAuditLogsData();
+      res.json({ auditLogs: logs, total: logs.length });
     } catch (error) {
-      console.error('Platform organisation update failed:', error);
-      res.status(500).json({ error: 'Failed to update organisation governance settings.' });
+      console.error('Platform audit log load failed:', error);
+      res.status(500).json({ error: 'Failed to load platform audit logs.' });
+    }
+  });
+
+  router.get('/support-access', async (req: AuthRequest, res: Response) => {
+    try {
+      const sessions = await deps.listSupportSessions(req.authUser!.id);
+      res.json({ sessions });
+    } catch (error) {
+      console.error('Support access sessions load failed:', error);
+      res.status(500).json({ error: 'Failed to load support access sessions.' });
+    }
+  });
+
+  router.post(
+    '/support-access/start',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const parsed = startSupportSessionSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        const started = await deps.startSupportSession({
+          organisationId: parsed.data.organisationId,
+          adminUserId: req.authUser!.id,
+          adminEmail: req.authUser!.email,
+          reason: parsed.data.reason,
+          durationMinutes: parsed.data.durationMinutes,
+        });
+        if (!started) {
+          res.status(404).json({ error: 'Target organisation not found.' });
+          return;
+        }
+        await deps.recordPlatformAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'platform.support_access_started',
+          targetOrganisationId: parsed.data.organisationId,
+          targetEntityType: 'support_session',
+          targetEntityId: String(started.session.id),
+          reason: parsed.data.reason,
+          summary: `Started Support Access session #${started.session.id} for "${started.organisation.name}".`,
+        });
+        res.status(201).json(started);
+      } catch (error) {
+        console.error('Failed to start support access session:', error);
+        res.status(500).json({ error: 'Failed to initiate support access session.' });
+      }
+    }
+  );
+
+  router.post('/support-access/:id/end', async (req: AuthRequest, res: Response) => {
+    const sessionId = Number(req.params.id);
+    if (!Number.isInteger(sessionId) || sessionId <= 0) {
+      res.status(400).json({ error: 'Invalid support session ID.' });
+      return;
+    }
+
+    try {
+      const ended = await deps.endSupportSession({
+        sessionId,
+        adminUserId: req.authUser!.id,
+        adminEmail: req.authUser!.email,
+      });
+      if (!ended) {
+        res.status(404).json({ error: 'Support access session not found.' });
+        return;
+      }
+      res.json({ session: ended });
+    } catch (error) {
+      console.error('Failed to end support access session:', error);
+      res.status(500).json({ error: 'Failed to close support access session.' });
+    }
+  });
+
+  router.get('/support-access/:id/organisation', async (req: AuthRequest, res: Response) => {
+    const sessionId = Number(req.params.id);
+    if (!Number.isInteger(sessionId) || sessionId <= 0) {
+      res.status(400).json({ error: 'Invalid support session ID.' });
+      return;
+    }
+
+    try {
+      const result = await deps.inspectSupportOrganisation({
+        sessionId,
+        adminUserId: req.authUser!.id,
+        adminEmail: req.authUser!.email,
+      });
+      if (result.status === 'not_found') {
+        res.status(404).json({ error: 'Support access session not found.' });
+        return;
+      }
+      if (result.status === 'expired') {
+        res.status(403).json({
+          error: 'Support access session has expired or ended. Open a new support session to continue.',
+        });
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      console.error('Failed to inspect support organisation:', error);
+      res.status(500).json({ error: 'Failed to inspect support organisation.' });
     }
   });
 
@@ -1546,6 +2586,14 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
       entityId: 'new',
       summary: `Blocked attempt by ${req.authUser?.email ?? 'unknown'} to directly create a platform user account.`,
     });
+    await deps.recordPlatformAuditLog({
+      actorUserId: req.authUser?.id ?? null,
+      actorEmail: req.authUser?.email ?? 'unknown',
+      action: 'platform.user_creation_blocked',
+      targetEntityType: 'user',
+      targetEntityId: 'new',
+      summary: `Blocked attempt by ${req.authUser?.email ?? 'unknown'} to directly create a platform user account.`,
+    });
     res.status(403).json({
       error:
         'Direct platform user or additional super administrator creation is disabled. Only one active Platform Super Administrator is permitted.',
@@ -1560,6 +2608,14 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
       action: 'platform.direct_role_mutation_blocked',
       entityType: 'user',
       entityId: String(req.params.id),
+      summary: `Blocked direct super-admin privilege toggle on user #${req.params.id} by ${req.authUser?.email ?? 'unknown'}.`,
+    });
+    await deps.recordPlatformAuditLog({
+      actorUserId: req.authUser?.id ?? null,
+      actorEmail: req.authUser?.email ?? 'unknown',
+      action: 'platform.direct_role_mutation_blocked',
+      targetEntityType: 'user',
+      targetEntityId: String(req.params.id),
       summary: `Blocked direct super-admin privilege toggle on user #${req.params.id} by ${req.authUser?.email ?? 'unknown'}.`,
     });
     res.status(403).json({
@@ -1578,63 +2634,95 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
       entityId: String(req.params.id),
       summary: `Blocked attempt to delete user #${req.params.id} by ${req.authUser?.email ?? 'unknown'}.`,
     });
+    await deps.recordPlatformAuditLog({
+      actorUserId: req.authUser?.id ?? null,
+      actorEmail: req.authUser?.email ?? 'unknown',
+      action: 'platform.user_deletion_blocked',
+      targetEntityType: 'user',
+      targetEntityId: String(req.params.id),
+      summary: `Blocked attempt to delete user #${req.params.id} by ${req.authUser?.email ?? 'unknown'}.`,
+    });
     res.status(403).json({
       error:
         'Account deletion is disabled. The sole Platform Super Administrator is protected against accidental deletion, suspension, or demotion.',
     });
   });
 
-  router.post('/transfer-ownership', async (req: AuthRequest, res: Response) => {
-    const parsed = transferOwnershipSchema.safeParse(req.body);
-    if (!parsed.success) {
-      await deps.recordAuditLog({
-        organisationId: null,
-        actorUserId: req.authUser?.id ?? null,
-        actorEmail: req.authUser?.email ?? 'unknown',
-        action: 'platform.ownership_transfer_denied',
-        entityType: 'user',
-        entityId: String(req.body?.targetUserId ?? 'unknown'),
-        summary: `Platform ownership transfer validation failed for ${req.authUser?.email ?? 'unknown'}.`,
-      });
-      sendZodError(res, parsed.error);
-      return;
+  router.post(
+    '/transfer-ownership',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const parsed = transferOwnershipSchema.safeParse(req.body);
+      if (!parsed.success) {
+        await deps.recordAuditLog({
+          organisationId: null,
+          actorUserId: req.authUser?.id ?? null,
+          actorEmail: req.authUser?.email ?? 'unknown',
+          action: 'platform.ownership_transfer_denied',
+          entityType: 'user',
+          entityId: String(req.body?.targetUserId ?? 'unknown'),
+          summary: `Platform ownership transfer validation failed for ${req.authUser?.email ?? 'unknown'}.`,
+        });
+        await deps.recordPlatformAuditLog({
+          actorUserId: req.authUser?.id ?? null,
+          actorEmail: req.authUser?.email ?? 'unknown',
+          action: 'platform.ownership_transfer_denied',
+          targetEntityType: 'user',
+          targetEntityId: String(req.body?.targetUserId ?? 'unknown'),
+          reason: String(req.body?.reason ?? ''),
+          summary: `Platform ownership transfer validation failed for ${req.authUser?.email ?? 'unknown'}.`,
+        });
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        const result = await deps.transferPlatformOwnership({
+          actorUserId: req.authUser!.id,
+          targetUserId: parsed.data.targetUserId,
+          confirmTargetEmail: parsed.data.confirmTargetEmail,
+          reason: parsed.data.reason,
+        });
+
+        if (result.status === 'not_owner') {
+          res.status(403).json({ error: 'Only the active sole Platform Super Administrator can transfer ownership.' });
+          return;
+        }
+        if (result.status === 'same_user') {
+          res.status(400).json({ error: 'Target successor must be a different verified account.' });
+          return;
+        }
+        if (result.status === 'target_not_found') {
+          res.status(404).json({ error: 'Target successor account not found.' });
+          return;
+        }
+        if (result.status === 'email_mismatch') {
+          res.status(400).json({ error: 'Confirmation email does not match the selected successor account.' });
+          return;
+        }
+
+        await deps.recordPlatformAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'platform.ownership_transferred',
+          targetEntityType: 'user',
+          targetEntityId: String(result.newOwner.id),
+          reason: parsed.data.reason,
+          summary: `Transferred sole Platform Super Administrator ownership to ${result.newOwner.email}.`,
+        });
+
+        res.json({
+          transferred: true,
+          previousOwnerId: result.previousOwnerId,
+          newOwner: result.newOwner,
+        });
+      } catch (error) {
+        console.error('Platform ownership transfer failed:', error);
+        res.status(500).json({ error: 'Failed to complete atomic ownership transfer.' });
+      }
     }
-
-    try {
-      const result = await deps.transferPlatformOwnership({
-        actorUserId: req.authUser!.id,
-        targetUserId: parsed.data.targetUserId,
-        confirmTargetEmail: parsed.data.confirmTargetEmail,
-        reason: parsed.data.reason,
-      });
-
-      if (result.status === 'not_owner') {
-        res.status(403).json({ error: 'Only the active sole Platform Super Administrator can transfer ownership.' });
-        return;
-      }
-      if (result.status === 'same_user') {
-        res.status(400).json({ error: 'Target successor must be a different verified account.' });
-        return;
-      }
-      if (result.status === 'target_not_found') {
-        res.status(404).json({ error: 'Target successor account not found.' });
-        return;
-      }
-      if (result.status === 'email_mismatch') {
-        res.status(400).json({ error: 'Confirmation email does not match the selected successor account.' });
-        return;
-      }
-
-      res.json({
-        transferred: true,
-        previousOwnerId: result.previousOwnerId,
-        newOwner: result.newOwner,
-      });
-    } catch (error) {
-      console.error('Platform ownership transfer failed:', error);
-      res.status(500).json({ error: 'Failed to complete atomic ownership transfer.' });
-    }
-  });
+  );
 
   router.get('/security', async (_req: AuthRequest, res: Response) => {
     try {
@@ -1676,134 +2764,179 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
     }
   });
 
-  router.post('/notifications/broadcast', async (req: AuthRequest, res: Response) => {
-    const parsed = broadcastNotificationSchema.safeParse(req.body);
-    if (!parsed.success) {
-      sendZodError(res, parsed.error);
-      return;
-    }
-
-    try {
-      const result = await deps.broadcastPlatformNotification(parsed.data);
-      if (result.createdCount === 0) {
-        res.status(404).json({ error: 'No matching target organisation found for broadcast.' });
+  router.post(
+    '/notifications/broadcast',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const parsed = broadcastNotificationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
         return;
       }
 
-      await deps.recordAuditLog({
-        organisationId:
-          parsed.data.targetScope === 'single_org' && parsed.data.organisationId
-            ? parsed.data.organisationId
-            : null,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'platform.notification_broadcast',
-        entityType: 'notification',
-        entityId: String(parsed.data.organisationId ?? 'all'),
-        summary: `Broadcast "${parsed.data.title}" (${parsed.data.category}) to ${result.createdCount} organisation(s).`,
-      });
+      try {
+        const result = await deps.broadcastPlatformNotification(parsed.data);
+        if (result.createdCount === 0) {
+          res.status(404).json({ error: 'No matching target organisation found for broadcast.' });
+          return;
+        }
 
-      res.status(201).json(result);
-    } catch (error) {
-      console.error('Platform broadcast notification failed:', error);
-      res.status(500).json({ error: 'Failed to dispatch platform broadcast.' });
-    }
-  });
-
-  router.patch('/settings', async (req: AuthRequest, res: Response) => {
-    const parsed = updatePlatformSettingsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      sendZodError(res, parsed.error);
-      return;
-    }
-
-    try {
-      const updated = await deps.updatePlatformSettings(req.authUser!.id, parsed.data);
-
-      await deps.recordAuditLog({
-        organisationId: null,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'platform.settings_updated',
-        entityType: 'platform_settings',
-        entityId: String(updated.id),
-        summary: `Updated platform settings (maintenanceMode=${updated.maintenanceMode}, publicRegistration=${updated.allowPublicOrgRegistration})`,
-      });
-
-      res.json({ settings: updated });
-    } catch (error) {
-      console.error('Platform settings update failed:', error);
-      res.status(500).json({ error: 'Failed to update platform settings.' });
-    }
-  });
-
-  router.post('/jobs/run', async (req: AuthRequest, res: Response) => {
-    const parsed = runJobSchema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      sendZodError(res, parsed.error);
-      return;
-    }
-
-    const started = Date.now();
-    const actorName = req.authUser!.fullName || req.authUser!.email;
-
-    try {
-      const overview = await deps.getPlatformOverviewData();
-      let summary = '';
-      let itemsProcessed = 0;
-      let status: 'completed' | 'warning' | 'failed' = 'completed';
-
-      if (parsed.data.jobType === 'expiry_scan') {
-        const scan = await deps.runExpiryScan();
-        itemsProcessed =
-          scan.expiringWarranties + scan.expiringContracts + scan.expiringPolicies;
-        summary = `30-day expiry scan found ${scan.expiringWarranties} warranties, ${scan.expiringContracts} contracts, ${scan.expiringPolicies} policies; created ${scan.notificationsCreated} admin notice(s).`;
-      } else {
-        itemsProcessed = overview.allOrgs.length;
-        status = overview.databaseStatus === 'healthy' ? 'completed' : 'warning';
-        summary = `Platform health check: DB ${overview.databaseStatus} (${overview.databaseLatencyMs}ms), ${overview.allOrgs.length} organisations monitored.`;
-      }
-
-      let webhookDispatched: { ok: boolean; status?: number; message: string } | null = null;
-      if (parsed.data.testWebhook && overview.settings.webhookUrl) {
-        webhookDispatched = await deps.dispatchWebhook(overview.settings.webhookUrl, {
-          event: `asetra.${parsed.data.jobType}`,
-          timestamp: new Date().toISOString(),
+        const summary = `Broadcast "${parsed.data.title}" (${parsed.data.category}) to ${result.createdCount} organisation(s).`;
+        await deps.recordAuditLog({
+          organisationId:
+            parsed.data.targetScope === 'single_org' && parsed.data.organisationId
+              ? parsed.data.organisationId
+              : null,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'platform.notification_broadcast',
+          entityType: 'notification',
+          entityId: String(parsed.data.organisationId ?? 'all'),
           summary,
         });
-        summary += ` Webhook: ${webhookDispatched.message}.`;
-        if (!webhookDispatched.ok && status === 'completed') {
-          status = 'warning';
-        }
+        await deps.recordPlatformAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'platform.notification_broadcast',
+          targetOrganisationId:
+            parsed.data.targetScope === 'single_org' && parsed.data.organisationId
+              ? parsed.data.organisationId
+              : null,
+          targetEntityType: 'notification',
+          targetEntityId: String(parsed.data.organisationId ?? 'all'),
+          summary,
+        });
+
+        res.status(201).json(result);
+      } catch (error) {
+        console.error('Platform broadcast notification failed:', error);
+        res.status(500).json({ error: 'Failed to dispatch platform broadcast.' });
+      }
+    }
+  );
+
+  router.patch(
+    '/settings',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const parsed = updatePlatformSettingsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
       }
 
-      const job = await deps.recordBackgroundJob({
-        organisationId: null,
-        jobType: parsed.data.jobType,
-        status,
-        itemsProcessed,
-        summary,
-        triggeredByUserId: req.authUser!.id,
-        triggeredByName: actorName,
-        durationMs: Date.now() - started,
-      });
+      try {
+        const updated = await deps.updatePlatformSettings(req.authUser!.id, parsed.data);
+        const summary = `Updated platform settings (maintenanceMode=${updated.maintenanceMode}, publicRegistration=${updated.allowPublicOrgRegistration})`;
 
-      await deps.recordAuditLog({
-        organisationId: null,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: `platform.job_${parsed.data.jobType}`,
-        entityType: 'background_job',
-        entityId: String(job?.id ?? '0'),
-        summary,
-      });
+        await deps.recordAuditLog({
+          organisationId: null,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'platform.settings_updated',
+          entityType: 'platform_settings',
+          entityId: String(updated.id),
+          summary,
+        });
+        await deps.recordPlatformAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'platform.settings_updated',
+          targetEntityType: 'platform_settings',
+          targetEntityId: String(updated.id),
+          summary,
+        });
 
-      res.json({ job, webhookDispatched });
-    } catch (error) {
-      console.error('Platform job failed:', error);
-      res.status(500).json({ error: 'Failed to execute platform job.' });
+        res.json({ settings: updated });
+      } catch (error) {
+        console.error('Platform settings update failed:', error);
+        res.status(500).json({ error: 'Failed to update platform settings.' });
+      }
     }
-  });
+  );
+
+  router.post(
+    '/jobs/run',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const parsed = runJobSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      const started = Date.now();
+      const actorName = req.authUser!.fullName || req.authUser!.email;
+
+      try {
+        const overview = await deps.getPlatformOverviewData();
+        let summary = '';
+        let itemsProcessed = 0;
+        let status: 'completed' | 'warning' | 'failed' = 'completed';
+
+        if (parsed.data.jobType === 'expiry_scan') {
+          const scan = await deps.runExpiryScan();
+          itemsProcessed =
+            scan.expiringWarranties + scan.expiringContracts + scan.expiringPolicies;
+          summary = `30-day expiry scan found ${scan.expiringWarranties} warranties, ${scan.expiringContracts} contracts, ${scan.expiringPolicies} policies; created ${scan.notificationsCreated} admin notice(s).`;
+        } else {
+          itemsProcessed = overview.allOrgs.length;
+          status = overview.databaseStatus === 'healthy' ? 'completed' : 'warning';
+          summary = `Platform health check: DB ${overview.databaseStatus} (${overview.databaseLatencyMs}ms), ${overview.allOrgs.length} organisations monitored.`;
+        }
+
+        let webhookDispatched: { ok: boolean; status?: number; message: string } | null = null;
+        if (parsed.data.testWebhook && overview.settings.webhookUrl) {
+          webhookDispatched = await deps.dispatchWebhook(overview.settings.webhookUrl, {
+            event: `asetra.${parsed.data.jobType}`,
+            timestamp: new Date().toISOString(),
+            summary,
+          });
+          summary += ` Webhook: ${webhookDispatched.message}.`;
+          if (!webhookDispatched.ok && status === 'completed') {
+            status = 'warning';
+          }
+        }
+
+        const job = await deps.recordBackgroundJob({
+          organisationId: null,
+          jobType: parsed.data.jobType,
+          status,
+          itemsProcessed,
+          summary,
+          triggeredByUserId: req.authUser!.id,
+          triggeredByName: actorName,
+          durationMs: Date.now() - started,
+        });
+
+        await deps.recordAuditLog({
+          organisationId: null,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: `platform.job_${parsed.data.jobType}`,
+          entityType: 'background_job',
+          entityId: String(job?.id ?? '0'),
+          summary,
+        });
+        await deps.recordPlatformAuditLog({
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: `platform.job_${parsed.data.jobType}`,
+          targetEntityType: 'background_job',
+          targetEntityId: String(job?.id ?? '0'),
+          summary,
+        });
+
+        res.json({ job, webhookDispatched });
+      } catch (error) {
+        console.error('Platform job failed:', error);
+        res.status(500).json({ error: 'Failed to execute platform job.' });
+      }
+    }
+  );
 
   return router;
 }

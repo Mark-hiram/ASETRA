@@ -2,7 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  Clock,
+  FileText,
   Filter,
+  KeyRound,
   Lock,
   Plus,
   Search,
@@ -10,18 +13,22 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
-  Users,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
   ORGANISATION_STATUSES,
+  ORGANISATION_TYPES,
   SUBSCRIPTION_PLANS,
   getRoleLabel,
 } from '../../shared/asetra';
 import { BackButton } from '../BackButton';
 import type {
+  PlatformAuditLogRecord,
   PlatformOrganisationSummary,
   PlatformSecurityPayload,
+  PlatformSupportInspectionPayload,
+  PlatformSupportSessionRecord,
   PlatformUsersPayload,
 } from '../../types/client';
 import {
@@ -41,38 +48,103 @@ function effectiveLimit(plan: string, custom: number | null, kind: 'assets' | 'u
 /* ============================================================================
    2. Organisation Management
    ============================================================================ */
+export interface CreatePlatformOrgInput {
+  name: string;
+  type: string;
+  country: string;
+  currency: string;
+  assetIdPrefix: string;
+  subscriptionPlan: string;
+  adminEmail: string;
+  seedStarterStructure: boolean;
+  reason: string;
+}
+
 export const OrganisationsSection: React.FC<{
   organisations: PlatformOrganisationSummary[];
+  supportSessions: PlatformSupportSessionRecord[];
+  activeSupportInspection: PlatformSupportInspectionPayload | null;
   onSaveOrgGovernance: (
     orgId: number,
     payload: {
       status: string;
+      reason: string;
       suspensionReason: string;
       subscriptionPlan: string;
       maxAssetsLimit: number | null;
       maxUsersLimit: number | null;
     }
   ) => Promise<boolean>;
-  onOpenNewOrgModal?: () => void;
-  onInspectOrgWorkspace?: (orgId: number) => void;
-}> = ({ organisations, onSaveOrgGovernance, onOpenNewOrgModal, onInspectOrgWorkspace }) => {
+  onCreateOrganisation: (payload: CreatePlatformOrgInput) => Promise<boolean>;
+  onDeleteOrganisation: (
+    orgId: number,
+    payload: { confirmName: string; reason: string }
+  ) => Promise<boolean>;
+  onStartSupportSession: (payload: {
+    organisationId: number;
+    reason: string;
+    durationMinutes: number;
+  }) => Promise<boolean>;
+  onInspectSupportSession: (sessionId: number) => Promise<boolean>;
+  onEndSupportSession: (sessionId: number) => Promise<boolean>;
+  onClearSupportInspection: () => void;
+}> = ({
+  organisations,
+  supportSessions,
+  activeSupportInspection,
+  onSaveOrgGovernance,
+  onCreateOrganisation,
+  onDeleteOrganisation,
+  onStartSupportSession,
+  onInspectSupportSession,
+  onEndSupportSession,
+  onClearSupportInspection,
+}) => {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [planFilter, setPlanFilter] = useState('all');
   const [selectedRow, setSelectedRow] = useState<PlatformOrganisationSummary | null>(null);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState({
     status: 'active',
+    reason: '',
     suspensionReason: '',
     subscriptionPlan: 'starter',
     maxAssetsLimit: '',
     maxUsersLimit: '',
   });
 
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [creatingOrg, setCreatingOrg] = useState(false);
+  const [createForm, setCreateForm] = useState<CreatePlatformOrgInput>({
+    name: '',
+    type: 'company',
+    country: '',
+    currency: 'USD',
+    assetIdPrefix: 'AST',
+    subscriptionPlan: 'starter',
+    adminEmail: '',
+    seedStarterStructure: true,
+    reason: 'Platform administrator tenant provisioning',
+  });
+
+  const [deleteTarget, setDeleteTarget] = useState<PlatformOrganisationSummary | null>(null);
+  const [deleteConfirmName, setDeleteConfirmName] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deletingOrg, setDeletingOrg] = useState(false);
+
+  const [supportTarget, setSupportTarget] = useState<PlatformOrganisationSummary | null>(null);
+  const [supportReason, setSupportReason] = useState('');
+  const [supportDuration, setSupportDuration] = useState(30);
+  const [startingSupport, setStartingSupport] = useState(false);
+
   const openGovernanceDrawer = (row: PlatformOrganisationSummary) => {
     setSelectedRow(row);
+    setFormError(null);
     setForm({
       status: row.organisation.status || 'active',
+      reason: '',
       suspensionReason: row.organisation.suspensionReason || '',
       subscriptionPlan: row.organisation.subscriptionPlan || 'starter',
       maxAssetsLimit:
@@ -100,10 +172,26 @@ export const OrganisationsSection: React.FC<{
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedRow) return;
+    const isSuspending = form.status === 'suspended';
+    const isReactivating =
+      selectedRow.organisation.status === 'suspended' && form.status === 'active';
+    const effectiveReason = (form.reason || form.suspensionReason).trim();
+
+    if ((isSuspending || isReactivating) && effectiveReason.length < 5) {
+      setFormError(
+        `A written justification (minimum 5 characters) is required when ${
+          isSuspending ? 'suspending' : 'reactivating'
+        } an organisation.`
+      );
+      return;
+    }
+
+    setFormError(null);
     setSaving(true);
     const ok = await onSaveOrgGovernance(selectedRow.organisation.id, {
       status: form.status,
-      suspensionReason: form.suspensionReason,
+      reason: effectiveReason,
+      suspensionReason: isSuspending ? form.suspensionReason.trim() || effectiveReason : '',
       subscriptionPlan: form.subscriptionPlan,
       maxAssetsLimit: form.maxAssetsLimit.trim() ? Number(form.maxAssetsLimit) : null,
       maxUsersLimit: form.maxUsersLimit.trim() ? Number(form.maxUsersLimit) : null,
@@ -111,6 +199,64 @@ export const OrganisationsSection: React.FC<{
     setSaving(false);
     if (ok) setSelectedRow(null);
   };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingOrg(true);
+    const ok = await onCreateOrganisation(createForm);
+    setCreatingOrg(false);
+    if (ok) {
+      setShowCreateModal(false);
+      setCreateForm({
+        name: '',
+        type: 'company',
+        country: '',
+        currency: 'USD',
+        assetIdPrefix: 'AST',
+        subscriptionPlan: 'starter',
+        adminEmail: '',
+        seedStarterStructure: true,
+        reason: 'Platform administrator tenant provisioning',
+      });
+    }
+  };
+
+  const handleDeleteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteTarget) return;
+    setDeletingOrg(true);
+    const ok = await onDeleteOrganisation(deleteTarget.organisation.id, {
+      confirmName: deleteConfirmName.trim(),
+      reason: deleteReason.trim(),
+    });
+    setDeletingOrg(false);
+    if (ok) {
+      setDeleteTarget(null);
+      setDeleteConfirmName('');
+      setDeleteReason('');
+      setSelectedRow(null);
+    }
+  };
+
+  const handleStartSupport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supportTarget) return;
+    setStartingSupport(true);
+    const ok = await onStartSupportSession({
+      organisationId: supportTarget.organisation.id,
+      reason: supportReason.trim(),
+      durationMinutes: supportDuration,
+    });
+    setStartingSupport(false);
+    if (ok) {
+      setSupportTarget(null);
+      setSupportReason('');
+    }
+  };
+
+  const activeSupportSessions = supportSessions.filter(
+    (s) => s.status === 'active' && new Date(s.expiresAt).getTime() > Date.now()
+  );
 
   return (
     <div className="space-y-5">
@@ -158,18 +304,66 @@ export const OrganisationsSection: React.FC<{
           <span className="text-xs font-mono tabular-nums text-slate-400">
             {filtered.length} / {organisations.length} tenants
           </span>
-          {onOpenNewOrgModal && (
-            <button
-              type="button"
-              onClick={onOpenNewOrgModal}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Onboard Tenant
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowCreateModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Create Organisation
+          </button>
         </div>
       </div>
+
+      {activeSupportSessions.length > 0 && (
+        <div className="bg-[#0C182B] border border-cyan-500/40 rounded-lg p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
+              <KeyRound className="w-4 h-4 shrink-0" />
+              <span>Active Time-Bound Support Access Sessions ({activeSupportSessions.length})</span>
+            </div>
+            <span className="text-[11px] font-mono text-slate-400">
+              Read-only diagnostic mode · Audited as &ldquo;Platform support&rdquo;
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {activeSupportSessions.map((session) => {
+              const targetOrg = organisations.find((o) => o.organisation.id === session.organisationId);
+              return (
+                <div
+                  key={session.id}
+                  className="bg-[#081221] border border-slate-800 rounded-md px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-white truncate">
+                      {targetOrg?.organisation.name || `Organisation #${session.organisationId}`}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      Reason: {session.reason} · Expires {formatDateTime(session.expiresAt)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onInspectSupportSession(session.id)}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-cyan-300 border border-cyan-500/40 rounded hover:bg-cyan-500/10 cursor-pointer"
+                    >
+                      Inspect Snapshot
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onEndSupportSession(session.id)}
+                      className="px-2.5 py-1 text-[11px] font-medium text-rose-300 border border-rose-500/40 rounded hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      End
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
         <div className="overflow-x-auto">
@@ -255,15 +449,18 @@ export const OrganisationsSection: React.FC<{
                       {org.currency} {row.totalAssetValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-2">
-                      {onInspectOrgWorkspace && (
-                        <button
-                          type="button"
-                          onClick={() => onInspectOrgWorkspace(org.id)}
-                          className="px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white border border-slate-700 hover:border-slate-500 rounded cursor-pointer"
-                        >
-                          Open Workspace
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSupportTarget(row);
+                          setSupportReason('');
+                          setSupportDuration(30);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-cyan-300 hover:text-white border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 rounded cursor-pointer"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        Support Access
+                      </button>
                       <button
                         type="button"
                         onClick={() => openGovernanceDrawer(row)}
@@ -379,18 +576,41 @@ export const OrganisationsSection: React.FC<{
                 </div>
               </div>
 
-              {form.status === 'suspended' && (
+              {(form.status === 'suspended' ||
+                (selectedRow.organisation.status === 'suspended' && form.status === 'active')) && (
                 <div>
-                  <label className="block text-xs font-medium text-rose-300 mb-1">
-                    Suspension Reason (displayed to tenant users)
+                  <label className="block text-xs font-medium text-amber-300 mb-1">
+                    {form.status === 'suspended'
+                      ? 'Suspension Justification * (min 5 chars, displayed to tenant)'
+                      : 'Reactivation Justification * (min 5 chars, recorded in audit log)'}
                   </label>
                   <input
                     type="text"
-                    value={form.suspensionReason}
-                    onChange={(e) => setForm((f) => ({ ...f, suspensionReason: e.target.value }))}
-                    placeholder="e.g. Compliance verification pending or billing hold"
-                    className="w-full bg-[#060D1A] border border-rose-500/40 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-rose-400"
+                    required
+                    minLength={5}
+                    maxLength={300}
+                    value={form.status === 'suspended' ? form.suspensionReason || form.reason : form.reason}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setForm((f) => ({
+                        ...f,
+                        reason: val,
+                        suspensionReason: f.status === 'suspended' ? val : f.suspensionReason,
+                      }));
+                    }}
+                    placeholder={
+                      form.status === 'suspended'
+                        ? 'e.g. Compliance verification pending or billing hold'
+                        : 'e.g. Billing hold cleared and admin verification completed'
+                    }
+                    className="w-full bg-[#060D1A] border border-amber-500/40 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
                   />
+                </div>
+              )}
+
+              {formError && (
+                <div className="p-2.5 rounded bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200">
+                  {formError}
                 </div>
               )}
 
@@ -423,23 +643,455 @@ export const OrganisationsSection: React.FC<{
                 </div>
               </div>
 
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteTarget(selectedRow);
+                    setDeleteConfirmName('');
+                    setDeleteReason('');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-300 border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 rounded-md cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Organisation
+                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRow(null)}
+                    className="px-4 py-2 text-xs font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="px-4 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
+                  >
+                    {saving ? 'Applying…' : 'Save Governance Policy'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create Organisation Modal (Platform Level) */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#0C182B] border border-slate-700 rounded-lg max-w-xl w-full overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#081221]">
+              <div>
+                <h3 className="text-sm font-bold text-white font-display">
+                  Create Tenant Organisation
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Provisions an isolated PostgreSQL workspace without adding the Platform Owner as a tenant member.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateSubmit} className="p-6 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-slate-300 mb-1">Organisation Name *</label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    value={createForm.name}
+                    onChange={(e) => setCreateForm((f) => ({ ...f, name: e.target.value }))}
+                    placeholder="e.g. Northgate Regional Hospital"
+                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Sector Type</label>
+                  <select
+                    value={createForm.type}
+                    onChange={(e) => setCreateForm((f) => ({ ...f, type: e.target.value }))}
+                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                  >
+                    {ORGANISATION_TYPES.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Subscription Plan</label>
+                  <select
+                    value={createForm.subscriptionPlan}
+                    onChange={(e) => setCreateForm((f) => ({ ...f, subscriptionPlan: e.target.value }))}
+                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                  >
+                    {SUBSCRIPTION_PLANS.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Asset ID Prefix</label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={6}
+                    value={createForm.assetIdPrefix}
+                    onChange={(e) =>
+                      setCreateForm((f) => ({
+                        ...f,
+                        assetIdPrefix: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''),
+                      }))
+                    }
+                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono focus:outline-none focus:border-teal-400"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Currency & Country</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={createForm.currency}
+                      onChange={(e) =>
+                        setCreateForm((f) => ({ ...f, currency: e.target.value.toUpperCase() }))
+                      }
+                      className="w-20 bg-[#060D1A] border border-slate-700 rounded-md px-2.5 py-2 text-white font-mono focus:outline-none focus:border-teal-400"
+                    />
+                    <input
+                      type="text"
+                      value={createForm.country}
+                      onChange={(e) => setCreateForm((f) => ({ ...f, country: e.target.value }))}
+                      placeholder="Country"
+                      className="flex-1 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                    />
+                  </div>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-slate-300 mb-1">
+                    Initial Organisation Admin Email (Optional invitation)
+                  </label>
+                  <input
+                    type="email"
+                    value={createForm.adminEmail}
+                    onChange={(e) => setCreateForm((f) => ({ ...f, adminEmail: e.target.value }))}
+                    placeholder="admin@institution.org"
+                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono focus:outline-none focus:border-teal-400"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-slate-300 mb-1">Provisioning Reason</label>
+                  <input
+                    type="text"
+                    required
+                    minLength={5}
+                    value={createForm.reason}
+                    onChange={(e) => setCreateForm((f) => ({ ...f, reason: e.target.value }))}
+                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                  />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={createForm.seedStarterStructure}
+                  onChange={(e) =>
+                    setCreateForm((f) => ({ ...f, seedStarterStructure: e.target.checked }))
+                  }
+                  className="rounded border-slate-600 bg-[#060D1A]"
+                />
+                <span>Seed Headquarters branch, starter departments, and core asset categories</span>
+              </label>
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setSelectedRow(null)}
-                  className="px-4 py-2 text-xs font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
+                  disabled={creatingOrg}
+                  className="px-4 py-2 font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
                 >
-                  {saving ? 'Applying…' : 'Save Governance Policy'}
+                  {creatingOrg ? 'Provisioning…' : 'Create Organisation'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Organisation Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#0C182B] border border-rose-500/40 rounded-lg max-w-lg w-full overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#081221]">
+              <div>
+                <h3 className="text-sm font-bold text-rose-300 font-display">
+                  Permanent Organisation Deletion
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Cascade-deletes all assets, work orders, audits, financial records, and memberships for{' '}
+                  <strong className="text-white">{deleteTarget.organisation.name}</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleDeleteSubmit} className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">
+                  Type <span className="font-mono text-rose-300">{deleteTarget.organisation.name}</span>{' '}
+                  (or slug <span className="font-mono text-rose-300">{deleteTarget.organisation.slug}</span>) to confirm
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={deleteConfirmName}
+                  onChange={(e) => setDeleteConfirmName(e.target.value)}
+                  placeholder={deleteTarget.organisation.name}
+                  className="w-full bg-[#060D1A] border border-rose-500/40 rounded-md px-3 py-2 text-white font-mono focus:outline-none focus:border-rose-400"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">
+                  Written Deletion Justification * (min 5 characters)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={5}
+                  maxLength={300}
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  placeholder="e.g. Tenant offboarded under signed closure request"
+                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-rose-400"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    deletingOrg ||
+                    deleteReason.trim().length < 5 ||
+                    (deleteConfirmName.trim().toLowerCase() !==
+                      deleteTarget.organisation.name.trim().toLowerCase() &&
+                      deleteConfirmName.trim().toLowerCase() !==
+                        deleteTarget.organisation.slug.trim().toLowerCase())
+                  }
+                  className="px-4 py-2 font-semibold bg-rose-600 hover:bg-rose-500 text-white rounded-md disabled:opacity-40 cursor-pointer"
+                >
+                  {deletingOrg ? 'Deleting…' : 'Permanently Delete Tenant'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Start Time-Bound Support Access Session Modal */}
+      {supportTarget && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#0C182B] border border-cyan-500/40 rounded-lg max-w-lg w-full overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#081221]">
+              <div>
+                <h3 className="text-sm font-bold text-white font-display">
+                  Initiate Support Access Mode
+                </h3>
+                <p className="text-[11px] text-cyan-300 mt-0.5">
+                  Target: {supportTarget.organisation.name} ({supportTarget.organisation.slug})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSupportTarget(null)}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleStartSupport} className="p-6 space-y-4 text-xs">
+              <div className="bg-cyan-500/10 border border-cyan-500/30 rounded-md p-3.5 text-cyan-100 leading-relaxed">
+                Support Access opens a scoped, read-only diagnostic snapshot of asset status,
+                work-order counts, and role counts. Every start, inspection, and closure is written
+                to the tenant audit log attributed to{' '}
+                <strong className="text-white">Platform support</strong>.
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">
+                  Support Ticket / Justification * (min 5 characters)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={5}
+                  maxLength={300}
+                  value={supportReason}
+                  onChange={(e) => setSupportReason(e.target.value)}
+                  placeholder="e.g. Investigating asset quota discrepancy per ticket #412"
+                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">
+                  Session Duration Cap (minutes, max 60)
+                </label>
+                <select
+                  value={supportDuration}
+                  onChange={(e) => setSupportDuration(Number(e.target.value))}
+                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
+                >
+                  <option value={15}>15 minutes</option>
+                  <option value={30}>30 minutes</option>
+                  <option value={45}>45 minutes</option>
+                  <option value={60}>60 minutes</option>
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setSupportTarget(null)}
+                  className="px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={startingSupport || supportReason.trim().length < 5}
+                  className="px-4 py-2 font-semibold bg-cyan-400 hover:bg-cyan-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
+                >
+                  {startingSupport ? 'Starting Session…' : 'Open Support Access'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Read-Only Support Access Inspection Snapshot Modal */}
+      {activeSupportInspection && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#0C182B] border border-cyan-500/40 rounded-lg max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#081221] shrink-0">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-mono text-cyan-300">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>SUPPORT SESSION #{activeSupportInspection.session.id} · READ-ONLY SNAPSHOT</span>
+                </div>
+                <h3 className="text-base font-bold text-white font-display mt-0.5">
+                  {activeSupportInspection.organisation.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={onClearSupportInspection}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5 text-xs">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="bg-[#081221] border border-slate-800 rounded p-3">
+                  <div className="text-slate-400">Assets</div>
+                  <div className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
+                    {activeSupportInspection.metrics.assetsCount}
+                  </div>
+                </div>
+                <div className="bg-[#081221] border border-slate-800 rounded p-3">
+                  <div className="text-slate-400">Members</div>
+                  <div className="text-lg font-bold font-mono tabular-nums text-cyan-300 mt-0.5">
+                    {activeSupportInspection.metrics.membersCount}
+                  </div>
+                </div>
+                <div className="bg-[#081221] border border-slate-800 rounded p-3">
+                  <div className="text-slate-400">Open Work Orders</div>
+                  <div className="text-lg font-bold font-mono tabular-nums text-amber-300 mt-0.5">
+                    {activeSupportInspection.metrics.openWorkOrdersCount}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="font-semibold text-white mb-2">
+                  Recent Non-Secret Asset Records (Latest {activeSupportInspection.recentAssets.length})
+                </div>
+                <div className="border border-slate-800 rounded overflow-hidden">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#081221] border-b border-slate-800 text-[11px] text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2">Asset Code</th>
+                        <th className="px-3 py-2">Name</th>
+                        <th className="px-3 py-2">Status</th>
+                        <th className="px-3 py-2">Condition</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/80">
+                      {activeSupportInspection.recentAssets.map((a) => (
+                        <tr key={a.id}>
+                          <td className="px-3 py-2 font-mono text-cyan-300">{a.assetCode}</td>
+                          <td className="px-3 py-2 text-white">{a.name}</td>
+                          <td className="px-3 py-2 capitalize text-slate-300">{a.status}</td>
+                          <td className="px-3 py-2 capitalize text-slate-400">{a.condition}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {activeSupportInspection.recentAssets.length === 0 && (
+                    <EmptyStateRow message="No asset records registered in this tenant." />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-slate-800 bg-[#081221] flex items-center justify-between gap-3 shrink-0">
+              <span className="text-[11px] font-mono text-slate-400">
+                Expires {formatDateTime(activeSupportInspection.session.expiresAt)}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => onEndSupportSession(activeSupportInspection.session.id)}
+                  className="px-3.5 py-1.5 text-xs font-medium text-rose-300 border border-rose-500/40 rounded hover:bg-rose-500/10 cursor-pointer"
+                >
+                  End Support Session
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearSupportInspection}
+                  className="px-3.5 py-1.5 text-xs font-semibold bg-slate-800 text-white rounded hover:bg-slate-700 cursor-pointer"
+                >
+                  Close Snapshot
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1225,6 +1877,99 @@ export const SecurityAuditSection: React.FC<{
             </tbody>
           </table>
           {filteredLogs.length === 0 && <EmptyStateRow message="No matching audit events." />}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   5b. Dedicated Platform Audit Log Ledger (platform_audit_logs)
+   ============================================================================ */
+export const PlatformAuditLogsSection: React.FC<{
+  logs: PlatformAuditLogRecord[];
+  loading: boolean;
+}> = ({ logs, loading }) => {
+  const [query, setQuery] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return logs;
+    return logs.filter(
+      (log) =>
+        log.action.toLowerCase().includes(q) ||
+        log.summary.toLowerCase().includes(q) ||
+        log.reason.toLowerCase().includes(q) ||
+        log.actorEmail.toLowerCase().includes(q)
+    );
+  }, [logs, query]);
+
+  if (loading && logs.length === 0) {
+    return <EmptyStateRow message="Loading immutable platform audit log…" />;
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+          <FileText className="w-4 h-4 text-teal-400" />
+          <span>Platform Console Audit Trail</span>
+        </div>
+        <div className="relative min-w-[240px]">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter action, actor, or reason…"
+            className="w-full bg-[#060D1A] border border-slate-700 rounded-md pl-9 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
+          />
+        </div>
+      </div>
+
+      <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#081221] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+              <tr>
+                <th className="px-4 py-2.5 font-medium">Timestamp</th>
+                <th className="px-4 py-2.5 font-medium">Action</th>
+                <th className="px-4 py-2.5 font-medium">Actor</th>
+                <th className="px-4 py-2.5 font-medium">Target</th>
+                <th className="px-4 py-2.5 font-medium">Justification & Summary</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/80">
+              {filtered.map((log) => (
+                <tr key={log.id} className="hover:bg-[#102038]/40">
+                  <td className="px-4 py-2.5 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                    {formatDateTime(log.createdAt)}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-[11px] text-cyan-300 whitespace-nowrap">
+                    {log.action}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-[11px] text-slate-200 whitespace-nowrap">
+                    {log.actorEmail || 'system'}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                    {log.targetEntityType} #{log.targetEntityId || '—'}
+                    {log.targetOrganisationId != null && ` (Org #${log.targetOrganisationId})`}
+                  </td>
+                  <td className="px-4 py-2.5 text-slate-300">
+                    <div>{log.summary}</div>
+                    {log.reason && (
+                      <div className="text-[11px] text-amber-300/90 mt-0.5">
+                        Reason: {log.reason}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {filtered.length === 0 && (
+            <EmptyStateRow message="No platform audit log entries match the active query." />
+          )}
         </div>
       </div>
     </div>

@@ -457,6 +457,7 @@ function createIsolationHarness() {
       const created: AssetFixture = {
         id: nextAssetId++,
         ...input,
+        assetCode: input.assetCode || `${input.assetIdPrefix || 'AST'}-${input.branchCode || 'HQ'}-2026-${nextAssetId}`,
         createdAt: new Date(),
         updatedAt: new Date(),
       };

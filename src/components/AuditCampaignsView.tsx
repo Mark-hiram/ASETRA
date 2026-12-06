@@ -138,16 +138,15 @@ export const AuditCampaignsView: React.FC<AuditCampaignsViewProps> = ({
     setError(null);
     try {
       const token = await getToken();
-      await apiRequest(`/api/accountability/campaigns/${campaignId}`, {
-        method: 'PATCH',
+      await apiRequest(`/api/accountability/campaigns/${campaignId}/submit`, {
+        method: 'POST',
         token,
         organisationId: orgId,
-        body: { status: 'pending_approval' },
       });
       await loadData();
       await openDetail(campaignId);
     } catch (err: any) {
-      setError(err?.message || 'Failed to update campaign status.');
+      setError(err?.message || 'Failed to submit campaign for approval.');
     } finally {
       setBusyAction(false);
     }
@@ -406,7 +405,8 @@ export const AuditCampaignsView: React.FC<AuditCampaignsViewProps> = ({
                       )}
 
                     {canManage &&
-                      ['planned', 'in_progress'].includes(detail.campaign.status) && (
+                      detail.campaign.status === 'in_progress' &&
+                      detail.campaign.verifiedAssetsCount > 0 && (
                         <button
                           type="button"
                           disabled={busyAction}
@@ -421,8 +421,7 @@ export const AuditCampaignsView: React.FC<AuditCampaignsViewProps> = ({
                 </div>
 
                 {/* Supervisor Approval */}
-                {canApprove &&
-                  !['approved', 'closed'].includes(detail.campaign.status) && (
+                {canApprove && detail.campaign.status === 'pending_approval' && (
                     <div className="border border-slate-200 rounded-lg p-4 space-y-3">
                       <div className="text-xs font-semibold text-[#0F1E36] flex items-center gap-1.5">
                         <ShieldCheck className="w-4 h-4 text-teal-600" />

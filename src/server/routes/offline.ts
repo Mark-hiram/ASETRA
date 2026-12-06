@@ -179,6 +179,7 @@ export interface OfflineRouterDeps {
     role: string;
     membershipId: number | null;
     op: z.infer<typeof syncOperationSchema>;
+    recordAuditLogFn?: typeof recordAuditLog;
   }) => Promise<OfflineSyncResult>;
 }
 
@@ -236,9 +237,11 @@ const defaultOfflineDeps: OfflineRouterDeps = {
     organisationId,
     userId,
     actorName,
+    actorEmail,
     role,
     membershipId,
     op,
+    recordAuditLogFn = recordAuditLog,
   }) {
     return db.transaction(async (tx) => {
       // Idempotency guard per organisation + operationId
@@ -366,6 +369,19 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           summary: `Synced ${verification.verificationCode} for ${asset.assetCode}.`,
         });
 
+        await recordAuditLogFn(
+          {
+            organisationId,
+            actorUserId: userId,
+            actorEmail: actorEmail || actorName,
+            action: 'offline.qr_verification_synced',
+            entityType: 'physical_verification',
+            entityId: String(verification.id),
+            summary: `Synced offline QR verification ${verification.verificationCode} (${verification.verificationOutcome}) for ${asset.assetCode}.`,
+          },
+          tx
+        );
+
         return {
           operationId: op.operationId,
           status: 'applied' as const,
@@ -452,6 +468,19 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           status: 'applied',
           summary: `Synced fault ${fault.faultCode} for ${asset.assetCode}.`,
         });
+
+        await recordAuditLogFn(
+          {
+            organisationId,
+            actorUserId: userId,
+            actorEmail: actorEmail || actorName,
+            action: 'offline.fault_report_synced',
+            entityType: 'fault_report',
+            entityId: String(fault.id),
+            summary: `Synced offline fault report ${fault.faultCode} for ${asset.assetCode}.`,
+          },
+          tx
+        );
 
         return {
           operationId: op.operationId,
@@ -620,6 +649,19 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           summary: `Synced update to ${updatedWo.workOrderCode}.`,
         });
 
+        await recordAuditLogFn(
+          {
+            organisationId,
+            actorUserId: userId,
+            actorEmail: actorEmail || actorName,
+            action: 'offline.work_order_synced',
+            entityType: 'work_order',
+            entityId: String(updatedWo.id),
+            summary: `Synced offline work order update for ${updatedWo.workOrderCode} (status: ${updatedWo.status}).`,
+          },
+          tx
+        );
+
         return {
           operationId: op.operationId,
           status: 'applied' as const,
@@ -740,6 +782,19 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           summary: `Created pending transfer request ${transfer.transferCode} from offline draft.`,
         });
 
+        await recordAuditLogFn(
+          {
+            organisationId,
+            actorUserId: userId,
+            actorEmail: actorEmail || actorName,
+            action: 'offline.transfer_draft_synced',
+            entityType: 'asset_transfer',
+            entityId: String(transfer.id),
+            summary: `Created pending transfer ${transfer.transferCode} for ${asset.assetCode} from offline draft.`,
+          },
+          tx
+        );
+
         return {
           operationId: op.operationId,
           status: 'applied' as const,
@@ -808,70 +863,87 @@ export function createOfflineRouter(overrides: Partial<OfflineRouterDeps> = {}) 
         return;
       }
 
-      const started = Date.now();
-      const orgId = req.orgContext!.organisation.id;
-      const actorName = req.authUser!.fullName || req.authUser!.email;
-      const results: OfflineSyncResult[] = [];
+      try {
+        const started = Date.now();
+        const orgId = req.orgContext!.organisation.id;
+        const actorName = req.authUser!.fullName || req.authUser!.email;
+        const results: OfflineSyncResult[] = [];
 
-      for (const op of parsed.data.operations) {
-        try {
-          const result = await deps.processOfflineOperation({
-            organisationId: orgId,
-            userId: req.authUser!.id,
-            actorName,
-            actorEmail: req.authUser!.email,
-            role: req.orgContext!.role,
-            membershipId: req.orgContext!.membershipId,
-            op,
-          });
-          results.push(result);
-        } catch (error) {
-          if (error instanceof TenantOwnershipError) {
-            results.push({
-              operationId: op.operationId,
-              status: 'rejected',
-              message: error.message,
+        for (const op of parsed.data.operations) {
+          let auditFailed = false;
+          try {
+            const result = await deps.processOfflineOperation({
+              organisationId: orgId,
+              userId: req.authUser!.id,
+              actorName,
+              actorEmail: req.authUser!.email,
+              role: req.orgContext!.role,
+              membershipId: req.orgContext!.membershipId,
+              op,
+              recordAuditLogFn: async (entry, tx) => {
+                try {
+                  await deps.recordAuditLog(entry, tx);
+                } catch (auditErr) {
+                  auditFailed = true;
+                  throw auditErr;
+                }
+              },
             });
-          } else {
-            results.push({
-              operationId: op.operationId,
-              status: 'rejected',
-              message: 'Failed to process offline operation due to server validation error.',
-            });
+            results.push(result);
+          } catch (error) {
+            if (auditFailed) {
+              throw error;
+            }
+            if (error instanceof TenantOwnershipError) {
+              results.push({
+                operationId: op.operationId,
+                status: 'rejected',
+                message: error.message,
+              });
+            } else {
+              results.push({
+                operationId: op.operationId,
+                status: 'rejected',
+                message: 'Failed to process offline operation due to server validation error.',
+              });
+            }
           }
         }
-      }
 
-      const appliedCount = results.filter((r) => r.status === 'applied').length;
-      const conflictCount = results.filter((r) => r.status === 'conflict').length;
+        const appliedCount = results.filter((r) => r.status === 'applied').length;
+        const conflictCount = results.filter((r) => r.status === 'conflict').length;
 
-      if (appliedCount > 0) {
-        await deps.recordAuditLog({
+        if (appliedCount > 0) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'offline.batch_synced',
+            entityType: 'offline_sync',
+            entityId: `${appliedCount}`,
+            summary: `Synchronised ${appliedCount} offline operation(s) (${conflictCount} conflict(s)).`,
+          });
+        }
+
+        await deps.recordBackgroundJob({
           organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'offline.batch_synced',
-          entityType: 'offline_sync',
-          entityId: `${appliedCount}`,
-          summary: `Synchronised ${appliedCount} offline operation(s) (${conflictCount} conflict(s)).`,
+          jobType: 'offline_sync',
+          status: conflictCount > 0 ? 'warning' : 'completed',
+          itemsProcessed: results.length,
+          summary: `Offline sync batch: ${appliedCount} applied, ${conflictCount} conflict(s).`,
+          triggeredByUserId: req.authUser!.id,
+          triggeredByName: actorName,
+          durationMs: Date.now() - started,
         });
+
+        res.json({
+          syncedAt: new Date().toISOString(),
+          results,
+        });
+      } catch (error) {
+        console.error('Failed to synchronise offline operations:', error);
+        res.status(500).json({ error: 'Failed to synchronise offline operations.' });
       }
-
-      await deps.recordBackgroundJob({
-        organisationId: orgId,
-        jobType: 'offline_sync',
-        status: conflictCount > 0 ? 'warning' : 'completed',
-        itemsProcessed: results.length,
-        summary: `Offline sync batch: ${appliedCount} applied, ${conflictCount} conflict(s).`,
-        triggeredByUserId: req.authUser!.id,
-        triggeredByName: actorName,
-        durationMs: Date.now() - started,
-      });
-
-      res.json({
-        syncedAt: new Date().toISOString(),
-        results,
-      });
     }
   );
 

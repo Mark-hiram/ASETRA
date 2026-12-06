@@ -20,7 +20,9 @@ function createPlatformAndQuotaHarness() {
     [11, { id: 11, uid: 'uid-recovery', email: 'recovery@asetra.app', fullName: 'Recovery Owner', avatarUrl: '', isPlatformSuperAdmin: false }],
   ]);
 
-  const auditEvents: Array<{ action: string; summary: string }> = [];
+  const auditEvents: Array<{ action: string; summary: string; actorEmail?: string; organisationId?: number | null }> = [];
+  const platformAuditLogsStore: any[] = [];
+  const supportSessionsStore: any[] = [];
 
   const orgs: any[] = [
     {
@@ -78,7 +80,14 @@ function createPlatformAndQuotaHarness() {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    req.authUser = u;
+    const headerAuthTime = req.headers['x-test-auth-time'];
+    req.authUser = {
+      ...u,
+      authTime:
+        headerAuthTime !== undefined
+          ? Number(headerAuthTime)
+          : Math.floor(Date.now() / 1000),
+    };
     next();
   };
 
@@ -98,7 +107,164 @@ function createPlatformAndQuotaHarness() {
     requireAuthMiddleware: authMiddleware,
     requirePlatformSuperAdminMiddleware: requirePlatformSuperAdmin,
     recordAuditLog: async (entry) => {
-      auditEvents.push({ action: entry.action, summary: entry.summary });
+      auditEvents.push({
+        action: entry.action,
+        summary: entry.summary,
+        actorEmail: entry.actorEmail,
+        organisationId: entry.organisationId ?? null,
+      });
+    },
+    recordPlatformAuditLog: async (entry) => {
+      const row = {
+        id: seq++,
+        actorUserId: entry.actorUserId ?? null,
+        actorEmail: entry.actorEmail,
+        action: entry.action,
+        targetOrganisationId: entry.targetOrganisationId ?? null,
+        targetEntityType: entry.targetEntityType,
+        targetEntityId: entry.targetEntityId,
+        reason: entry.reason ?? '',
+        summary: entry.summary,
+        metadata: entry.metadata ?? null,
+        createdAt: new Date(),
+      };
+      platformAuditLogsStore.unshift(row);
+      auditEvents.push({
+        action: entry.action,
+        summary: entry.summary,
+        actorEmail: entry.actorEmail,
+        organisationId: entry.targetOrganisationId ?? null,
+      });
+    },
+    getPlatformOrganisationById: async (orgId) => orgs.find((o) => o.id === orgId) ?? null,
+    createPlatformOrganisation: async (input) => {
+      const createdOrg = {
+        id: seq++,
+        name: input.name,
+        slug: `${input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${seq}`,
+        type: input.type,
+        registrationNumber: input.registrationNumber || '',
+        email: input.email || '',
+        phone: input.phone || '',
+        address: input.address || '',
+        country: input.country || '',
+        currency: input.currency || 'USD',
+        assetIdPrefix: (input.assetIdPrefix || 'AST').toUpperCase(),
+        subscriptionPlan: input.subscriptionPlan || 'starter',
+        status: 'active',
+        suspensionReason: '',
+        maxAssetsLimit: null,
+        maxUsersLimit: null,
+        createdByUserId: input.actorUserId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      orgs.push(createdOrg);
+      const invitedAdminEmail = input.adminEmail?.trim().toLowerCase() || null;
+      if (invitedAdminEmail) {
+        membershipsStore.push({
+          id: seq++,
+          organisationId: createdOrg.id,
+          userId: null,
+          invitedEmail: invitedAdminEmail,
+          fullName: '',
+          role: 'organisation_admin',
+          branchId: null,
+          departmentId: null,
+          status: 'invited',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      }
+      return { organisation: createdOrg as any, invitedAdminEmail };
+    },
+    deletePlatformOrganisation: async (input) => {
+      const idx = orgs.findIndex((o) => o.id === input.organisationId);
+      if (idx === -1) return null;
+      const [removed] = orgs.splice(idx, 1);
+      for (let i = membershipsStore.length - 1; i >= 0; i--) {
+        if (membershipsStore[i].organisationId === input.organisationId) {
+          membershipsStore.splice(i, 1);
+        }
+      }
+      return removed;
+    },
+    listPlatformAuditLogsData: async () => platformAuditLogsStore,
+    listSupportSessions: async (adminUserId) =>
+      supportSessionsStore.filter((s) => s.adminUserId === adminUserId),
+    startSupportSession: async (input) => {
+      const org = orgs.find((o) => o.id === input.organisationId);
+      if (!org) return null;
+      const startedAt = new Date();
+      const expiresAt = new Date(startedAt.getTime() + input.durationMinutes * 60_000);
+      const session = {
+        id: seq++,
+        organisationId: org.id,
+        adminUserId: input.adminUserId,
+        adminEmail: input.adminEmail,
+        reason: input.reason,
+        status: 'active',
+        startedAt,
+        expiresAt,
+        endedAt: null,
+      };
+      supportSessionsStore.unshift(session);
+      auditEvents.push({
+        organisationId: org.id,
+        actorEmail: 'Platform support',
+        action: 'platform.support_access_started',
+        summary: `Platform support opened read-only support access session #${session.id}.`,
+      });
+      return { session: session as any, organisation: org };
+    },
+    endSupportSession: async (input) => {
+      const s = supportSessionsStore.find(
+        (item) => item.id === input.sessionId && item.adminUserId === input.adminUserId
+      );
+      if (!s) return null;
+      if (s.status === 'active') {
+        s.status = 'ended';
+        s.endedAt = new Date();
+        auditEvents.push({
+          organisationId: s.organisationId,
+          actorEmail: 'Platform support',
+          action: 'platform.support_access_ended',
+          summary: `Platform support ended support access session #${s.id}.`,
+        });
+      }
+      return s;
+    },
+    inspectSupportOrganisation: async (input) => {
+      const s = supportSessionsStore.find(
+        (item) => item.id === input.sessionId && item.adminUserId === input.adminUserId
+      );
+      if (!s) return { status: 'not_found' as const };
+      if (s.status !== 'active' || new Date(s.expiresAt).getTime() <= Date.now()) {
+        if (s.status === 'active') s.status = 'expired';
+        return { status: 'expired' as const, session: s };
+      }
+      const org = orgs.find((o) => o.id === s.organisationId);
+      if (!org) return { status: 'not_found' as const };
+      auditEvents.push({
+        organisationId: org.id,
+        actorEmail: 'Platform support',
+        action: 'platform.support_access_inspected',
+        summary: `Platform support viewed read-only snapshot in session #${s.id}.`,
+      });
+      return {
+        status: 'ok' as const,
+        session: s,
+        organisation: org,
+        metrics: {
+          assetsCount,
+          membersCount: membershipsStore.filter((m) => m.organisationId === org.id).length,
+          openWorkOrdersCount: 0,
+        },
+        recentAssets: [],
+        memberSummary: membershipsStore
+          .filter((m) => m.organisationId === org.id)
+          .map((m) => ({ id: m.id, role: m.role, status: m.status })),
+      };
     },
     recordBackgroundJob: async (entry) => {
       const row = { id: seq++, ...entry, createdAt: new Date() } as any;
@@ -361,13 +527,18 @@ function createPlatformAndQuotaHarness() {
   app.use(express.json());
   app.use('/api/platform', platformRouter);
   app.use('/api', apiRouter);
-  return { app, orgs, settings, users, auditEvents };
+  return { app, orgs, settings, users, auditEvents, membershipsStore, platformAuditLogsStore };
 }
 
-async function callJson(baseUrl: string, path: string, opts: { method?: string; userId?: number; orgId?: number; body?: unknown }) {
+async function callJson(
+  baseUrl: string,
+  path: string,
+  opts: { method?: string; userId?: number; orgId?: number; authTime?: number; body?: unknown }
+) {
   const headers: Record<string, string> = {};
   if (opts.userId !== undefined) headers['x-test-user-id'] = String(opts.userId);
   if (opts.orgId !== undefined) headers['x-organisation-id'] = String(opts.orgId);
+  if (opts.authTime !== undefined) headers['x-test-auth-time'] = String(opts.authTime);
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
   const res = await fetch(`${baseUrl}${path}`, {
     method: opts.method || 'GET',
@@ -382,11 +553,15 @@ describe('ASETRA Phase 6: Platform Super Admin, SSRF Guards & Quotas', () => {
   let baseUrl = '';
   let harnessUsers: ReturnType<typeof createPlatformAndQuotaHarness>['users'];
   let harnessAuditEvents: ReturnType<typeof createPlatformAndQuotaHarness>['auditEvents'];
+  let harnessOrgs: ReturnType<typeof createPlatformAndQuotaHarness>['orgs'];
+  let harnessMemberships: ReturnType<typeof createPlatformAndQuotaHarness>['membershipsStore'];
 
   before(async () => {
     const h = createPlatformAndQuotaHarness();
     harnessUsers = h.users;
     harnessAuditEvents = h.auditEvents;
+    harnessOrgs = h.orgs;
+    harnessMemberships = h.membershipsStore;
     await new Promise<void>((resolve) => {
       server = h.app.listen(0, '127.0.0.1', () => {
         const addr = server.address() as { port: number };
@@ -675,5 +850,200 @@ describe('ASETRA Phase 6: Platform Super Admin, SSRF Guards & Quotas', () => {
     assert.ok(harnessAuditEvents.some((e) => e.action === 'platform.user_creation_blocked'));
     assert.ok(harnessAuditEvents.some((e) => e.action === 'platform.user_deletion_blocked'));
     assert.ok(harnessAuditEvents.some((e) => e.action === 'security.privilege_escalation_blocked'));
+  });
+
+  it('enforces Platform Console isolation, recent auth re-verification, rate limiting, org lifecycle safeguards, audit logs, and read-only Support Access Mode', async () => {
+    // At this point in the suite, user 11 holds the sole platform super admin role
+    // 1. X-Organisation-Id header rejected on ALL /api/platform/* routes
+    const orgHeaderBlocked = await callJson(baseUrl, '/api/platform/overview', {
+      userId: 11,
+      orgId: 1,
+    });
+    assert.equal(orgHeaderBlocked.status, 403);
+
+    // 2. POST /api/platform/auth/login returns generic 403 for non-super-admin and 200 for sole super admin
+    const deniedLogin = await callJson(baseUrl, '/api/platform/auth/login', {
+      method: 'POST',
+      userId: 10,
+    });
+    assert.equal(deniedLogin.status, 403);
+    assert.equal(deniedLogin.data.error, 'Access denied');
+
+    const okLogin = await callJson(baseUrl, '/api/platform/auth/login', {
+      method: 'POST',
+      userId: 11,
+    });
+    assert.equal(okLogin.status, 200);
+    assert.equal(okLogin.data.authenticated, true);
+    assert.ok(okLogin.data.recoveryStatus);
+
+    // 3. Stale authTime (>15 min) rejected with 403 code: REAUTH_REQUIRED on sensitive routes
+    const staleTime = Math.floor(Date.now() / 1000) - 2000;
+    const staleCreateOrg = await callJson(baseUrl, '/api/platform/organisations', {
+      method: 'POST',
+      userId: 11,
+      authTime: staleTime,
+      body: {
+        name: 'Stale Auth Org',
+        type: 'company',
+        reason: 'Valid onboarding reason',
+      },
+    });
+    assert.equal(staleCreateOrg.status, 403);
+    assert.equal(staleCreateOrg.data.code, 'REAUTH_REQUIRED');
+
+    // 4. POST /api/platform/organisations creates org + invites admin without adding super admin as member
+    const createOrgRes = await callJson(baseUrl, '/api/platform/organisations', {
+      method: 'POST',
+      userId: 11,
+      body: {
+        name: 'Console Created Tenant',
+        type: 'company',
+        assetIdPrefix: 'CCT',
+        subscriptionPlan: 'professional',
+        adminEmail: 'owner@console-tenant.org',
+        seedStarterStructure: true,
+        reason: 'Enterprise onboarding approved by governance',
+      },
+    });
+    assert.equal(createOrgRes.status, 201);
+    const createdOrgId = createOrgRes.data.organisation.id;
+    assert.equal(createOrgRes.data.invitedAdminEmail, 'owner@console-tenant.org');
+    assert.equal(
+      harnessMemberships.some((m) => m.organisationId === createdOrgId && m.userId === 11),
+      false
+    );
+
+    // 5. Mandatory >=5 char justification on suspend AND reactivate
+    const shortSuspend = await callJson(baseUrl, `/api/platform/organisations/${createdOrgId}`, {
+      method: 'PATCH',
+      userId: 11,
+      body: { status: 'suspended', reason: 'no' },
+    });
+    assert.equal(shortSuspend.status, 400);
+
+    const validSuspend = await callJson(baseUrl, `/api/platform/organisations/${createdOrgId}`, {
+      method: 'PATCH',
+      userId: 11,
+      body: { status: 'suspended', reason: 'Billing compliance review pending' },
+    });
+    assert.equal(validSuspend.status, 200);
+
+    const shortReactivate = await callJson(baseUrl, `/api/platform/organisations/${createdOrgId}`, {
+      method: 'PATCH',
+      userId: 11,
+      body: { status: 'active', reason: 'ok' },
+    });
+    assert.equal(shortReactivate.status, 400);
+
+    const validReactivate = await callJson(baseUrl, `/api/platform/organisations/${createdOrgId}`, {
+      method: 'PATCH',
+      userId: 11,
+      body: { status: 'active', reason: 'Compliance verification completed' },
+    });
+    assert.equal(validReactivate.status, 200);
+
+    // 6. Read-only Support Access Mode + "Platform support" org audit attribution + end/expired enforcement
+    const startSupport = await callJson(baseUrl, '/api/platform/support-access/start', {
+      method: 'POST',
+      userId: 11,
+      body: {
+        organisationId: createdOrgId,
+        reason: 'Investigating asset prefix ticket #412',
+        durationMinutes: 30,
+      },
+    });
+    assert.equal(startSupport.status, 201);
+    const supportSessionId = startSupport.data.session.id;
+
+    const inspectOk = await callJson(baseUrl, `/api/platform/support-access/${supportSessionId}/organisation`, {
+      userId: 11,
+    });
+    assert.equal(inspectOk.status, 200);
+    assert.equal(inspectOk.data.organisation.id, createdOrgId);
+    assert.ok(
+      harnessAuditEvents.some(
+        (e) =>
+          e.organisationId === createdOrgId &&
+          e.actorEmail === 'Platform support' &&
+          e.action === 'platform.support_access_inspected'
+      )
+    );
+
+    const endSupport = await callJson(baseUrl, `/api/platform/support-access/${supportSessionId}/end`, {
+      method: 'POST',
+      userId: 11,
+    });
+    assert.equal(endSupport.status, 200);
+
+    const inspectEnded = await callJson(baseUrl, `/api/platform/support-access/${supportSessionId}/organisation`, {
+      userId: 11,
+    });
+    assert.equal(inspectEnded.status, 403);
+
+    // 7. Delete organisation requires exact confirmName + reason >= 5 chars
+    const mismatchDelete = await callJson(baseUrl, `/api/platform/organisations/${createdOrgId}`, {
+      method: 'DELETE',
+      userId: 11,
+      body: { confirmName: 'Wrong Name', reason: 'Offboarding tenant permanently' },
+    });
+    assert.equal(mismatchDelete.status, 400);
+
+    const deleteOk = await callJson(baseUrl, `/api/platform/organisations/${createdOrgId}`, {
+      method: 'DELETE',
+      userId: 11,
+      body: { confirmName: 'Console Created Tenant', reason: 'Decommissioned test tenant after review' },
+    });
+    assert.equal(deleteOk.status, 200);
+    assert.equal(harnessOrgs.some((o) => o.id === createdOrgId), false);
+
+    // 8. Overview exposes recoveryStatus and /audit-logs returns immutable platform actions
+    const overviewRes = await callJson(baseUrl, '/api/platform/overview', { userId: 11 });
+    assert.equal(overviewRes.status, 200);
+    assert.ok(overviewRes.data.recoveryStatus);
+
+    const logsRes = await callJson(baseUrl, '/api/platform/audit-logs', { userId: 11 });
+    assert.equal(logsRes.status, 200);
+    assert.ok(logsRes.data.auditLogs.some((l: any) => l.action === 'platform.login_denied'));
+    assert.ok(logsRes.data.auditLogs.some((l: any) => l.action === 'platform.organisation_created'));
+    assert.ok(logsRes.data.auditLogs.some((l: any) => l.action === 'platform.organisation_deleted'));
+    assert.ok(logsRes.data.auditLogs.some((l: any) => l.action === 'platform.support_access_started'));
+
+    // 9. Rate limiter returns 429 when login threshold is exceeded
+    const tightRouter = createPlatformRouter({
+      requireAuthMiddleware: async (req: AuthRequest, _res: Response, next: NextFunction) => {
+        req.authUser = {
+          id: 10,
+          uid: 'uid-10',
+          email: 'admin@org1.com',
+          fullName: 'Org1 Admin',
+          avatarUrl: '',
+          isPlatformSuperAdmin: false,
+          authTime: Math.floor(Date.now() / 1000),
+        };
+        next();
+      },
+      requirePlatformSuperAdminMiddleware: requirePlatformSuperAdmin,
+      recordAuditLog: async () => {},
+      recordPlatformAuditLog: async () => {},
+      rateLimitConfig: { windowMs: 60_000, login: 2, sensitive: 10, general: 20 },
+    });
+    const rlApp = express();
+    rlApp.use(express.json());
+    rlApp.use('/api/platform', tightRouter);
+    const rlSrv = await new Promise<http.Server>((resolve) => {
+      const s = rlApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const rlUrl = `http://127.0.0.1:${(rlSrv.address() as { port: number }).port}`;
+      const r1 = await callJson(rlUrl, '/api/platform/auth/login', { method: 'POST' });
+      const r2 = await callJson(rlUrl, '/api/platform/auth/login', { method: 'POST' });
+      const r3 = await callJson(rlUrl, '/api/platform/auth/login', { method: 'POST' });
+      assert.equal(r1.status, 403);
+      assert.equal(r2.status, 403);
+      assert.equal(r3.status, 429);
+    } finally {
+      await new Promise<void>((resolve) => rlSrv.close(() => resolve()));
+    }
   });
 });

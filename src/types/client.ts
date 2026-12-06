@@ -1091,6 +1091,7 @@ export type PlatformCommandSection =
   | 'organisations'
   | 'subscriptions'
   | 'users'
+  | 'audit_logs'
   | 'security'
   | 'infrastructure'
   | 'jobs'
@@ -1217,6 +1218,59 @@ export interface PlatformOverviewPayload {
   growthTrend?: PlatformGrowthPoint[];
   activityFeed?: PlatformActivityFeedItem[];
   criticalAlerts?: PlatformCriticalAlert[];
+  recoveryStatus?: {
+    recoveryEmailConfigured: boolean;
+    recoveryCodeConfigured: boolean;
+    bootstrapEmailConfigured: boolean;
+  };
+}
+
+export interface PlatformAuditLogRecord {
+  id: number;
+  actorUserId: number | null;
+  actorEmail: string;
+  action: string;
+  targetOrganisationId: number | null;
+  targetEntityType: string;
+  targetEntityId: string;
+  reason: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface PlatformSupportSessionRecord {
+  id: number;
+  organisationId: number;
+  adminUserId: number;
+  adminEmail: string;
+  reason: string;
+  status: 'active' | 'ended' | 'expired' | string;
+  expiresAt: string;
+  endedAt: string | null;
+  createdAt: string;
+}
+
+export interface PlatformSupportInspectionPayload {
+  status: 'ok';
+  session: PlatformSupportSessionRecord;
+  organisation: Organisation;
+  metrics: {
+    assetsCount: number;
+    membersCount: number;
+    openWorkOrdersCount: number;
+  };
+  recentAssets: Array<{
+    id: number;
+    assetCode: string;
+    name: string;
+    status: string;
+    condition: string;
+  }>;
+  memberSummary: Array<{
+    id: number;
+    role: string;
+    status: string;
+  }>;
 }
 
 export interface PlatformUserMembershipItem {

@@ -1,309 +1,175 @@
 import React from 'react';
-import { Building2, QrCode, ShieldCheck, Layers, ArrowRight, CheckCircle2 } from 'lucide-react';
-import { SUBSCRIPTION_PLANS } from '../shared/asetra';
+import { motion, useReducedMotion } from 'motion/react';
+import { ArrowRight, Building2, Mail } from 'lucide-react';
+import { IctBackground } from './IctBackground';
 
 interface SignInViewProps {
   onSignIn: () => Promise<void>;
+  onRegisterOrganisation?: () => Promise<void>;
   authError: string | null;
   pendingVerifyToken?: string | null;
 }
 
 export const SignInView: React.FC<SignInViewProps> = ({
   onSignIn,
+  onRegisterOrganisation,
   authError,
   pendingVerifyToken,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
+
+  const reveal = (delaySeconds: number) =>
+    prefersReducedMotion
+      ? { initial: false, animate: { opacity: 1, y: 0 }, transition: { duration: 0 } }
+      : {
+          initial: { opacity: 0, y: 12 },
+          animate: { opacity: 1, y: 0 },
+          transition: { duration: 0.42, delay: delaySeconds, ease: [0.22, 1, 0.36, 1] as const },
+        };
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* Top Bar Contract: 3 zones */}
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          <a
-            href="#top"
-            className="text-lg font-bold tracking-tight text-[#0F1E36] whitespace-nowrap shrink-0 font-display"
+    <div className="min-h-[100dvh] relative overflow-hidden bg-[#081221] text-white flex flex-col justify-between">
+      <IctBackground variant="hero" />
+
+      {/* Minimal Top Brand Bar */}
+      <header className="relative z-10 px-6 h-14 flex items-center justify-between max-w-6xl w-full mx-auto">
+        <div className="flex items-center gap-2.5">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 32 32"
+            className="w-6 h-6 shrink-0"
+            fill="none"
           >
-            ASETRA
-          </a>
-
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-            <a
-              href="#capabilities"
-              className="hover:text-[#0F1E36] transition-colors whitespace-nowrap shrink-0"
-            >
-              Capabilities
-            </a>
-            <a
-              href="#sectors"
-              className="hover:text-[#0F1E36] transition-colors whitespace-nowrap shrink-0"
-            >
-              Sectors
-            </a>
-            <a
-              href="#plans"
-              className="hover:text-[#0F1E36] transition-colors whitespace-nowrap shrink-0"
-            >
-              Plans
-            </a>
-            <a
-              href="#security"
-              className="hover:text-[#0F1E36] transition-colors whitespace-nowrap shrink-0"
-            >
-              Security
-            </a>
-          </nav>
-
-          <div className="shrink-0">
-            <button
-              type="button"
-              onClick={onSignIn}
-              className="px-4 py-2 text-sm font-medium text-white bg-[#0F1E36] hover:bg-[#172b4d] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Sign In
-            </button>
-          </div>
+            <polygon
+              points="16,2 28,9 28,23 16,30 4,23 4,9"
+              stroke="#14b8a6"
+              strokeWidth="2"
+              fill="rgba(20, 184, 166, 0.12)"
+            />
+            <path d="M16 8 L22 21 H18.8 L16 14.5 L13.2 21 H10 L16 8 Z" fill="#ffffff" />
+          </svg>
+          <span className="text-sm font-bold tracking-wider font-display text-white">ASETRA</span>
         </div>
+
+        <span className="text-[11px] font-mono text-slate-400 hidden sm:inline">
+          Enterprise Asset Governance
+        </span>
       </header>
 
-      <main className="flex-1">
-        {/* Hero Split */}
-        <section id="top" className="bg-white border-b border-slate-200">
-          <div className="max-w-7xl mx-auto px-6 py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
-            <div className="lg:col-span-7 flex flex-col justify-center">
-              <p className="text-xs font-medium tracking-wide text-teal-700 mb-3">
-                Every Asset · Every Location · Every Responsibility
-              </p>
-              <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight text-[#0F1E36] leading-[1.15] max-w-2xl [text-wrap:balance]">
-                Institutional asset control built for multi-site accountability.
-              </h1>
-              <p className="mt-5 text-base text-slate-600 leading-relaxed max-w-xl">
-                ASETRA gives schools, hospitals, universities, NGOs, government institutions, and
-                private enterprises an isolated, role-governed register for physical assets,
-                hierarchical locations, and verifiable QR identification.
-              </p>
+      {/* Center Single-Viewport Welcome Sequence */}
+      <main className="relative z-10 flex-1 flex items-center justify-center px-6 py-4">
+        <div className="max-w-xl w-full text-center flex flex-col items-center">
+          {/* 1. Emblem */}
+          <motion.div
+            {...(prefersReducedMotion
+              ? { initial: false, animate: { opacity: 1, scale: 1 }, transition: { duration: 0 } }
+              : {
+                  initial: { opacity: 0, scale: 0.92 },
+                  animate: { opacity: 1, scale: 1 },
+                  transition: { duration: 0.4, ease: [0.22, 1, 0.36, 1] as const },
+                })}
+            className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-[#0F1E36]/90 border border-teal-500/35 flex items-center justify-center shadow-lg shadow-black/30"
+          >
+            <svg aria-hidden="true" viewBox="0 0 36 36" className="w-8 h-8" fill="none">
+              <polygon
+                points="18,3 31,10.5 31,25.5 18,33 5,25.5 5,10.5"
+                stroke="#14b8a6"
+                strokeWidth="2"
+                fill="rgba(20, 184, 166, 0.10)"
+              />
+              <path d="M18 10 L25 24 H21.4 L18 16.5 L14.6 24 H11 L18 10 Z" fill="#ffffff" />
+              <circle cx="18" cy="24" r="1.8" fill="#2dd4bf" />
+            </svg>
+          </motion.div>
 
-              {pendingVerifyToken && (
-                <div className="mt-6 p-4 bg-teal-50 border border-teal-200 rounded-md text-sm text-teal-900">
-                  Sign in with your authorised Google account to verify asset QR token{' '}
-                  <span className="font-mono font-medium">{pendingVerifyToken.slice(0, 12)}…</span>
-                </div>
-              )}
+          {/* 2. Welcome Heading */}
+          <motion.h1
+            {...reveal(0.08)}
+            className="mt-5 text-3xl sm:text-5xl font-bold tracking-tight font-display text-white [text-wrap:balance]"
+          >
+            Welcome to ASETRA
+          </motion.h1>
 
-              {authError && (
-                <div
-                  role="alert"
-                  className="mt-6 p-4 bg-red-50 border border-red-200 rounded-md text-sm text-red-800"
-                >
-                  {authError}
-                </div>
-              )}
+          {/* 3. Motto */}
+          <motion.p
+            {...reveal(0.16)}
+            className="mt-2.5 text-sm sm:text-base font-medium text-teal-300 tracking-wide"
+          >
+            Every Asset. Every Location. Every Responsibility.
+          </motion.p>
 
-              <div className="mt-8 flex flex-wrap items-center gap-4">
-                <button
-                  type="button"
-                  onClick={onSignIn}
-                  className="inline-flex items-center gap-2.5 px-6 py-3 bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold rounded-md transition-colors cursor-pointer"
-                >
-                  <span>Continue with Google</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <a
-                  href="#capabilities"
-                  className="inline-flex items-center px-5 py-3 border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium rounded-md transition-colors"
-                >
-                  Explore Phase 1 Foundation
-                </a>
-              </div>
+          {/* 4. Value Statement */}
+          <motion.p
+            {...reveal(0.24)}
+            className="mt-4 text-sm sm:text-base text-slate-300 leading-relaxed max-w-lg"
+          >
+            Role-governed asset tracking, preventive maintenance, custody audits, and financial
+            intelligence isolated for your institution.
+          </motion.p>
 
-              <div className="mt-10 pt-8 border-t border-slate-200 grid grid-cols-2 sm:grid-cols-3 gap-6 text-sm">
-                <div>
-                  <div className="font-mono text-lg font-semibold text-[#0F1E36] tabular-nums">
-                    10 Roles
-                  </div>
-                  <div className="text-slate-500 text-xs mt-1">
-                    Server-enforced RBAC
-                  </div>
-                </div>
-                <div>
-                  <div className="font-mono text-lg font-semibold text-[#0F1E36] tabular-nums">
-                    QR + ID
-                  </div>
-                  <div className="text-slate-500 text-xs mt-1">
-                    Printable & verifiable labels
-                  </div>
-                </div>
-                <div>
-                  <div className="font-mono text-lg font-semibold text-[#0F1E36] tabular-nums">
-                    Multi-Tenant
-                  </div>
-                  <div className="text-slate-500 text-xs mt-1">
-                    Strict PostgreSQL isolation
-                  </div>
-                </div>
-              </div>
-            </div>
+          {pendingVerifyToken && (
+            <motion.div
+              {...reveal(0.28)}
+              className="mt-4 w-full max-w-md px-3.5 py-2.5 bg-teal-500/15 border border-teal-400/35 rounded-md text-xs text-teal-100"
+            >
+              Sign in with Google to verify asset QR token{' '}
+              <span className="font-mono font-semibold">{pendingVerifyToken.slice(0, 12)}…</span>
+            </motion.div>
+          )}
 
-            <div className="lg:col-span-5">
-              <div className="relative h-full min-h-[320px] rounded-lg overflow-hidden border border-slate-200 bg-[#0F1E36]">
-                <img
-                  src="/src/assets/images/asetra_enterprise_facility_1796225796376.jpg"
-                  alt="Modern institutional campus managed by ASETRA"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#081221]/85 via-[#081221]/25 to-transparent" />
-                <div className="absolute bottom-0 left-0 right-0 p-6 text-white">
-                  <p className="text-xs font-medium text-teal-300">
-                    Multi-Organisation Architecture
-                  </p>
-                  <p className="mt-1 text-sm text-slate-100 leading-snug">
-                    Each organisation operates within an isolated tenant boundary with dedicated
-                    branches, buildings, departments, and audit trails.
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
+          {authError && (
+            <motion.div
+              {...reveal(0.28)}
+              role="alert"
+              className="mt-4 w-full max-w-md px-3.5 py-2.5 bg-rose-500/15 border border-rose-400/40 rounded-md text-xs text-rose-200"
+            >
+              {authError}
+            </motion.div>
+          )}
 
-        {/* Capabilities */}
-        <section id="capabilities" className="max-w-7xl mx-auto px-6 py-16">
-          <div className="max-w-2xl">
-            <h2 className="text-2xl font-bold text-[#0F1E36] tracking-tight">
-              Phase 1 Core Capabilities
-            </h2>
-            <p className="mt-2 text-sm text-slate-600">
-              Built on PostgreSQL and Drizzle ORM with server-side authorisation and live QR label
-              generation.
-            </p>
-          </div>
-
-          <div className="mt-8 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-            <div className="bg-white border border-slate-200 rounded-lg p-6">
-              <Building2 className="w-5 h-5 text-teal-700 mb-3" />
-              <h3 className="text-base font-semibold text-[#0F1E36]">
-                Tenant & Site Hierarchy
-              </h3>
-              <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                Isolate every organisation and structure sites by branch, building, floor, room, and
-                department.
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-lg p-6">
-              <Layers className="w-5 h-5 text-teal-700 mb-3" />
-              <h3 className="text-base font-semibold text-[#0F1E36]">
-                Asset Register & Categories
-              </h3>
-              <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                Capture serial numbers, warranties, purchase costs, custodians, and lifecycle
-                events.
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-lg p-6">
-              <QrCode className="w-5 h-5 text-teal-700 mb-3" />
-              <h3 className="text-base font-semibold text-[#0F1E36]">
-                Unique Asset IDs & QR Tags
-              </h3>
-              <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                Auto-generate structured asset codes and printable SVG/PNG QR tags for instant
-                verification.
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-lg p-6">
-              <ShieldCheck className="w-5 h-5 text-teal-700 mb-3" />
-              <h3 className="text-base font-semibold text-[#0F1E36]">
-                Role-Governed Security
-              </h3>
-              <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                Enforce permissions across 10 enterprise roles with immutable audit logging on
-                mutations.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        {/* Sectors & Plans */}
-        <section id="sectors" className="bg-white border-y border-slate-200">
-          <div className="max-w-7xl mx-auto px-6 py-14 grid grid-cols-1 lg:grid-cols-12 gap-10">
-            <div className="lg:col-span-5">
-              <h2 className="text-2xl font-bold text-[#0F1E36] tracking-tight">
-                Designed for Diverse Institutions
-              </h2>
-              <p className="mt-3 text-sm text-slate-600 leading-relaxed">
-                Configure your asset prefix, currency, branch topology, and category depreciation
-                policies for your sector on day one.
-              </p>
-              <ul className="mt-6 space-y-2.5 text-sm text-slate-700">
-                {[
-                  'Schools & Universities (labs, ICT, classrooms, fleet)',
-                  'Hospitals & Clinics (biomedical devices, wards, warranties)',
-                  'Government Ministries & Agencies (multi-branch accountability)',
-                  'NGOs & Non-Profits (donor-tracked field equipment)',
-                  'Private Companies (offices, machinery, facilities)',
-                ].map((item) => (
-                  <li key={item} className="flex items-start gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div id="plans" className="lg:col-span-7">
-              <h3 className="text-lg font-semibold text-[#0F1E36] mb-4">
-                Subscription Architecture
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {SUBSCRIPTION_PLANS.map((plan) => (
-                  <div
-                    key={plan.value}
-                    className="border border-slate-200 rounded-lg p-5 bg-slate-50/70 flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="text-xs font-medium text-teal-700">{plan.audience}</div>
-                      <div className="mt-1 text-lg font-bold text-[#0F1E36]">{plan.label}</div>
-                      <p className="mt-2 text-xs text-slate-600 leading-relaxed">{plan.summary}</p>
-                    </div>
-                    <div className="mt-4 pt-3 border-t border-slate-200 text-xs text-slate-700 space-y-1 font-mono tabular-nums">
-                      <div>{plan.assetLimit}</div>
-                      <div className="text-slate-500">{plan.branchLimit}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Security */}
-        <section id="security" className="max-w-7xl mx-auto px-6 py-12">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 border border-slate-200 bg-white rounded-lg p-6">
-            <div>
-              <h2 className="text-base font-semibold text-[#0F1E36]">
-                Verified Backend Security & Tenant Isolation
-              </h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Every API call validates your authenticated token, verifies active organisation
-                membership, and logs sensitive changes server-side.
-              </p>
-            </div>
+          {/* 5. Primary & Secondary Actions */}
+          <motion.div
+            {...reveal(0.32)}
+            className="mt-7 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 w-full sm:w-auto"
+          >
             <button
               type="button"
               onClick={onSignIn}
-              className="px-5 py-2.5 bg-[#0F1E36] hover:bg-[#172b4d] text-white text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-md bg-teal-500 hover:bg-teal-400 text-[#060D1A] text-sm font-semibold shadow-lg shadow-teal-950/40 transition-all duration-150 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#081221] cursor-pointer"
             >
-              Sign In to Launch Workspace
+              <svg aria-hidden="true" className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+                <path
+                  fill="currentColor"
+                  d="M21.35 11.1h-9.17v2.92h5.27c-.45 2.38-2.42 3.89-5.27 3.89a5.88 5.88 0 0 1 0-11.76c1.5 0 2.86.54 3.92 1.44l2.22-2.22A8.93 8.93 0 0 0 12.18 3a9 9 0 1 0 0 18c5.19 0 8.64-3.65 8.64-8.79 0-.6-.07-1.06-.15-1.11z"
+                />
+              </svg>
+              <span>Continue with Google</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
-          </div>
-        </section>
+
+            <button
+              type="button"
+              onClick={onRegisterOrganisation ?? onSignIn}
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-md bg-[#0F1E36]/80 hover:bg-[#172b4d] text-slate-100 border border-slate-600/80 hover:border-teal-400/60 text-sm font-medium transition-all duration-150 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#081221] cursor-pointer"
+            >
+              <Building2 className="w-4 h-4 text-teal-300 shrink-0" />
+              <span>Register your organisation</span>
+            </button>
+          </motion.div>
+        </div>
       </main>
 
-      <footer className="bg-white border-t border-slate-200 py-6">
-        <div className="max-w-7xl mx-auto px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-          <span>ASETRA · Smart Asset Management, Maintenance & Accountability System</span>
-          <span>Every Asset. Every Location. Every Responsibility.</span>
+      {/* Compact Footer */}
+      <footer className="relative z-10 border-t border-white/10 px-6 py-3.5">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-400">
+          <a
+            href="mailto:support@asetra.app"
+            className="inline-flex items-center gap-1.5 font-mono text-slate-300 hover:text-teal-300 transition-colors focus-visible:outline-none focus-visible:underline"
+          >
+            <Mail className="w-3.5 h-3.5 text-teal-400" />
+            <span>support@asetra.app</span>
+          </a>
+          <span>© {new Date().getFullYear()} ASETRA. All rights reserved.</span>
         </div>
       </footer>
     </div>

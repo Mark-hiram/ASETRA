@@ -17,6 +17,7 @@ export interface AuthenticatedUser {
   fullName: string;
   avatarUrl: string;
   isPlatformSuperAdmin: boolean;
+  authTime?: number;
 }
 
 export interface OrganisationContext {
@@ -157,6 +158,7 @@ export function createRequireAuth(overrides: Partial<AuthMiddlewareDeps> = {}) {
         fullName: dbUser.fullName,
         avatarUrl: dbUser.avatarUrl,
         isPlatformSuperAdmin: dbUser.isPlatformSuperAdmin,
+        authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
       };
       next();
     } catch (error: unknown) {

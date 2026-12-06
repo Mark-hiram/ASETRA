@@ -12,7 +12,9 @@ import { createRequireAuth } from '../src/middleware/auth.ts';
 import type { AuthRequest } from '../src/middleware/auth.ts';
 import { createApiRouter } from '../src/server/routes/api.ts';
 import * as accountabilityRoutes from '../src/server/routes/accountability.ts';
+import { createFinanceRouter } from '../src/server/routes/finance.ts';
 import { createMaintenanceRouter } from '../src/server/routes/maintenance.ts';
+import { createOfflineRouter } from '../src/server/routes/offline.ts';
 import * as asetraShared from '../src/shared/asetra.ts';
 
 async function startTestApp(setup: (app: express.Express) => void) {
@@ -968,6 +970,66 @@ describe('ASETRA Phase 3.5 Security, Workflow & Database Hardening', () => {
           await rollbackSrv.close();
         }
 
+        // Item 9: Transactional audit rollback across api.ts, finance.ts, offline.ts when audit log insert fails
+        const failAudit = async () => {
+          throw new Error('Forced cross-router audit failure');
+        };
+        const failingApiRouter = createApiRouter({
+          requireAuthMiddleware: mockAuth,
+          requireOrgContextMiddleware: mockOrg,
+          recordAuditLog: failAudit,
+        });
+        const failingFinanceRouter = createFinanceRouter({
+          requireAuthMiddleware: mockAuth,
+          requireOrgContextMiddleware: mockOrg,
+          recordAuditLog: failAudit,
+        });
+        const failingOfflineRouter = createOfflineRouter({
+          requireAuthMiddleware: mockAuth,
+          requireOrgContextMiddleware: mockOrg,
+          recordAuditLog: failAudit,
+        });
+        const crossRollbackSrv = await startTestApp((app) => {
+          app.use('/api/finance', failingFinanceRouter);
+          app.use('/api/offline', failingOfflineRouter);
+          app.use('/api', failingApiRouter);
+        });
+        try {
+          const brBefore = (await client.query(`SELECT count(*)::int AS c FROM branches WHERE organisation_id = $1`, [orgAId])).rows[0].c;
+          const failBr = await reqJson(crossRollbackSrv.baseUrl, 'POST', '/api/branches', mgrHeaders, {
+            name: 'Rollback Branch',
+            code: 'RBK',
+          });
+          assert.equal(failBr.status, 500);
+          const brAfter = (await client.query(`SELECT count(*)::int AS c FROM branches WHERE organisation_id = $1`, [orgAId])).rows[0].c;
+          assert.equal(brAfter, brBefore, 'api.ts branch insert must roll back if audit log write fails');
+
+          const supBefore = (await client.query(`SELECT count(*)::int AS c FROM suppliers WHERE organisation_id = $1`, [orgAId])).rows[0].c;
+          const failSup = await reqJson(crossRollbackSrv.baseUrl, 'POST', '/api/finance/suppliers', mgrHeaders, {
+            name: 'Rollback Supplier',
+          });
+          assert.equal(failSup.status, 500);
+          const supAfter = (await client.query(`SELECT count(*)::int AS c FROM suppliers WHERE organisation_id = $1`, [orgAId])).rows[0].c;
+          assert.equal(supAfter, supBefore, 'finance.ts supplier insert must roll back if audit log write fails');
+
+          const trfBefore = (await client.query(`SELECT count(*)::int AS c FROM asset_transfers WHERE organisation_id = $1`, [orgAId])).rows[0].c;
+          const failSync = await reqJson(crossRollbackSrv.baseUrl, 'POST', '/api/offline/sync', mgrHeaders, {
+            operations: [
+              {
+                operationId: `rbk-op-${uniq}`,
+                operationType: 'transfer_draft',
+                createdAt: new Date().toISOString(),
+                payload: { assetId: assetA1, toBranchId: brA2, reason: 'Offline rollback test' },
+              },
+            ],
+          });
+          assert.equal(failSync.status, 500);
+          const trfAfter = (await client.query(`SELECT count(*)::int AS c FROM asset_transfers WHERE organisation_id = $1`, [orgAId])).rows[0].c;
+          assert.equal(trfAfter, trfBefore, 'offline.ts sync transfer draft must roll back if audit log write fails');
+        } finally {
+          await crossRollbackSrv.close();
+        }
+
         // Part 2: Non-negative check constraints and ON DELETE RESTRICT
         await assert.rejects(
           client.query(
@@ -983,9 +1045,19 @@ describe('ASETRA Phase 3.5 Security, Workflow & Database Hardening', () => {
           (err: any) => err?.code === '23503' || err?.code === '23001'
         );
 
-        // Item 8: Delete branch with child buildings/assets rejected with 409
+        // Item 8: Delete branch, building, and department with child buildings/assets rejected with 409 & dependency counts
         const delBranch = await reqJson(srv.baseUrl, 'DELETE', `/api/branches/${brA1}`, mgrHeaders);
         assert.equal(delBranch.status, 409);
+        assert.ok(delBranch.data.details && delBranch.data.details.buildingsCount >= 1);
+        assert.ok(delBranch.data.details.assetsCount >= 1);
+
+        const delBuilding = await reqJson(srv.baseUrl, 'DELETE', `/api/buildings/${bldA1}`, mgrHeaders);
+        assert.equal(delBuilding.status, 409);
+        assert.equal(delBuilding.data.details?.assetsCount, 1);
+
+        const delDept = await reqJson(srv.baseUrl, 'DELETE', `/api/departments/${deptA1}`, mgrHeaders);
+        assert.equal(delDept.status, 409);
+        assert.equal(delDept.data.details?.assetsCount, 1);
 
         // Silence unused lint
         assert.ok(orgBHeaders);
