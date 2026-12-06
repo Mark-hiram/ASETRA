@@ -1,7 +1,6 @@
-import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { NextFunction, Response } from 'express';
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
@@ -28,6 +27,7 @@ import {
   assertAssetInOrg,
   assertCategoryInOrg,
   assertMembershipInOrg,
+  generateNextScopedCode,
   recordAuditLog,
 } from '../../db/queries.ts';
 import {
@@ -44,6 +44,7 @@ import {
   TECHNICIAN_ALLOWED_WORK_ORDER_STATUSES,
   WORK_ORDER_PRIORITIES,
   WORK_ORDER_STATUSES,
+  canTransitionWorkOrderStatus,
   computeNextDueDate,
   getDisallowedWorkOrderFieldsForRole,
   getTodayIsoDate,
@@ -304,11 +305,6 @@ function handleDomainError(res: Response, error: unknown, fallbackMessage: strin
   res.status(500).json({ error: fallbackMessage });
 }
 
-function formatCode(prefix: string, seq: number): string {
-  const year = new Date().getFullYear();
-  return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
-}
-
 export interface MaintenanceRouterDeps {
   requireAuthMiddleware: typeof requireAuth;
   requireOrgContextMiddleware: typeof requireOrgContext;
@@ -340,6 +336,7 @@ export interface MaintenanceRouterDeps {
     instructions: string;
     status: string;
     createdByUserId: number;
+    onAuditInTx?: (tx: any, created: typeof maintenanceSchedules.$inferSelect) => Promise<void>;
   }) => Promise<typeof maintenanceSchedules.$inferSelect>;
   getScheduleInOrg: (
     organisationId: number,
@@ -348,7 +345,8 @@ export interface MaintenanceRouterDeps {
   updateSchedule: (
     organisationId: number,
     scheduleId: number,
-    updates: Record<string, unknown>
+    updates: Record<string, unknown>,
+    onAuditInTx?: (tx: any, updated: typeof maintenanceSchedules.$inferSelect) => Promise<void>
   ) => Promise<typeof maintenanceSchedules.$inferSelect | null>;
   completeScheduleCycle: (input: {
     organisationId: number;
@@ -360,6 +358,9 @@ export interface MaintenanceRouterDeps {
     totalCost: string;
     actorUserId: number;
     actorName: string;
+    actorMembershipId?: number | null;
+    canManageAll?: boolean;
+    onAuditInTx?: (tx: any, updated: typeof maintenanceSchedules.$inferSelect) => Promise<void>;
   }) => Promise<typeof maintenanceSchedules.$inferSelect | null>;
 
   listFaults: (organisationId: number) => Promise<
@@ -390,6 +391,7 @@ export interface MaintenanceRouterDeps {
     photoUrl: string;
     reportedByUserId: number;
     reportedByName: string;
+    onAuditInTx?: (tx: any, created: typeof faultReports.$inferSelect) => Promise<void>;
   }) => Promise<typeof faultReports.$inferSelect>;
   updateFault: (input: {
     organisationId: number;
@@ -397,6 +399,7 @@ export interface MaintenanceRouterDeps {
     updates: Record<string, unknown>;
     notifyUserId: number | null;
     actorName: string;
+    onAuditInTx?: (tx: any, updated: typeof faultReports.$inferSelect) => Promise<void>;
   }) => Promise<typeof faultReports.$inferSelect | null>;
   convertFaultToWorkOrder: (input: {
     organisationId: number;
@@ -413,6 +416,10 @@ export interface MaintenanceRouterDeps {
     markAssetInMaintenance: boolean;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (
+      tx: any,
+      result: { workOrder: typeof workOrders.$inferSelect; fault: typeof faultReports.$inferSelect }
+    ) => Promise<void>;
   }) => Promise<{
     workOrder: typeof workOrders.$inferSelect;
     fault: typeof faultReports.$inferSelect;
@@ -462,6 +469,7 @@ export interface MaintenanceRouterDeps {
     markAssetInMaintenance: boolean;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, created: typeof workOrders.$inferSelect) => Promise<void>;
   }) => Promise<typeof workOrders.$inferSelect>;
   updateWorkOrder: (input: {
     organisationId: number;
@@ -469,6 +477,9 @@ export interface MaintenanceRouterDeps {
     updates: Record<string, unknown>;
     actorUserId: number;
     actorName: string;
+    actorMembershipId?: number | null;
+    canManageAll?: boolean;
+    onAuditInTx?: (tx: any, updated: typeof workOrders.$inferSelect) => Promise<void>;
   }) => Promise<typeof workOrders.$inferSelect | null>;
   consumeSparePartOnWorkOrder: (input: {
     organisationId: number;
@@ -478,6 +489,16 @@ export interface MaintenanceRouterDeps {
     note: string;
     actorUserId: number;
     actorName: string;
+    actorMembershipId?: number | null;
+    canManageAll?: boolean;
+    onAuditInTx?: (
+      tx: any,
+      result: {
+        workOrder: typeof workOrders.$inferSelect;
+        sparePart: typeof spareParts.$inferSelect;
+        transaction: typeof sparePartTransactions.$inferSelect;
+      }
+    ) => Promise<void>;
   }) => Promise<{
     workOrder: typeof workOrders.$inferSelect;
     sparePart: typeof spareParts.$inferSelect;
@@ -491,6 +512,7 @@ export interface MaintenanceRouterDeps {
     assetConditionAfterRepair?: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, closedWo: typeof workOrders.$inferSelect) => Promise<void>;
   }) => Promise<typeof workOrders.$inferSelect>;
 
   listTechnicians: (organisationId: number) => Promise<
@@ -508,7 +530,7 @@ export interface MaintenanceRouterDeps {
   ) => Promise<typeof spareParts.$inferSelect | null>;
   createSparePart: (input: {
     organisationId: number;
-    partCode: string;
+    partCode?: string;
     name: string;
     description: string;
     category: string;
@@ -520,11 +542,13 @@ export interface MaintenanceRouterDeps {
     storageLocation: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, created: typeof spareParts.$inferSelect) => Promise<void>;
   }) => Promise<typeof spareParts.$inferSelect>;
   updateSparePart: (
     organisationId: number,
     partId: number,
-    updates: Record<string, unknown>
+    updates: Record<string, unknown>,
+    onAuditInTx?: (tx: any, updated: typeof spareParts.$inferSelect) => Promise<void>
   ) => Promise<typeof spareParts.$inferSelect | null>;
   adjustSparePartStock: (input: {
     organisationId: number;
@@ -534,6 +558,13 @@ export interface MaintenanceRouterDeps {
     referenceNote: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (
+      tx: any,
+      result: {
+        sparePart: typeof spareParts.$inferSelect;
+        transaction: typeof sparePartTransactions.$inferSelect;
+      }
+    ) => Promise<void>;
   }) => Promise<{
     sparePart: typeof spareParts.$inferSelect;
     transaction: typeof sparePartTransactions.$inferSelect;
@@ -618,7 +649,7 @@ async function resolveAssetLocationLabel(organisationId: number, asset: typeof a
   );
 }
 
-const defaultMaintenanceDeps: MaintenanceRouterDeps = {
+export const defaultMaintenanceDeps: MaintenanceRouterDeps = {
   requireAuthMiddleware: requireAuth,
   requireOrgContextMiddleware: requireOrgContext,
   assertAssetInOrg,
@@ -652,25 +683,14 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
 
   async createSchedule(input) {
     return db.transaction(async (tx) => {
-      const [{ countVal }] = await tx
-        .select({ countVal: sql<number>`count(*)::int` })
-        .from(maintenanceSchedules)
-        .where(eq(maintenanceSchedules.organisationId, input.organisationId));
-
-      let scheduleCode = formatCode('SCH', countVal + 1);
-      const [dup] = await tx
-        .select({ id: maintenanceSchedules.id })
-        .from(maintenanceSchedules)
-        .where(
-          and(
-            eq(maintenanceSchedules.organisationId, input.organisationId),
-            eq(maintenanceSchedules.scheduleCode, scheduleCode)
-          )
-        )
-        .limit(1);
-      if (dup) {
-        scheduleCode = `SCH-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      }
+      const year = new Date().getFullYear();
+      const scheduleCode = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `schedule:${year}`,
+        prefix: 'SCH',
+        includeYear: true,
+        padLength: 4,
+      });
 
       const [created] = await tx
         .insert(maintenanceSchedules)
@@ -705,6 +725,10 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         });
       }
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, created);
+      }
+
       return created;
     });
   },
@@ -713,30 +737,34 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
     const [row] = await db
       .select()
       .from(maintenanceSchedules)
-      .where(eq(maintenanceSchedules.id, scheduleId))
-      .limit(1);
-    if (!row) return null;
-    if (row.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: referenced maintenance schedule belongs to another organisation.'
-      );
-    }
-    return row;
-  },
-
-  async updateSchedule(organisationId, scheduleId, updates) {
-    const [updated] = await db
-      .update(maintenanceSchedules)
-      .set({ ...updates, updatedAt: new Date() })
       .where(
         and(
           eq(maintenanceSchedules.id, scheduleId),
           eq(maintenanceSchedules.organisationId, organisationId)
         )
       )
-      .returning();
-    return updated ?? null;
+      .limit(1);
+    return row ?? null;
+  },
+
+  async updateSchedule(organisationId, scheduleId, updates, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(maintenanceSchedules)
+        .set({ ...updates, updatedAt: new Date() })
+        .where(
+          and(
+            eq(maintenanceSchedules.id, scheduleId),
+            eq(maintenanceSchedules.organisationId, organisationId)
+          )
+        )
+        .returning();
+      if (!updated) return null;
+      if (onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
 
   async completeScheduleCycle(input) {
@@ -754,10 +782,26 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         .limit(1);
 
       if (!existing) return null;
+      if (
+        input.canManageAll === false &&
+        (!existing.assignedTechnicianMembershipId ||
+          existing.assignedTechnicianMembershipId !== input.actorMembershipId)
+      ) {
+        throw new TenantOwnershipError(
+          403,
+          'Permission denied: you can only complete maintenance schedules assigned to you.'
+        );
+      }
       if (existing.status !== 'active') {
         throw new TenantOwnershipError(
           409,
           `Only active maintenance schedules can be completed (current status: "${existing.status}").`
+        );
+      }
+      if (existing.lastCompletedCycleDueDate && existing.lastCompletedCycleDueDate === existing.nextDueDate) {
+        throw new TenantOwnershipError(
+          409,
+          'This maintenance schedule cycle has already been completed.'
         );
       }
 
@@ -765,6 +809,7 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         .update(maintenanceSchedules)
         .set({
           lastCompletedDate: input.completedDate,
+          lastCompletedCycleDueDate: existing.nextDueDate,
           nextDueDate: input.nextDueDate,
           updatedAt: new Date(),
         })
@@ -812,6 +857,10 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         entityId: String(existing.id),
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
+
       return updated;
     });
   },
@@ -852,39 +901,21 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
     const [row] = await db
       .select()
       .from(faultReports)
-      .where(eq(faultReports.id, faultId))
+      .where(and(eq(faultReports.id, faultId), eq(faultReports.organisationId, organisationId)))
       .limit(1);
-    if (!row) return null;
-    if (row.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: referenced fault report belongs to another organisation.'
-      );
-    }
-    return row;
+    return row ?? null;
   },
 
   async createFault(input) {
     return db.transaction(async (tx) => {
-      const [{ countVal }] = await tx
-        .select({ countVal: sql<number>`count(*)::int` })
-        .from(faultReports)
-        .where(eq(faultReports.organisationId, input.organisationId));
-
-      let faultCode = formatCode('FLT', countVal + 1);
-      const [dup] = await tx
-        .select({ id: faultReports.id })
-        .from(faultReports)
-        .where(
-          and(
-            eq(faultReports.organisationId, input.organisationId),
-            eq(faultReports.faultCode, faultCode)
-          )
-        )
-        .limit(1);
-      if (dup) {
-        faultCode = `FLT-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      }
+      const year = new Date().getFullYear();
+      const faultCode = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `fault:${year}`,
+        prefix: 'FLT',
+        includeYear: true,
+        padLength: 4,
+      });
 
       const [created] = await tx
         .insert(faultReports)
@@ -933,6 +964,10 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         entityId: String(created.id),
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, created);
+      }
+
       return created;
     });
   },
@@ -962,6 +997,10 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
           entityType: 'fault',
           entityId: String(updated.id),
         });
+      }
+
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
       }
 
       return updated;
@@ -1008,25 +1047,14 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         );
       }
 
-      const [{ countVal }] = await tx
-        .select({ countVal: sql<number>`count(*)::int` })
-        .from(workOrders)
-        .where(eq(workOrders.organisationId, input.organisationId));
-
-      let workOrderCode = formatCode('WO', countVal + 1);
-      const [dup] = await tx
-        .select({ id: workOrders.id })
-        .from(workOrders)
-        .where(
-          and(
-            eq(workOrders.organisationId, input.organisationId),
-            eq(workOrders.workOrderCode, workOrderCode)
-          )
-        )
-        .limit(1);
-      if (dup) {
-        workOrderCode = `WO-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      }
+      const year = new Date().getFullYear();
+      const workOrderCode = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `work_order:${year}`,
+        prefix: 'WO',
+        includeYear: true,
+        padLength: 4,
+      });
 
       const initialStatus = input.assignedTechnicianMembershipId ? 'assigned' : 'open';
       const [createdWo] = await tx
@@ -1107,7 +1135,12 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         });
       }
 
-      return { workOrder: createdWo, fault: updatedFault };
+      const out = { workOrder: createdWo, fault: updatedFault };
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, out);
+      }
+
+      return out;
     });
   },
 
@@ -1198,25 +1231,14 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
 
   async createWorkOrder(input) {
     return db.transaction(async (tx) => {
-      const [{ countVal }] = await tx
-        .select({ countVal: sql<number>`count(*)::int` })
-        .from(workOrders)
-        .where(eq(workOrders.organisationId, input.organisationId));
-
-      let workOrderCode = formatCode('WO', countVal + 1);
-      const [dup] = await tx
-        .select({ id: workOrders.id })
-        .from(workOrders)
-        .where(
-          and(
-            eq(workOrders.organisationId, input.organisationId),
-            eq(workOrders.workOrderCode, workOrderCode)
-          )
-        )
-        .limit(1);
-      if (dup) {
-        workOrderCode = `WO-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      }
+      const year = new Date().getFullYear();
+      const workOrderCode = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `work_order:${year}`,
+        prefix: 'WO',
+        includeYear: true,
+        padLength: 4,
+      });
 
       const initialStatus = input.assignedTechnicianMembershipId ? 'assigned' : 'open';
       const [created] = await tx
@@ -1286,6 +1308,10 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         });
       }
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, created);
+      }
+
       return created;
     });
   },
@@ -1306,6 +1332,17 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
 
       if (!existing) return null;
 
+      if (
+        input.canManageAll === false &&
+        (!existing.assignedTechnicianMembershipId ||
+          existing.assignedTechnicianMembershipId !== input.actorMembershipId)
+      ) {
+        throw new TenantOwnershipError(
+          403,
+          'Permission denied: technicians may only update work orders assigned to them.'
+        );
+      }
+
       if (existing.status === 'closed' || existing.status === 'cancelled') {
         throw new TenantOwnershipError(
           409,
@@ -1322,15 +1359,7 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
 
       const nextStatus = typeof input.updates.status === 'string' ? input.updates.status : existing.status;
       if (typeof input.updates.status === 'string') {
-        const allowedWoTransitions: Record<string, string[]> = {
-          open: ['open', 'assigned', 'in_progress', 'cancelled'],
-          assigned: ['assigned', 'in_progress', 'pending_verification', 'completed', 'cancelled'],
-          in_progress: ['in_progress', 'pending_verification', 'completed', 'cancelled'],
-          pending_verification: ['pending_verification', 'in_progress', 'completed', 'cancelled'],
-          completed: ['completed', 'pending_verification', 'in_progress', 'cancelled'],
-        };
-        const allowedNext = allowedWoTransitions[existing.status] || [];
-        if (!allowedNext.includes(input.updates.status)) {
+        if (!canTransitionWorkOrderStatus(existing.status, input.updates.status)) {
           throw new TenantOwnershipError(
             409,
             `Cannot transition work order from "${existing.status}" to "${input.updates.status}".`
@@ -1436,6 +1465,10 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         });
       }
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
+
       return updated;
     });
   },
@@ -1445,31 +1478,45 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
       const [wo] = await tx
         .select()
         .from(workOrders)
-        .where(eq(workOrders.id, input.workOrderId))
+        .where(
+          and(
+            eq(workOrders.id, input.workOrderId),
+            eq(workOrders.organisationId, input.organisationId)
+          )
+        )
         .for('update')
         .limit(1);
 
       if (!wo) {
         throw new TenantOwnershipError(404, 'Work order not found.');
       }
-      if (wo.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(403, 'Access denied: work order belongs to another organisation.');
+      if (
+        input.canManageAll === false &&
+        (!wo.assignedTechnicianMembershipId ||
+          wo.assignedTechnicianMembershipId !== input.actorMembershipId)
+      ) {
+        throw new TenantOwnershipError(
+          403,
+          'Permission denied: technicians may only issue spare parts to their assigned work orders.'
+        );
       }
 
       const [part] = await tx
         .select()
         .from(spareParts)
-        .where(eq(spareParts.id, input.sparePartId))
+        .where(
+          and(
+            eq(spareParts.id, input.sparePartId),
+            eq(spareParts.organisationId, input.organisationId)
+          )
+        )
         .for('update')
         .limit(1);
 
       if (!part) {
         throw new TenantOwnershipError(404, 'Spare part not found.');
       }
-      if (part.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(403, 'Access denied: spare part belongs to another organisation.');
-      }
-      if (wo.status === 'closed' || wo.status === 'cancelled') {
+      if (['completed', 'closed', 'cancelled'].includes(wo.status)) {
         throw new TenantOwnershipError(
           409,
           `Cannot issue spare parts to a ${wo.status} work order.`
@@ -1540,7 +1587,12 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         });
       }
 
-      return { workOrder: updatedWo, sparePart: updatedPart, transaction: partTx };
+      const out = { workOrder: updatedWo, sparePart: updatedPart, transaction: partTx };
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, out);
+      }
+
+      return out;
     });
   },
 
@@ -1567,7 +1619,7 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
           `Work order ${wo.workOrderCode} is already ${wo.status}.`
         );
       }
-      if (wo.status !== 'pending_verification' && wo.status !== 'completed') {
+      if (!canTransitionWorkOrderStatus(wo.status, 'closed')) {
         throw new TenantOwnershipError(
           409,
           `Work order ${wo.workOrderCode} must be completed or pending verification before supervisor sign-off (current status: "${wo.status}").`
@@ -1679,6 +1731,10 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         entityId: String(wo.id),
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, closedWo);
+      }
+
       return closedWo;
     });
   },
@@ -1723,24 +1779,31 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
   },
 
   async getSparePartInOrg(organisationId, partId) {
-    const [part] = await db.select().from(spareParts).where(eq(spareParts.id, partId)).limit(1);
-    if (!part) return null;
-    if (part.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: referenced spare part belongs to another organisation.'
-      );
-    }
-    return part;
+    const [part] = await db
+      .select()
+      .from(spareParts)
+      .where(and(eq(spareParts.id, partId), eq(spareParts.organisationId, organisationId)))
+      .limit(1);
+    return part ?? null;
   },
 
   async createSparePart(input) {
     return db.transaction(async (tx) => {
+      const partCode =
+        input.partCode?.trim().toUpperCase() ||
+        (await generateNextScopedCode(tx, {
+          organisationId: input.organisationId,
+          counterKey: 'spare_part',
+          prefix: 'PRT',
+          includeYear: false,
+          padLength: 4,
+        }));
+
       const [created] = await tx
         .insert(spareParts)
         .values({
           organisationId: input.organisationId,
-          partCode: input.partCode,
+          partCode,
           name: input.name,
           description: input.description,
           category: input.category,
@@ -1782,17 +1845,27 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         });
       }
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, created);
+      }
+
       return created;
     });
   },
 
-  async updateSparePart(organisationId, partId, updates) {
-    const [updated] = await db
-      .update(spareParts)
-      .set({ ...updates, updatedAt: new Date() })
-      .where(and(eq(spareParts.id, partId), eq(spareParts.organisationId, organisationId)))
-      .returning();
-    return updated ?? null;
+  async updateSparePart(organisationId, partId, updates, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(spareParts)
+        .set({ ...updates, updatedAt: new Date() })
+        .where(and(eq(spareParts.id, partId), eq(spareParts.organisationId, organisationId)))
+        .returning();
+      if (!updated) return null;
+      if (onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
 
   async adjustSparePartStock(input) {
@@ -1800,18 +1873,12 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
       const [part] = await tx
         .select()
         .from(spareParts)
-        .where(eq(spareParts.id, input.partId))
+        .where(and(eq(spareParts.id, input.partId), eq(spareParts.organisationId, input.organisationId)))
         .for('update')
         .limit(1);
 
       if (!part) {
         throw new TenantOwnershipError(404, 'Spare part not found.');
-      }
-      if (part.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(
-          403,
-          'Access denied: referenced spare part belongs to another organisation.'
-        );
       }
 
       const quantityBefore = part.quantityOnHand;
@@ -1861,7 +1928,12 @@ const defaultMaintenanceDeps: MaintenanceRouterDeps = {
         });
       }
 
-      return { sparePart: updatedPart, transaction: partTx };
+      const out = { sparePart: updatedPart, transaction: partTx };
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, out);
+      }
+
+      return out;
     });
   },
 
@@ -2105,7 +2177,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
         if (parsed.data.assetId) {
           const asset = await deps.assertAssetInOrg(orgId, parsed.data.assetId);
           if (!asset) {
-            res.status(400).json({ error: 'Selected asset does not exist.' });
+            res.status(404).json({ error: 'Selected asset not found.' });
             return;
           }
         }
@@ -2132,6 +2204,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           MAINTENANCE_FREQUENCIES.find((f) => f.value === parsed.data.frequency)?.defaultDays ?? 30;
         const intervalDays = parsed.data.intervalDays ?? defaultDays;
 
+        let auditedInTx = false;
         const created = await deps.createSchedule({
           organisationId: orgId,
           title: parsed.data.title,
@@ -2147,17 +2220,34 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           instructions: parsed.data.instructions,
           status: parsed.data.status,
           createdByUserId: req.authUser!.id,
+          onAuditInTx: async (tx, row) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'maintenance.schedule_created',
+                entityType: 'maintenance_schedule',
+                entityId: String(row.id),
+                summary: `Created ${row.frequency} preventive schedule ${row.scheduleCode} ("${row.title}")`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'maintenance.schedule_created',
-          entityType: 'maintenance_schedule',
-          entityId: String(created.id),
-          summary: `Created ${created.frequency} preventive schedule ${created.scheduleCode} ("${created.title}")`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'maintenance.schedule_created',
+            entityType: 'maintenance_schedule',
+            entityId: String(created.id),
+            summary: `Created ${created.frequency} preventive schedule ${created.scheduleCode} ("${created.title}")`,
+          });
+        }
 
         res.status(201).json({ schedule: created });
       } catch (error) {
@@ -2197,7 +2287,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
         if (parsed.data.assetId !== undefined && parsed.data.assetId !== null) {
           const asset = await deps.assertAssetInOrg(orgId, parsed.data.assetId);
           if (!asset) {
-            res.status(400).json({ error: 'Selected asset does not exist.' });
+            res.status(404).json({ error: 'Selected asset not found.' });
             return;
           }
         }
@@ -2220,16 +2310,34 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           }
         }
 
-        const updated = await deps.updateSchedule(orgId, scheduleId, updates);
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'maintenance.schedule_updated',
-          entityType: 'maintenance_schedule',
-          entityId: String(scheduleId),
-          summary: `Updated preventive schedule ${existing.scheduleCode}`,
+        let auditedInTx = false;
+        const updated = await deps.updateSchedule(orgId, scheduleId, updates, async (tx) => {
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'maintenance.schedule_updated',
+              entityType: 'maintenance_schedule',
+              entityId: String(scheduleId),
+              summary: `Updated preventive schedule ${existing.scheduleCode}`,
+            },
+            tx
+          );
+          auditedInTx = true;
         });
+
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'maintenance.schedule_updated',
+            entityType: 'maintenance_schedule',
+            entityId: String(scheduleId),
+            summary: `Updated preventive schedule ${existing.scheduleCode}`,
+          });
+        }
 
         res.json({ schedule: updated });
       } catch (error) {
@@ -2263,19 +2371,26 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           res.status(404).json({ error: 'Maintenance schedule not found.' });
           return;
         }
+        const canManageAll = hasPermission(req.orgContext!.role, 'maintenance:manage');
+        if (
+          !canManageAll &&
+          (!existing.assignedTechnicianMembershipId ||
+            existing.assignedTechnicianMembershipId !== req.orgContext!.membershipId)
+        ) {
+          res.status(403).json({
+            error: 'Permission denied: you can only complete maintenance schedules assigned to you.',
+          });
+          return;
+        }
         if (existing.status !== 'active') {
           res.status(409).json({
             error: `Only active maintenance schedules can be completed (current status: "${existing.status}").`,
           });
           return;
         }
-        if (
-          !hasPermission(req.orgContext!.role, 'maintenance:manage') &&
-          existing.assignedTechnicianMembershipId !== null &&
-          existing.assignedTechnicianMembershipId !== req.orgContext!.membershipId
-        ) {
-          res.status(403).json({
-            error: 'Permission denied: you can only complete maintenance schedules assigned to you.',
+        if (existing.lastCompletedCycleDueDate && existing.lastCompletedCycleDueDate === existing.nextDueDate) {
+          res.status(409).json({
+            error: 'This maintenance schedule cycle has already been completed.',
           });
           return;
         }
@@ -2287,6 +2402,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           existing.intervalDays
         );
 
+        let auditedInTx = false;
         const updated = await deps.completeScheduleCycle({
           organisationId: orgId,
           scheduleId,
@@ -2297,17 +2413,36 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           totalCost: parsed.data.totalCost,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          actorMembershipId: req.orgContext!.membershipId,
+          canManageAll,
+          onAuditInTx: async (tx) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'maintenance.schedule_completed',
+                entityType: 'maintenance_schedule',
+                entityId: String(scheduleId),
+                summary: `Completed cycle for ${existing.scheduleCode}; next due ${nextDueDate}`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'maintenance.schedule_completed',
-          entityType: 'maintenance_schedule',
-          entityId: String(scheduleId),
-          summary: `Completed cycle for ${existing.scheduleCode}; next due ${nextDueDate}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'maintenance.schedule_completed',
+            entityType: 'maintenance_schedule',
+            entityId: String(scheduleId),
+            summary: `Completed cycle for ${existing.scheduleCode}; next due ${nextDueDate}`,
+          });
+        }
 
         res.json({ schedule: updated });
       } catch (error) {
@@ -2365,7 +2500,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
         const orgId = req.orgContext!.organisation.id;
         const asset = await deps.assertAssetInOrg(orgId, parsed.data.assetId);
         if (!asset) {
-          res.status(400).json({ error: 'Selected asset does not exist.' });
+          res.status(404).json({ error: 'Selected asset not found.' });
           return;
         }
 
@@ -2373,6 +2508,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           parsed.data.locationSummary.trim() ||
           (await resolveAssetLocationLabel(orgId, asset));
 
+        let auditedInTx = false;
         const created = await deps.createFault({
           organisationId: orgId,
           assetId: asset.id,
@@ -2386,17 +2522,34 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           photoUrl: parsed.data.photoUrl,
           reportedByUserId: req.authUser!.id,
           reportedByName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, row) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'fault.reported',
+                entityType: 'fault_report',
+                entityId: String(row.id),
+                summary: `Reported ${row.severity} fault ${row.faultCode} on ${asset.assetCode}: ${row.title}`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'fault.reported',
-          entityType: 'fault_report',
-          entityId: String(created.id),
-          summary: `Reported ${created.severity} fault ${created.faultCode} on ${asset.assetCode}: ${created.title}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'fault.reported',
+            entityType: 'fault_report',
+            entityId: String(created.id),
+            summary: `Reported ${created.severity} fault ${created.faultCode} on ${asset.assetCode}: ${created.title}`,
+          });
+        }
 
         res.status(201).json({ fault: created });
       } catch (error) {
@@ -2500,23 +2653,41 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           updates.closedAt = new Date();
         }
 
+        let auditedInTx = false;
         const updated = await deps.updateFault({
           organisationId: orgId,
           faultId,
           updates,
           notifyUserId,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, row) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'fault.updated',
+                entityType: 'fault_report',
+                entityId: String(faultId),
+                summary: `Updated fault ${existing.faultCode} (${row.status})`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'fault.updated',
-          entityType: 'fault_report',
-          entityId: String(faultId),
-          summary: `Updated fault ${existing.faultCode} (${updated?.status})`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'fault.updated',
+            entityType: 'fault_report',
+            entityId: String(faultId),
+            summary: `Updated fault ${existing.faultCode} (${updated?.status})`,
+          });
+        }
 
         res.json({ fault: updated });
       } catch (error) {
@@ -2584,6 +2755,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
         const dueDate =
           parsed.data.dueDate || computeNextDueDate(getTodayIsoDate(), 'weekly', 7);
 
+        let auditedInTx = false;
         const result = await deps.convertFaultToWorkOrder({
           organisationId: orgId,
           faultId,
@@ -2599,17 +2771,34 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           markAssetInMaintenance: parsed.data.markAssetInMaintenance,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, conv) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'work_order.converted_from_fault',
+                entityType: 'work_order',
+                entityId: String(conv.workOrder.id),
+                summary: `Converted fault ${fault.faultCode} into work order ${conv.workOrder.workOrderCode}`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'work_order.converted_from_fault',
-          entityType: 'work_order',
-          entityId: String(result.workOrder.id),
-          summary: `Converted fault ${fault.faultCode} into work order ${result.workOrder.workOrderCode}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'work_order.converted_from_fault',
+            entityType: 'work_order',
+            entityId: String(result.workOrder.id),
+            summary: `Converted fault ${fault.faultCode} into work order ${result.workOrder.workOrderCode}`,
+          });
+        }
 
         res.status(201).json(result);
       } catch (error) {
@@ -2699,14 +2888,14 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
         const orgId = req.orgContext!.organisation.id;
         const asset = await deps.assertAssetInOrg(orgId, parsed.data.assetId);
         if (!asset) {
-          res.status(400).json({ error: 'Selected asset does not exist.' });
+          res.status(404).json({ error: 'Selected asset not found.' });
           return;
         }
 
         if (parsed.data.faultReportId) {
           const fault = await deps.getFaultInOrg(orgId, parsed.data.faultReportId);
           if (!fault) {
-            res.status(400).json({ error: 'Referenced fault report does not exist.' });
+            res.status(404).json({ error: 'Referenced fault report not found.' });
             return;
           }
         }
@@ -2714,7 +2903,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
         if (parsed.data.scheduleId) {
           const sched = await deps.getScheduleInOrg(orgId, parsed.data.scheduleId);
           if (!sched) {
-            res.status(400).json({ error: 'Referenced maintenance schedule does not exist.' });
+            res.status(404).json({ error: 'Referenced maintenance schedule not found.' });
             return;
           }
         }
@@ -2747,6 +2936,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           mgrName = mgr.fullName || mgr.invitedEmail;
         }
 
+        let auditedInTx = false;
         const created = await deps.createWorkOrder({
           organisationId: orgId,
           assetId: asset.id,
@@ -2766,17 +2956,34 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           markAssetInMaintenance: parsed.data.markAssetInMaintenance,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, row) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'work_order.created',
+                entityType: 'work_order',
+                entityId: String(row.id),
+                summary: `Created work order ${row.workOrderCode} on ${asset.assetCode}`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'work_order.created',
-          entityType: 'work_order',
-          entityId: String(created.id),
-          summary: `Created work order ${created.workOrderCode} on ${asset.assetCode}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'work_order.created',
+            entityType: 'work_order',
+            entityId: String(created.id),
+            summary: `Created work order ${created.workOrderCode} on ${asset.assetCode}`,
+          });
+        }
 
         res.status(201).json({ workOrder: created });
       } catch (error) {
@@ -2860,9 +3067,11 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           });
           return;
         }
+        const canManageAll = hasPermission(req.orgContext!.role, 'maintenance:manage');
         if (
-          !hasPermission(req.orgContext!.role, 'maintenance:manage') &&
-          existingWo.assignedTechnicianMembershipId !== req.orgContext!.membershipId
+          !canManageAll &&
+          (!existingWo.assignedTechnicianMembershipId ||
+            existingWo.assignedTechnicianMembershipId !== req.orgContext!.membershipId)
         ) {
           res.status(403).json({
             error: 'Permission denied: technicians may only update work orders assigned to them.',
@@ -2870,15 +3079,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           return;
         }
         if (parsed.data.status !== undefined) {
-          const allowedWoTransitions: Record<string, string[]> = {
-            open: ['open', 'assigned', 'in_progress', 'cancelled'],
-            assigned: ['assigned', 'in_progress', 'pending_verification', 'completed', 'cancelled'],
-            in_progress: ['in_progress', 'pending_verification', 'completed', 'cancelled'],
-            pending_verification: ['pending_verification', 'in_progress', 'completed', 'cancelled'],
-            completed: ['completed', 'pending_verification', 'in_progress', 'cancelled'],
-          };
-          const allowedNext = allowedWoTransitions[existingWo.status] || [];
-          if (!allowedNext.includes(parsed.data.status)) {
+          if (!canTransitionWorkOrderStatus(existingWo.status, parsed.data.status)) {
             res.status(409).json({
               error: `Cannot transition work order from "${existingWo.status}" to "${parsed.data.status}".`,
             });
@@ -2920,12 +3121,30 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           }
         }
 
+        let auditedInTx = false;
         const updated = await deps.updateWorkOrder({
           organisationId: orgId,
           workOrderId,
           updates,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          actorMembershipId: req.orgContext!.membershipId,
+          canManageAll,
+          onAuditInTx: async (tx, row) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'work_order.updated',
+                entityType: 'work_order',
+                entityId: String(workOrderId),
+                summary: `Updated work order ${row.workOrderCode} (${row.status})`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
         if (!updated) {
@@ -2933,15 +3152,17 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           return;
         }
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'work_order.updated',
-          entityType: 'work_order',
-          entityId: String(workOrderId),
-          summary: `Updated work order ${updated.workOrderCode} (${updated.status})`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'work_order.updated',
+            entityType: 'work_order',
+            entityId: String(workOrderId),
+            summary: `Updated work order ${updated.workOrderCode} (${updated.status})`,
+          });
+        }
 
         res.json({ workOrder: updated });
       } catch (error) {
@@ -2975,28 +3196,32 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           res.status(404).json({ error: 'Work order not found.' });
           return;
         }
-        const part = await deps.getSparePartInOrg(orgId, parsed.data.sparePartId);
-        if (!part) {
-          res.status(404).json({ error: 'Spare part not found.' });
-          return;
-        }
-        if (detail.workOrder.status === 'closed' || detail.workOrder.status === 'cancelled') {
-          res.status(409).json({
-            error: `Cannot issue spare parts to a ${detail.workOrder.status} work order.`,
-          });
-          return;
-        }
+        const canManageAll =
+          hasPermission(req.orgContext!.role, 'parts:manage') ||
+          hasPermission(req.orgContext!.role, 'maintenance:manage');
         if (
-          !hasPermission(req.orgContext!.role, 'parts:manage') &&
-          !hasPermission(req.orgContext!.role, 'maintenance:manage') &&
-          detail.workOrder.assignedTechnicianMembershipId !== req.orgContext!.membershipId
+          !canManageAll &&
+          (!detail.workOrder.assignedTechnicianMembershipId ||
+            detail.workOrder.assignedTechnicianMembershipId !== req.orgContext!.membershipId)
         ) {
           res.status(403).json({
             error: 'Permission denied: technicians may only issue spare parts to their assigned work orders.',
           });
           return;
         }
+        if (['completed', 'closed', 'cancelled'].includes(detail.workOrder.status)) {
+          res.status(409).json({
+            error: `Cannot issue spare parts to a ${detail.workOrder.status} work order.`,
+          });
+          return;
+        }
+        const part = await deps.getSparePartInOrg(orgId, parsed.data.sparePartId);
+        if (!part) {
+          res.status(404).json({ error: 'Spare part not found.' });
+          return;
+        }
 
+        let auditedInTx = false;
         const result = await deps.consumeSparePartOnWorkOrder({
           organisationId: orgId,
           workOrderId,
@@ -3005,17 +3230,36 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           note: parsed.data.note,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          actorMembershipId: req.orgContext!.membershipId,
+          canManageAll,
+          onAuditInTx: async (tx, out) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'work_order.part_consumed',
+                entityType: 'work_order',
+                entityId: String(workOrderId),
+                summary: `Issued ${parsed.data.quantity} ${out.sparePart.unit} of ${out.sparePart.partCode} to ${out.workOrder.workOrderCode}`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'work_order.part_consumed',
-          entityType: 'work_order',
-          entityId: String(workOrderId),
-          summary: `Issued ${parsed.data.quantity} ${result.sparePart.unit} of ${result.sparePart.partCode} to ${result.workOrder.workOrderCode}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'work_order.part_consumed',
+            entityType: 'work_order',
+            entityId: String(workOrderId),
+            summary: `Issued ${parsed.data.quantity} ${result.sparePart.unit} of ${result.sparePart.partCode} to ${result.workOrder.workOrderCode}`,
+          });
+        }
 
         res.status(201).json(result);
       } catch (error) {
@@ -3056,7 +3300,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           });
           return;
         }
-        if (wo.status !== 'pending_verification' && wo.status !== 'completed') {
+        if (!canTransitionWorkOrderStatus(wo.status, 'closed')) {
           res.status(409).json({
             error: `Work order ${wo.workOrderCode} must be completed or pending verification before supervisor sign-off (current status: "${wo.status}").`,
           });
@@ -3081,6 +3325,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           }
         }
 
+        let auditedInTx = false;
         const closed = await deps.verifyAndCloseWorkOrder({
           organisationId: orgId,
           workOrderId,
@@ -3089,17 +3334,34 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           assetConditionAfterRepair: parsed.data.assetConditionAfterRepair,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, row) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'work_order.verified_closed',
+                entityType: 'work_order',
+                entityId: String(workOrderId),
+                summary: `Verified & closed work order ${row.workOrderCode}`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'work_order.verified_closed',
-          entityType: 'work_order',
-          entityId: String(workOrderId),
-          summary: `Verified & closed work order ${closed.workOrderCode}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'work_order.verified_closed',
+            entityType: 'work_order',
+            entityId: String(workOrderId),
+            summary: `Verified & closed work order ${closed.workOrderCode}`,
+          });
+        }
 
         res.json({ workOrder: closed });
       } catch (error) {
@@ -3206,13 +3468,10 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
 
       try {
         const orgId = req.orgContext!.organisation.id;
-        const partCode =
-          parsed.data.partCode?.toUpperCase() ||
-          `PRT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-
+        let auditedInTx = false;
         const created = await deps.createSparePart({
           organisationId: orgId,
-          partCode,
+          partCode: parsed.data.partCode?.toUpperCase(),
           name: parsed.data.name,
           description: parsed.data.description,
           category: parsed.data.category,
@@ -3224,17 +3483,34 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           storageLocation: parsed.data.storageLocation,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, row) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'spare_part.created',
+                entityType: 'spare_part',
+                entityId: String(row.id),
+                summary: `Added spare part ${row.partCode} ("${row.name}", stock: ${row.quantityOnHand})`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'spare_part.created',
-          entityType: 'spare_part',
-          entityId: String(created.id),
-          summary: `Added spare part ${created.partCode} ("${created.name}", stock: ${created.quantityOnHand})`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'spare_part.created',
+            entityType: 'spare_part',
+            entityId: String(created.id),
+            summary: `Added spare part ${created.partCode} ("${created.name}", stock: ${created.quantityOnHand})`,
+          });
+        }
 
         res.status(201).json({ part: created });
       } catch (error) {
@@ -3269,16 +3545,34 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           return;
         }
 
-        const updated = await deps.updateSparePart(orgId, partId, parsed.data);
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'spare_part.updated',
-          entityType: 'spare_part',
-          entityId: String(partId),
-          summary: `Updated spare part metadata for ${existing.partCode}`,
+        let auditedInTx = false;
+        const updated = await deps.updateSparePart(orgId, partId, parsed.data, async (tx) => {
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'spare_part.updated',
+              entityType: 'spare_part',
+              entityId: String(partId),
+              summary: `Updated spare part metadata for ${existing.partCode}`,
+            },
+            tx
+          );
+          auditedInTx = true;
         });
+
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'spare_part.updated',
+            entityType: 'spare_part',
+            entityId: String(partId),
+            summary: `Updated spare part metadata for ${existing.partCode}`,
+          });
+        }
 
         res.json({ part: updated });
       } catch (error) {
@@ -3314,6 +3608,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
 
       try {
         const orgId = req.orgContext!.organisation.id;
+        let auditedInTx = false;
         const result = await deps.adjustSparePartStock({
           organisationId: orgId,
           partId,
@@ -3322,17 +3617,34 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
           referenceNote: parsed.data.referenceNote,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, out) => {
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: `spare_part.${parsed.data.transactionType}`,
+                entityType: 'spare_part',
+                entityId: String(partId),
+                summary: `Stock ${parsed.data.transactionType} (${delta >= 0 ? `+${delta}` : delta}) on ${out.sparePart.partCode}`,
+              },
+              tx
+            );
+            auditedInTx = true;
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: `spare_part.${parsed.data.transactionType}`,
-          entityType: 'spare_part',
-          entityId: String(partId),
-          summary: `Stock ${parsed.data.transactionType} (${delta >= 0 ? `+${delta}` : delta}) on ${result.sparePart.partCode}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: `spare_part.${parsed.data.transactionType}`,
+            entityType: 'spare_part',
+            entityId: String(partId),
+            summary: `Stock ${parsed.data.transactionType} (${delta >= 0 ? `+${delta}` : delta}) on ${result.sparePart.partCode}`,
+          });
+        }
 
         res.status(201).json(result);
       } catch (error) {

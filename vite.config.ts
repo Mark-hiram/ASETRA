@@ -6,8 +6,30 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const hmrDisabled = process.env.DISABLE_HMR === 'true' || Boolean(process.env.K_SERVICE);
+
   return {
     plugins: [
+      {
+        name: 'disable-hmr-client-ws',
+        apply: 'serve' as const,
+        transform(code: string, id: string) {
+          if (!hmrDisabled) {
+            return null;
+          }
+          const normalizedId = id.split('?')[0].replace(/\\/g, '/');
+          if (!normalizedId.endsWith('/vite/dist/client/client.mjs')) {
+            return null;
+          }
+          return {
+            code: code.replace(
+              /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+              'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });'
+            ),
+            map: null,
+          };
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({
@@ -82,7 +104,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
@@ -112,11 +134,12 @@ export default defineConfig(() => {
     },
     server: {
       allowedHosts: true as const,
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
+      // HMR is disabled in AI Studio via DISABLE_HMR env var or K_SERVICE.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      hmr: !hmrDisabled,
+      ws: hmrDisabled ? (false as const) : undefined,
+      // Disable file watching when HMR is disabled to save CPU during agent edits.
+      watch: hmrDisabled ? null : {},
     },
   };
 });

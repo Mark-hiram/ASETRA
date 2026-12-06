@@ -177,7 +177,7 @@ export const assets = pgTable(
     custodianName: text('custodian_name').notNull().default(''),
     custodianEmail: text('custodian_email').notNull().default(''),
     condition: text('condition').notNull().default('good'), // excellent | good | fair | poor | damaged
-    status: text('status').notNull().default('active'), // active | in_use | in_maintenance | in_transit | retired | disposed | missing
+    status: text('status').notNull().default('active'), // active | in_use | in_maintenance | in_transit | retired | disposed | missing | stolen
     photoUrl: text('photo_url').notNull().default(''),
     documentUrl: text('document_url').notNull().default(''),
     registeredByUserId: integer('registered_by_user_id').references(() => users.id, {
@@ -189,6 +189,7 @@ export const assets = pgTable(
   (table) => [
     uniqueIndex('assets_org_code_idx').on(table.organisationId, table.assetCode),
     index('assets_org_status_idx').on(table.organisationId, table.status),
+    check('assets_purchase_cost_non_negative', sql`${table.purchaseCost} >= 0`),
   ]
 );
 
@@ -223,6 +224,22 @@ export const auditLogs = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [index('audit_logs_org_created_idx').on(table.organisationId, table.createdAt)]
+);
+
+export const organisationCounters = pgTable(
+  'organisation_counters',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    counterKey: text('counter_key').notNull(),
+    lastValue: integer('last_value').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('org_counters_org_key_idx').on(table.organisationId, table.counterKey),
+  ]
 );
 
 // Relations
@@ -343,6 +360,7 @@ export const maintenanceSchedules = pgTable(
     intervalDays: integer('interval_days').notNull().default(30),
     nextDueDate: text('next_due_date').notNull(), // YYYY-MM-DD
     lastCompletedDate: text('last_completed_date').notNull().default(''),
+    lastCompletedCycleDueDate: text('last_completed_cycle_due_date').notNull().default(''),
     assignedTechnicianMembershipId: integer('assigned_technician_membership_id').references(
       () => organisationMemberships.id,
       { onDelete: 'set null' }
@@ -358,6 +376,8 @@ export const maintenanceSchedules = pgTable(
   (table) => [
     uniqueIndex('schedules_org_code_idx').on(table.organisationId, table.scheduleCode),
     index('schedules_org_due_idx').on(table.organisationId, table.nextDueDate),
+    check('schedules_estimated_hours_non_negative', sql`${table.estimatedHours} >= 0`),
+    check('schedules_interval_days_positive', sql`${table.intervalDays} >= 1`),
   ]
 );
 
@@ -448,6 +468,11 @@ export const workOrders = pgTable(
   (table) => [
     uniqueIndex('work_orders_org_code_idx').on(table.organisationId, table.workOrderCode),
     index('work_orders_org_status_idx').on(table.organisationId, table.status),
+    check('work_orders_labour_hours_non_negative', sql`${table.labourHours} >= 0`),
+    check('work_orders_labour_cost_non_negative', sql`${table.labourCost} >= 0`),
+    check('work_orders_parts_cost_non_negative', sql`${table.partsCost} >= 0`),
+    check('work_orders_total_cost_non_negative', sql`${table.totalCost} >= 0`),
+    check('work_orders_downtime_hours_non_negative', sql`${table.downtimeHours} >= 0`),
   ]
 );
 
@@ -471,7 +496,12 @@ export const spareParts = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('spare_parts_org_code_idx').on(table.organisationId, table.partCode)]
+  (table) => [
+    uniqueIndex('spare_parts_org_code_idx').on(table.organisationId, table.partCode),
+    check('spare_parts_unit_cost_non_negative', sql`${table.unitCost} >= 0`),
+    check('spare_parts_qty_non_negative', sql`${table.quantityOnHand} >= 0`),
+    check('spare_parts_min_stock_non_negative', sql`${table.minimumStockLevel} >= 0`),
+  ]
 );
 
 export const sparePartTransactions = pgTable(
@@ -496,7 +526,11 @@ export const sparePartTransactions = pgTable(
     performedByName: text('performed_by_name').notNull().default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('spare_part_tx_org_part_idx').on(table.organisationId, table.sparePartId)]
+  (table) => [
+    index('spare_part_tx_org_part_idx').on(table.organisationId, table.sparePartId),
+    check('spare_part_tx_unit_cost_non_negative', sql`${table.unitCost} >= 0`),
+    check('spare_part_tx_total_cost_non_negative', sql`${table.totalCost} >= 0`),
+  ]
 );
 
 export const assetMaintenanceHistory = pgTable(
@@ -523,7 +557,11 @@ export const assetMaintenanceHistory = pgTable(
     statusAtEvent: text('status_at_event').notNull().default(''),
     occurredAt: timestamp('occurred_at').defaultNow().notNull(),
   },
-  (table) => [index('asset_maint_hist_org_asset_idx').on(table.organisationId, table.assetId)]
+  (table) => [
+    index('asset_maint_hist_org_asset_idx').on(table.organisationId, table.assetId),
+    check('asset_maint_hist_downtime_non_negative', sql`${table.downtimeHours} >= 0`),
+    check('asset_maint_hist_total_cost_non_negative', sql`${table.totalCost} >= 0`),
+  ]
 );
 
 export const notifications = pgTable(
@@ -555,7 +593,7 @@ export const assetAssignments = pgTable(
       .notNull(),
     assignmentCode: text('assignment_code').notNull(),
     assetId: integer('asset_id')
-      .references(() => assets.id, { onDelete: 'cascade' })
+      .references(() => assets.id, { onDelete: 'restrict' })
       .notNull(),
     assignmentType: text('assignment_type').notNull().default('issue'), // issue | handover | temporary_loan | reassignment
     custodianType: text('custodian_type').notNull().default('staff'), // staff | department
@@ -583,7 +621,7 @@ export const assetAssignments = pgTable(
     returnNotes: text('return_notes').notNull().default(''),
     handoverPhotoUrl: text('handover_photo_url').notNull().default(''),
     returnPhotoUrl: text('return_photo_url').notNull().default(''),
-    acknowledgementStatus: text('acknowledgement_status').notNull().default('pending'), // pending | acknowledged | returned | cancelled
+    acknowledgementStatus: text('acknowledgement_status').notNull().default('pending'), // pending | acknowledged | recorded_by_officer | returned | cancelled
     acknowledgedByUserId: integer('acknowledged_by_user_id').references(() => users.id, {
       onDelete: 'set null',
     }),
@@ -601,6 +639,9 @@ export const assetAssignments = pgTable(
   },
   (table) => [
     uniqueIndex('assignments_org_code_idx').on(table.organisationId, table.assignmentCode),
+    uniqueIndex('assignments_one_active_per_asset_idx')
+      .on(table.assetId)
+      .where(sql`${table.status} = 'active'`),
     index('assignments_org_asset_idx').on(table.organisationId, table.assetId),
     index('assignments_org_status_idx').on(table.organisationId, table.status),
   ]
@@ -615,7 +656,7 @@ export const assetTransfers = pgTable(
       .notNull(),
     transferCode: text('transfer_code').notNull(),
     assetId: integer('asset_id')
-      .references(() => assets.id, { onDelete: 'cascade' })
+      .references(() => assets.id, { onDelete: 'restrict' })
       .notNull(),
     fromBranchId: integer('from_branch_id').references(() => branches.id, { onDelete: 'set null' }),
     fromBuildingId: integer('from_building_id').references(() => buildings.id, {
@@ -655,6 +696,10 @@ export const assetTransfers = pgTable(
     }),
     receivedByName: text('received_by_name').notNull().default(''),
     receivedAt: timestamp('received_at'),
+    requestNotes: text('request_notes').notNull().default(''),
+    approvalNotes: text('approval_notes').notNull().default(''),
+    dispatchNotes: text('dispatch_notes').notNull().default(''),
+    receiptNotes: text('receipt_notes').notNull().default(''),
     notes: text('notes').notNull().default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -722,7 +767,7 @@ export const physicalVerifications = pgTable(
       .references(() => organisations.id, { onDelete: 'cascade' })
       .notNull(),
     verificationCode: text('verification_code').notNull(),
-    assetId: integer('asset_id').references(() => assets.id, { onDelete: 'cascade' }),
+    assetId: integer('asset_id').references(() => assets.id, { onDelete: 'restrict' }),
     auditCampaignId: integer('audit_campaign_id').references(() => auditCampaigns.id, {
       onDelete: 'set null',
     }),
@@ -772,7 +817,7 @@ export const auditCampaignItems = pgTable(
       .references(() => auditCampaigns.id, { onDelete: 'cascade' })
       .notNull(),
     assetId: integer('asset_id')
-      .references(() => assets.id, { onDelete: 'cascade' })
+      .references(() => assets.id, { onDelete: 'restrict' })
       .notNull(),
     verificationStatus: text('verification_status').notNull().default('pending'), // pending | verified | discrepancy | missing
     lastVerificationId: integer('last_verification_id').references(() => physicalVerifications.id, {
@@ -791,6 +836,40 @@ export const auditCampaignItems = pgTable(
   ]
 );
 
+export const auditCampaignItemHistory = pgTable(
+  'audit_campaign_item_history',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    campaignId: integer('campaign_id')
+      .references(() => auditCampaigns.id, { onDelete: 'cascade' })
+      .notNull(),
+    campaignItemId: integer('campaign_item_id')
+      .references(() => auditCampaignItems.id, { onDelete: 'restrict' })
+      .notNull(),
+    assetId: integer('asset_id')
+      .references(() => assets.id, { onDelete: 'restrict' })
+      .notNull(),
+    previousStatus: text('previous_status').notNull().default(''),
+    newStatus: text('new_status').notNull().default(''),
+    previousNotes: text('previous_notes').notNull().default(''),
+    newNotes: text('new_notes').notNull().default(''),
+    verificationId: integer('verification_id').references(() => physicalVerifications.id, {
+      onDelete: 'set null',
+    }),
+    changedByUserId: integer('changed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    changedByName: text('changed_by_name').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('audit_campaign_item_hist_org_item_idx').on(table.organisationId, table.campaignItemId),
+  ]
+);
+
 export const auditFindings = pgTable(
   'audit_findings',
   {
@@ -805,7 +884,7 @@ export const auditFindings = pgTable(
     verificationId: integer('verification_id').references(() => physicalVerifications.id, {
       onDelete: 'set null',
     }),
-    assetId: integer('asset_id').references(() => assets.id, { onDelete: 'set null' }),
+    assetId: integer('asset_id').references(() => assets.id, { onDelete: 'restrict' }),
     findingType: text('finding_type').notNull(), // missing_asset | incorrect_location | condition_change | unregistered_asset | duplicate_asset | custodian_discrepancy
     severity: text('severity').notNull().default('medium'), // low | medium | high | critical
     title: text('title').notNull(),
@@ -842,6 +921,33 @@ export const auditFindings = pgTable(
     uniqueIndex('audit_findings_org_code_idx').on(table.organisationId, table.findingCode),
     index('audit_findings_org_status_idx').on(table.organisationId, table.status),
   ]
+);
+
+export const auditFindingHistory = pgTable(
+  'audit_finding_history',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    findingId: integer('finding_id')
+      .references(() => auditFindings.id, { onDelete: 'restrict' })
+      .notNull(),
+    changeType: text('change_type').notNull(),
+    previousStatus: text('previous_status').notNull().default(''),
+    newStatus: text('new_status').notNull().default(''),
+    previousEvidenceUrl: text('previous_evidence_url').notNull().default(''),
+    newEvidenceUrl: text('new_evidence_url').notNull().default(''),
+    previousPhotoUrl: text('previous_photo_url').notNull().default(''),
+    newPhotoUrl: text('new_photo_url').notNull().default(''),
+    note: text('note').notNull().default(''),
+    changedByUserId: integer('changed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    changedByName: text('changed_by_name').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('audit_finding_hist_org_finding_idx').on(table.organisationId, table.findingId)]
 );
 
 // ========================
@@ -906,7 +1012,11 @@ export const assetFinancials = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('asset_financials_org_asset_idx').on(table.organisationId, table.assetId)]
+  (table) => [
+    uniqueIndex('asset_financials_org_asset_idx').on(table.organisationId, table.assetId),
+    check('asset_financials_residual_non_negative', sql`${table.residualValue} >= 0`),
+    check('asset_financials_useful_life_positive', sql`${table.usefulLifeYears} >= 1`),
+  ]
 );
 
 export const financialTransactions = pgTable(
@@ -946,6 +1056,7 @@ export const financialTransactions = pgTable(
     uniqueIndex('financial_tx_org_code_idx').on(table.organisationId, table.transactionCode),
     index('financial_tx_org_asset_idx').on(table.organisationId, table.assetId),
     index('financial_tx_org_type_idx').on(table.organisationId, table.transactionType),
+    check('financial_tx_amount_non_negative', sql`${table.amount} >= 0`),
   ]
 );
 
@@ -973,7 +1084,13 @@ export const depreciationEntries = pgTable(
     recordedByName: text('recorded_by_name').notNull().default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('depreciation_org_asset_idx').on(table.organisationId, table.assetId, table.periodDate)]
+  (table) => [
+    index('depreciation_org_asset_idx').on(table.organisationId, table.assetId, table.periodDate),
+    check('depreciation_opening_bv_non_negative', sql`${table.openingBookValue} >= 0`),
+    check('depreciation_expense_non_negative', sql`${table.depreciationExpense} >= 0`),
+    check('depreciation_accumulated_non_negative', sql`${table.accumulatedDepreciation} >= 0`),
+    check('depreciation_closing_bv_non_negative', sql`${table.closingBookValue} >= 0`),
+  ]
 );
 
 export const warranties = pgTable(
@@ -1035,6 +1152,8 @@ export const warrantyClaims = pgTable(
   (table) => [
     uniqueIndex('warranty_claims_org_code_idx').on(table.organisationId, table.claimCode),
     index('warranty_claims_org_warranty_idx').on(table.organisationId, table.warrantyId),
+    check('warranty_claims_claim_amount_non_negative', sql`${table.claimAmount} >= 0`),
+    check('warranty_claims_approved_amount_non_negative', sql`${table.approvedAmount} >= 0`),
   ]
 );
 
@@ -1064,6 +1183,7 @@ export const serviceContracts = pgTable(
   (table) => [
     uniqueIndex('service_contracts_org_code_idx').on(table.organisationId, table.contractCode),
     index('service_contracts_org_renewal_idx').on(table.organisationId, table.renewalDate),
+    check('service_contracts_value_non_negative', sql`${table.contractValue} >= 0`),
   ]
 );
 
@@ -1093,6 +1213,8 @@ export const insurancePolicies = pgTable(
   (table) => [
     uniqueIndex('insurance_policies_org_code_idx').on(table.organisationId, table.policyCode),
     index('insurance_policies_org_expiry_idx').on(table.organisationId, table.expiryDate),
+    check('insurance_policies_insured_non_negative', sql`${table.insuredValue} >= 0`),
+    check('insurance_policies_premium_non_negative', sql`${table.premiumAmount} >= 0`),
   ]
 );
 

@@ -24,6 +24,7 @@ import {
   assertBranchInOrg,
   assertBuildingInOrg,
   assertDepartmentInOrg,
+  generateNextScopedCode,
   queryAssets,
   recordAuditLog,
   recordBackgroundJob,
@@ -39,6 +40,7 @@ import {
   FAULT_SEVERITIES,
   TECHNICIAN_ALLOWED_WORK_ORDER_STATUSES,
   VERIFICATION_OUTCOMES,
+  canTransitionWorkOrderStatus,
   getDisallowedWorkOrderFieldsForRole,
   getTodayIsoDate,
   hasPermission,
@@ -130,11 +132,6 @@ const syncBatchSchema = z
     operations: z.array(syncOperationSchema).min(1).max(50),
   })
   .strict();
-
-function formatCode(prefix: string, seq: number): string {
-  const year = new Date().getFullYear();
-  return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
-}
 
 export interface OfflineSyncResult {
   operationId: string;
@@ -310,11 +307,14 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           );
         }
 
-        const [{ total }] = await tx
-          .select({ total: count() })
-          .from(physicalVerifications)
-          .where(eq(physicalVerifications.organisationId, organisationId));
-        const verificationCode = formatCode('VRF', Number(total) + 1);
+        const year = new Date().getFullYear();
+        const verificationCode = await generateNextScopedCode(tx, {
+          organisationId,
+          counterKey: `verification:${year}`,
+          prefix: 'VER',
+          includeYear: true,
+          padLength: 4,
+        });
         const verifiedDate =
           parsed.data.verifiedDate && /^\d{4}-\d{2}-\d{2}$/.test(parsed.data.verifiedDate)
             ? parsed.data.verifiedDate
@@ -401,11 +401,14 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           };
         }
 
-        const [{ total }] = await tx
-          .select({ total: count() })
-          .from(faultReports)
-          .where(eq(faultReports.organisationId, organisationId));
-        const faultCode = formatCode('FLT', Number(total) + 1);
+        const year = new Date().getFullYear();
+        const faultCode = await generateNextScopedCode(tx, {
+          organisationId,
+          counterKey: `fault:${year}`,
+          prefix: 'FLT',
+          includeYear: true,
+          padLength: 4,
+        });
         const reportedDate =
           parsed.data.reportedDate && /^\d{4}-\d{2}-\d{2}$/.test(parsed.data.reportedDate)
             ? parsed.data.reportedDate
@@ -547,22 +550,12 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           };
         }
 
-        if (parsed.data.status) {
-          const allowedWoTransitions: Record<string, string[]> = {
-            open: ['open', 'assigned', 'in_progress', 'cancelled'],
-            assigned: ['assigned', 'in_progress', 'pending_verification', 'completed', 'cancelled'],
-            in_progress: ['in_progress', 'pending_verification', 'completed', 'cancelled'],
-            pending_verification: ['pending_verification', 'in_progress', 'completed', 'cancelled'],
-            completed: ['completed', 'pending_verification', 'in_progress', 'cancelled'],
+        if (parsed.data.status && !canTransitionWorkOrderStatus(existingWo.status, parsed.data.status)) {
+          return {
+            operationId: op.operationId,
+            status: 'rejected' as const,
+            message: `Cannot transition work order from "${existingWo.status}" to "${parsed.data.status}".`,
           };
-          const allowedNext = allowedWoTransitions[existingWo.status] || [];
-          if (!allowedNext.includes(parsed.data.status)) {
-            return {
-              operationId: op.operationId,
-              status: 'rejected' as const,
-              message: `Cannot transition work order from "${existingWo.status}" to "${parsed.data.status}".`,
-            };
-          }
         }
 
         // Conflict Detection: never silently overwrite newer server records
@@ -662,7 +655,7 @@ const defaultOfflineDeps: OfflineRouterDeps = {
             message: 'Referenced asset not found in organisation.',
           };
         }
-        if (['disposed', 'retired', 'missing', 'in_transit'].includes(asset.status)) {
+        if (['disposed', 'retired', 'missing', 'stolen', 'in_transit'].includes(asset.status)) {
           return {
             operationId: op.operationId,
             status: 'rejected' as const,
@@ -700,11 +693,14 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           );
         }
 
-        const [{ total }] = await tx
-          .select({ total: count() })
-          .from(assetTransfers)
-          .where(eq(assetTransfers.organisationId, organisationId));
-        const transferCode = formatCode('TRF', Number(total) + 1);
+        const year = new Date().getFullYear();
+        const transferCode = await generateNextScopedCode(tx, {
+          organisationId,
+          counterKey: `transfer:${year}`,
+          prefix: 'TRF',
+          includeYear: true,
+          padLength: 4,
+        });
 
         // Strictly created as 'pending' requiring server approval
         const [transfer] = await tx
@@ -727,6 +723,7 @@ const defaultOfflineDeps: OfflineRouterDeps = {
             status: 'pending',
             requestedByUserId: userId,
             requestedByName: actorName,
+            requestNotes: `${parsed.data.notes ? `${parsed.data.notes} ` : ''}[Offline draft — requires server validation & approval]`,
             notes: `${parsed.data.notes ? `${parsed.data.notes} ` : ''}[Offline draft — requires server validation & approval]`,
           })
           .returning();

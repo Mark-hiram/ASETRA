@@ -520,6 +520,7 @@ export interface AssetTransferRecord {
   toLocationSummary: string;
   reason: string;
   status: string;
+  requestedByUserId?: number | null;
   requestedByName: string;
   approvedByName: string;
   approvedAt: string | null;
@@ -528,6 +529,10 @@ export interface AssetTransferRecord {
   dispatchedAt: string | null;
   receivedByName: string;
   receivedAt: string | null;
+  requestNotes?: string;
+  approvalNotes?: string;
+  dispatchNotes?: string;
+  receiptNotes?: string;
   notes: string;
   createdAt: string;
   updatedAt: string;

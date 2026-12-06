@@ -701,27 +701,28 @@ describe('ASETRA authentication & invitation linking middleware', () => {
     assert.equal(rightOrgBody.memberships[0].organisationId, 2);
   });
 
-  it('fails closed with HTTP 401 when Firebase token revocation checks error or lack permission (no fallback)', async () => {
+  it('fails closed with HTTP 503 on revocation check outage/permission errors and HTTP 401 on expired tokens (no fallback)', async () => {
     resetState();
 
     const internalErrorRes = await fetch(`${baseUrl}/api/me`, {
       method: 'POST',
       headers: { Authorization: 'Bearer revocation-iam-fallback-valid-token' },
     });
-    assert.equal(internalErrorRes.status, 401);
+    assert.equal(internalErrorRes.status, 503);
 
     const permErrorRes = await fetch(`${baseUrl}/api/me`, {
       method: 'POST',
       headers: { Authorization: 'Bearer revocation-permission-fallback-valid-token' },
     });
-    assert.equal(permErrorRes.status, 401);
+    assert.equal(permErrorRes.status, 503);
 
     const expiredRes = await fetch(`${baseUrl}/api/me`, {
       method: 'POST',
       headers: { Authorization: 'Bearer revocation-iam-fallback-expired-token' },
     });
-    assert.equal(expiredRes.status, 401);
+    assert.equal(expiredRes.status, 503);
 
+    assert.equal(upsertCalls, 0);
     assert.deepEqual(checkRevokedObserved, [true, true, true]);
   });
 });

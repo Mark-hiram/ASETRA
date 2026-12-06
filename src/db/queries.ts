@@ -44,22 +44,18 @@ export class TenantOwnershipError extends Error {
   }
 }
 
-export async function assertAssetInOrg(organisationId: number, assetId: number) {
+export async function assertAssetInOrg(
+  organisationId: number,
+  assetId: number
+): Promise<typeof assets.$inferSelect | null> {
   try {
     const [asset] = await db
       .select()
       .from(assets)
-      .where(eq(assets.id, assetId))
+      .where(and(eq(assets.id, assetId), eq(assets.organisationId, organisationId)))
       .limit(1);
 
-    if (!asset) return null;
-    if (asset.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: referenced asset belongs to another organisation.'
-      );
-    }
-    return asset;
+    return asset ?? null;
   } catch (error) {
     if (error instanceof TenantOwnershipError) throw error;
     console.error('Failed to verify asset ownership:', error);
@@ -72,17 +68,11 @@ export async function assertCategoryInOrg(organisationId: number, categoryId: nu
     const [category] = await db
       .select()
       .from(assetCategories)
-      .where(eq(assetCategories.id, categoryId))
+      .where(and(eq(assetCategories.id, categoryId), eq(assetCategories.organisationId, organisationId)))
       .limit(1);
 
     if (!category) {
-      throw new TenantOwnershipError(400, 'Selected asset category does not exist.');
-    }
-    if (category.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: selected asset category belongs to another organisation.'
-      );
+      throw new TenantOwnershipError(404, 'Selected asset category not found.');
     }
     return category;
   } catch (error) {
@@ -97,17 +87,11 @@ export async function assertBranchInOrg(organisationId: number, branchId: number
     const [branch] = await db
       .select()
       .from(branches)
-      .where(eq(branches.id, branchId))
+      .where(and(eq(branches.id, branchId), eq(branches.organisationId, organisationId)))
       .limit(1);
 
     if (!branch) {
-      throw new TenantOwnershipError(400, 'Selected branch does not exist.');
-    }
-    if (branch.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: selected branch belongs to another organisation.'
-      );
+      throw new TenantOwnershipError(404, 'Selected branch not found.');
     }
     return branch;
   } catch (error) {
@@ -126,17 +110,11 @@ export async function assertBuildingInOrg(
     const [building] = await db
       .select()
       .from(buildings)
-      .where(eq(buildings.id, buildingId))
+      .where(and(eq(buildings.id, buildingId), eq(buildings.organisationId, organisationId)))
       .limit(1);
 
     if (!building) {
-      throw new TenantOwnershipError(400, 'Selected building does not exist.');
-    }
-    if (building.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: selected building belongs to another organisation.'
-      );
+      throw new TenantOwnershipError(404, 'Selected building not found.');
     }
     if (
       expectedBranchId !== undefined &&
@@ -165,17 +143,11 @@ export async function assertDepartmentInOrg(
     const [department] = await db
       .select()
       .from(departments)
-      .where(eq(departments.id, departmentId))
+      .where(and(eq(departments.id, departmentId), eq(departments.organisationId, organisationId)))
       .limit(1);
 
     if (!department) {
-      throw new TenantOwnershipError(400, 'Selected department does not exist.');
-    }
-    if (department.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: selected department belongs to another organisation.'
-      );
+      throw new TenantOwnershipError(404, 'Selected department not found.');
     }
     if (
       expectedBranchId !== undefined &&
@@ -196,22 +168,23 @@ export async function assertDepartmentInOrg(
   }
 }
 
-export async function assertMembershipInOrg(organisationId: number, membershipId: number) {
+export async function assertMembershipInOrg(
+  organisationId: number,
+  membershipId: number
+): Promise<typeof organisationMemberships.$inferSelect | null> {
   try {
     const [membership] = await db
       .select()
       .from(organisationMemberships)
-      .where(eq(organisationMemberships.id, membershipId))
+      .where(
+        and(
+          eq(organisationMemberships.id, membershipId),
+          eq(organisationMemberships.organisationId, organisationId)
+        )
+      )
       .limit(1);
 
-    if (!membership) return null;
-    if (membership.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: target membership belongs to another organisation.'
-      );
-    }
-    return membership;
+    return membership ?? null;
   } catch (error) {
     if (error instanceof TenantOwnershipError) throw error;
     console.error('Failed to verify membership ownership:', error);
@@ -220,75 +193,63 @@ export async function assertMembershipInOrg(organisationId: number, membershipId
 }
 
 export async function assertSupplierInOrg(organisationId: number, supplierId: number) {
-  const [supplier] = await db.select().from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
+  const [supplier] = await db
+    .select()
+    .from(suppliers)
+    .where(and(eq(suppliers.id, supplierId), eq(suppliers.organisationId, organisationId)))
+    .limit(1);
   if (!supplier) {
-    throw new TenantOwnershipError(400, 'Selected supplier does not exist.');
-  }
-  if (supplier.organisationId !== organisationId) {
-    throw new TenantOwnershipError(
-      403,
-      'Access denied: selected supplier belongs to another organisation.'
-    );
+    throw new TenantOwnershipError(404, 'Selected supplier not found.');
   }
   return supplier;
 }
 
 export async function assertWorkOrderInOrg(organisationId: number, workOrderId: number) {
-  const [wo] = await db.select().from(workOrders).where(eq(workOrders.id, workOrderId)).limit(1);
+  const [wo] = await db
+    .select()
+    .from(workOrders)
+    .where(and(eq(workOrders.id, workOrderId), eq(workOrders.organisationId, organisationId)))
+    .limit(1);
   if (!wo) {
-    throw new TenantOwnershipError(400, 'Selected work order does not exist.');
-  }
-  if (wo.organisationId !== organisationId) {
-    throw new TenantOwnershipError(
-      403,
-      'Access denied: selected work order belongs to another organisation.'
-    );
+    throw new TenantOwnershipError(404, 'Selected work order not found.');
   }
   return wo;
 }
 
-export async function assertWarrantyInOrg(organisationId: number, warrantyId: number) {
-  const [warranty] = await db.select().from(warranties).where(eq(warranties.id, warrantyId)).limit(1);
-  if (!warranty) return null;
-  if (warranty.organisationId !== organisationId) {
-    throw new TenantOwnershipError(
-      403,
-      'Access denied: selected warranty belongs to another organisation.'
-    );
-  }
-  return warranty;
+export async function assertWarrantyInOrg(
+  organisationId: number,
+  warrantyId: number
+): Promise<typeof warranties.$inferSelect | null> {
+  const [warranty] = await db
+    .select()
+    .from(warranties)
+    .where(and(eq(warranties.id, warrantyId), eq(warranties.organisationId, organisationId)))
+    .limit(1);
+  return warranty ?? null;
 }
 
-export async function assertContractInOrg(organisationId: number, contractId: number) {
+export async function assertContractInOrg(
+  organisationId: number,
+  contractId: number
+): Promise<typeof serviceContracts.$inferSelect | null> {
   const [contract] = await db
     .select()
     .from(serviceContracts)
-    .where(eq(serviceContracts.id, contractId))
+    .where(and(eq(serviceContracts.id, contractId), eq(serviceContracts.organisationId, organisationId)))
     .limit(1);
-  if (!contract) return null;
-  if (contract.organisationId !== organisationId) {
-    throw new TenantOwnershipError(
-      403,
-      'Access denied: selected service contract belongs to another organisation.'
-    );
-  }
-  return contract;
+  return contract ?? null;
 }
 
-export async function assertPolicyInOrg(organisationId: number, policyId: number) {
+export async function assertPolicyInOrg(
+  organisationId: number,
+  policyId: number
+): Promise<typeof insurancePolicies.$inferSelect | null> {
   const [policy] = await db
     .select()
     .from(insurancePolicies)
-    .where(eq(insurancePolicies.id, policyId))
+    .where(and(eq(insurancePolicies.id, policyId), eq(insurancePolicies.organisationId, organisationId)))
     .limit(1);
-  if (!policy) return null;
-  if (policy.organisationId !== organisationId) {
-    throw new TenantOwnershipError(
-      403,
-      'Access denied: selected insurance policy belongs to another organisation.'
-    );
-  }
-  return policy;
+  return policy ?? null;
 }
 
 export async function getPlatformSettings() {
@@ -1160,45 +1121,87 @@ export async function createOrganisationWithAdmin(input: {
   }
 }
 
-export async function recordAuditLog(entry: {
-  organisationId: number | null;
-  actorUserId: number | null;
-  actorEmail: string;
-  action: string;
-  entityType: string;
-  entityId: string;
-  summary: string;
-}) {
-  try {
-    await db.insert(auditLogs).values(entry);
-  } catch (error) {
-    console.error('Audit log write failed:', error);
-  }
+export async function recordAuditLog(
+  entry: {
+    organisationId: number | null;
+    actorUserId: number | null;
+    actorEmail: string;
+    action: string;
+    entityType: string;
+    entityId: string;
+    summary: string;
+  },
+  executor: Pick<typeof db, 'insert'> = db
+) {
+  await executor.insert(auditLogs).values(entry);
 }
 
-export async function generateNextAssetCode(organisationId: number, prefix: string, branchCode?: string) {
+export interface ScopedCodeOptions {
+  organisationId: number;
+  counterKey: string;
+  prefix: string;
+  branchCode?: string;
+  includeYear?: boolean;
+  padLength?: number;
+  seedFloor?: number;
+}
+
+export async function generateNextScopedCode(
+  executor: Pick<typeof db, 'execute'> = db,
+  opts: ScopedCodeOptions
+): Promise<string> {
+  const cleanPrefix =
+    (opts.prefix || 'AST').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'AST';
+  const cleanBranch = opts.branchCode
+    ? opts.branchCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'HQ'
+    : '';
+  const year = new Date().getFullYear();
+  const includeYear = opts.includeYear !== false;
+  const padLength = opts.padLength ?? 4;
+  const seedFloor = Math.max(0, Math.floor(opts.seedFloor ?? 0));
+
+  const res = await executor.execute(sql`
+    INSERT INTO organisation_counters (organisation_id, counter_key, last_value, updated_at)
+    VALUES (${opts.organisationId}, ${opts.counterKey}, ${seedFloor + 1}, NOW())
+    ON CONFLICT (organisation_id, counter_key)
+    DO UPDATE SET
+      last_value = GREATEST(organisation_counters.last_value, ${seedFloor}) + 1,
+      updated_at = NOW()
+    RETURNING last_value
+  `);
+
+  const row = (res as unknown as { rows?: Array<{ last_value?: number | string }> }).rows?.[0];
+  const seq = Number(row?.last_value ?? seedFloor + 1);
+  const seqStr = String(seq).padStart(padLength, '0');
+
+  if (cleanBranch) {
+    return `${cleanPrefix}-${cleanBranch}${includeYear ? `-${year}` : ''}-${seqStr}`;
+  }
+  return `${cleanPrefix}${includeYear ? `-${year}` : ''}-${seqStr}`;
+}
+
+export async function generateNextAssetCode(
+  organisationId: number,
+  prefix: string,
+  branchCode?: string,
+  executor: Pick<typeof db, 'select' | 'execute'> = db
+) {
   try {
-    const [{ total }] = await db
+    const [{ total }] = await executor
       .select({ total: count() })
       .from(assets)
       .where(eq(assets.organisationId, organisationId));
     const year = new Date().getFullYear();
-    const cleanPrefix = (prefix || 'AST').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'AST';
     const cleanBranch = (branchCode || 'HQ').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'HQ';
-    let seq = Number(total) + 1;
-
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const candidate = `${cleanPrefix}-${cleanBranch}-${year}-${String(seq + attempt).padStart(4, '0')}`;
-      const [existing] = await db
-        .select({ id: assets.id })
-        .from(assets)
-        .where(and(eq(assets.organisationId, organisationId), eq(assets.assetCode, candidate)))
-        .limit(1);
-      if (!existing) {
-        return candidate;
-      }
-    }
-    return `${cleanPrefix}-${cleanBranch}-${year}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    return await generateNextScopedCode(executor, {
+      organisationId,
+      counterKey: `asset:${cleanBranch}:${year}`,
+      prefix,
+      branchCode: cleanBranch,
+      includeYear: true,
+      padLength: 4,
+      seedFloor: Number(total),
+    });
   } catch (error) {
     console.error('Failed to generate asset code:', error);
     throw new Error('Failed to generate unique asset ID.', { cause: error });

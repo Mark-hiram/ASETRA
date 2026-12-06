@@ -555,8 +555,11 @@ const TransferWorkflowDrawer: React.FC<{
   onClose: () => void;
   onUpdated: () => Promise<void>;
 }> = ({ row, canApprove, canComplete, onClose, onUpdated }) => {
-  const { activeOrg, getToken } = useAuth();
+  const { activeOrg, authUser, getToken } = useAuth();
   const t = row.transfer;
+  const canCancel =
+    (t.status === 'pending' || t.status === 'approved') &&
+    (canApprove || (t.requestedByUserId != null && t.requestedByUserId === authUser?.id));
   const [actionNotes, setActionNotes] = useState('');
   const [rejectionReason, setRejectionReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -658,9 +661,35 @@ const TransferWorkflowDrawer: React.FC<{
             </div>
           </div>
 
+          {(t.requestNotes || t.approvalNotes || t.dispatchNotes || t.receiptNotes) && (
+            <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/60 space-y-1.5 text-xs">
+              <div className="font-semibold text-slate-700">Stage Notes</div>
+              {t.requestNotes && (
+                <div className="text-slate-600">
+                  <span className="font-medium text-slate-800">Request:</span> {t.requestNotes}
+                </div>
+              )}
+              {t.approvalNotes && (
+                <div className="text-slate-600">
+                  <span className="font-medium text-slate-800">Approval:</span> {t.approvalNotes}
+                </div>
+              )}
+              {t.dispatchNotes && (
+                <div className="text-slate-600">
+                  <span className="font-medium text-slate-800">Dispatch:</span> {t.dispatchNotes}
+                </div>
+              )}
+              {t.receiptNotes && (
+                <div className="text-slate-600">
+                  <span className="font-medium text-slate-800">Receipt:</span> {t.receiptNotes}
+                </div>
+              )}
+            </div>
+          )}
+
           {t.rejectionReason && (
             <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-800">
-              Rejection Reason: {t.rejectionReason}
+              {t.status === 'cancelled' ? 'Cancellation Reason' : 'Rejection Reason'}: {t.rejectionReason}
             </div>
           )}
 
@@ -760,6 +789,24 @@ const TransferWorkflowDrawer: React.FC<{
                   <PackageCheck className="w-3.5 h-3.5" />
                   <span>Confirm Received & Update Asset Location</span>
                 </button>
+              )}
+
+              {canCancel && (
+                <div className="pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      runAction('cancel', {
+                        reason: (rejectionReason || actionNotes).trim(),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-100 rounded-md cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Cancel Transfer Request</span>
+                  </button>
+                </div>
               )}
             </div>
           )}

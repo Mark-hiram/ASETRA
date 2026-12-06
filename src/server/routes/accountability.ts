@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { NextFunction, Response } from 'express';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -10,8 +9,10 @@ import {
   assetEvents,
   assetTransfers,
   assets,
+  auditCampaignItemHistory,
   auditCampaignItems,
   auditCampaigns,
+  auditFindingHistory,
   auditFindings,
   branches,
   buildings,
@@ -28,6 +29,7 @@ import {
   assertCategoryInOrg,
   assertDepartmentInOrg,
   assertMembershipInOrg,
+  generateNextScopedCode,
   recordAuditLog,
 } from '../../db/queries.ts';
 import {
@@ -42,6 +44,7 @@ import {
   AUDIT_CAMPAIGN_SCOPES,
   AUDIT_FINDING_TYPES,
   VERIFICATION_OUTCOMES,
+  canTransitionAuditCampaignStatus,
   getTodayIsoDate,
   hasPermission,
   isAssignmentReturnOverdue,
@@ -149,6 +152,13 @@ const completeTransferStepSchema = z
   .object({
     notes: z.string().trim().max(1000).default(''),
     assetStatusOnReceipt: z.enum(['active', 'in_use']).optional(),
+  })
+  .strict();
+
+const cancelTransferSchema = z
+  .object({
+    reason: z.string().trim().max(1000).optional().default(''),
+    notes: z.string().trim().max(1000).optional().default(''),
   })
   .strict();
 
@@ -271,11 +281,6 @@ function handleDomainError(res: Response, error: unknown, fallbackMessage: strin
   }
   console.error(fallbackMessage, error);
   res.status(500).json({ error: fallbackMessage });
-}
-
-function formatCode(prefix: string, seq: number): string {
-  const year = new Date().getFullYear();
-  return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
 }
 
 function mapOutcomeToFindingType(outcome: string): string {
@@ -406,6 +411,7 @@ export interface AccountabilityRouterDeps {
     handoverPhotoUrl: string;
     issuingOfficerUserId: number;
     issuingOfficerName: string;
+    onAuditInTx?: (tx: any, result: typeof assetAssignments.$inferSelect) => Promise<void>;
   }) => Promise<typeof assetAssignments.$inferSelect>;
   acknowledgeAssignment: (input: {
     organisationId: number;
@@ -417,6 +423,7 @@ export interface AccountabilityRouterDeps {
     canManageAll: boolean;
     acknowledgedSignature: string;
     handoverNotes?: string;
+    onAuditInTx?: (tx: any, result: typeof assetAssignments.$inferSelect) => Promise<void>;
   }) => Promise<typeof assetAssignments.$inferSelect>;
   returnAssignment: (input: {
     organisationId: number;
@@ -430,6 +437,7 @@ export interface AccountabilityRouterDeps {
     actorName: string;
     actorMembershipId?: number | null;
     actorEmail?: string;
+    onAuditInTx?: (tx: any, result: typeof assetAssignments.$inferSelect) => Promise<void>;
   }) => Promise<typeof assetAssignments.$inferSelect>;
 
   listTransfers: (organisationId: number) => Promise<
@@ -454,6 +462,7 @@ export interface AccountabilityRouterDeps {
     notes: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, result: typeof assetTransfers.$inferSelect) => Promise<void>;
   }) => Promise<typeof assetTransfers.$inferSelect>;
   approveOrRejectTransfer: (input: {
     organisationId: number;
@@ -463,6 +472,7 @@ export interface AccountabilityRouterDeps {
     notes?: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, result: typeof assetTransfers.$inferSelect) => Promise<void>;
   }) => Promise<typeof assetTransfers.$inferSelect>;
   dispatchTransfer: (input: {
     organisationId: number;
@@ -470,6 +480,7 @@ export interface AccountabilityRouterDeps {
     notes: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, result: typeof assetTransfers.$inferSelect) => Promise<void>;
   }) => Promise<typeof assetTransfers.$inferSelect>;
   receiveTransfer: (input: {
     organisationId: number;
@@ -478,10 +489,26 @@ export interface AccountabilityRouterDeps {
     assetStatusOnReceipt?: 'active' | 'in_use';
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (
+      tx: any,
+      result: {
+        transfer: typeof assetTransfers.$inferSelect;
+        asset: typeof assets.$inferSelect;
+      }
+    ) => Promise<void>;
   }) => Promise<{
     transfer: typeof assetTransfers.$inferSelect;
     asset: typeof assets.$inferSelect;
   }>;
+  cancelTransfer: (input: {
+    organisationId: number;
+    transferId: number;
+    reason?: string;
+    actorUserId: number;
+    actorName: string;
+    canManageTransfers: boolean;
+    onAuditInTx?: (tx: any, result: typeof assetTransfers.$inferSelect) => Promise<void>;
+  }) => Promise<typeof assetTransfers.$inferSelect>;
 
   findAssetByCodeOrTokenInOrg: (
     organisationId: number,
@@ -516,6 +543,15 @@ export interface AccountabilityRouterDeps {
     createFindingOnIssue: boolean;
     actorUserId: number;
     actorName: string;
+    actorRole?: string;
+    actorMembershipId?: number | null;
+    onAuditInTx?: (
+      tx: any,
+      result: {
+        verification: typeof physicalVerifications.$inferSelect;
+        finding: typeof auditFindings.$inferSelect | null;
+      }
+    ) => Promise<void>;
   }) => Promise<{
     verification: typeof physicalVerifications.$inferSelect;
     finding: typeof auditFindings.$inferSelect | null;
@@ -564,6 +600,7 @@ export interface AccountabilityRouterDeps {
     dueDate: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, result: typeof auditCampaigns.$inferSelect) => Promise<void>;
   }) => Promise<typeof auditCampaigns.$inferSelect>;
   getCampaignInOrg: (
     organisationId: number,
@@ -572,7 +609,8 @@ export interface AccountabilityRouterDeps {
   updateCampaign: (
     organisationId: number,
     campaignId: number,
-    updates: Record<string, unknown>
+    updates: Record<string, unknown>,
+    onAuditInTx?: (tx: any, result: typeof auditCampaigns.$inferSelect) => Promise<void>
   ) => Promise<typeof auditCampaigns.$inferSelect | null>;
   approveCampaign: (input: {
     organisationId: number;
@@ -581,6 +619,7 @@ export interface AccountabilityRouterDeps {
     approvalNotes: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, result: typeof auditCampaigns.$inferSelect) => Promise<void>;
   }) => Promise<typeof auditCampaigns.$inferSelect>;
 
   listFindings: (organisationId: number) => Promise<
@@ -614,11 +653,15 @@ export interface AccountabilityRouterDeps {
     dueDate: string;
     actorUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, result: typeof auditFindings.$inferSelect) => Promise<void>;
   }) => Promise<typeof auditFindings.$inferSelect>;
   updateFinding: (input: {
     organisationId: number;
     findingId: number;
     updates: Record<string, unknown>;
+    actorUserId?: number;
+    actorName?: string;
+    onAuditInTx?: (tx: any, result: typeof auditFindings.$inferSelect) => Promise<void>;
   }) => Promise<typeof auditFindings.$inferSelect | null>;
 
   getAssetAccountabilityHistory: (
@@ -641,7 +684,7 @@ export interface AccountabilityRouterDeps {
   }>;
 }
 
-const defaultAccountabilityDeps: AccountabilityRouterDeps = {
+export const defaultAccountabilityDeps: AccountabilityRouterDeps = {
   requireAuthMiddleware: requireAuth,
   requireOrgContextMiddleware: requireOrgContext,
   assertAssetInOrg,
@@ -698,16 +741,15 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           eq(departments.organisationId, organisationId)
         )
       )
-      .where(eq(assetAssignments.id, assignmentId))
+      .where(
+        and(
+          eq(assetAssignments.id, assignmentId),
+          eq(assetAssignments.organisationId, organisationId)
+        )
+      )
       .limit(1);
 
     if (!row) return null;
-    if (row.assignment.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: referenced assignment belongs to another organisation.'
-      );
-    }
 
     const custodyHistory = await db
       .select()
@@ -728,20 +770,18 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const [asset] = await tx
         .select()
         .from(assets)
-        .where(eq(assets.id, input.assetId))
+        .where(and(eq(assets.id, input.assetId), eq(assets.organisationId, input.organisationId)))
         .for('update')
         .limit(1);
 
       if (!asset) {
         throw new TenantOwnershipError(404, 'Asset not found.');
       }
-      if (asset.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(
-          403,
-          'Access denied: referenced asset belongs to another organisation.'
-        );
-      }
-      if (['disposed', 'retired', 'missing', 'in_maintenance', 'in_transit'].includes(asset.status)) {
+      if (
+        ['disposed', 'retired', 'missing', 'stolen', 'in_maintenance', 'in_transit'].includes(
+          asset.status
+        )
+      ) {
         throw new TenantOwnershipError(
           409,
           `Assets with status "${asset.status}" cannot be assigned to a custodian.`
@@ -782,25 +822,14 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           );
       }
 
-      const [{ countVal }] = await tx
-        .select({ countVal: sql<number>`count(*)::int` })
-        .from(assetAssignments)
-        .where(eq(assetAssignments.organisationId, input.organisationId));
-
-      let assignmentCode = formatCode('ASG', countVal + 1);
-      const [dup] = await tx
-        .select({ id: assetAssignments.id })
-        .from(assetAssignments)
-        .where(
-          and(
-            eq(assetAssignments.organisationId, input.organisationId),
-            eq(assetAssignments.assignmentCode, assignmentCode)
-          )
-        )
-        .limit(1);
-      if (dup) {
-        assignmentCode = `ASG-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      }
+      const year = new Date().getFullYear();
+      const assignmentCode = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `assignment:${year}`,
+        prefix: 'ASG',
+        includeYear: true,
+        padLength: 4,
+      });
 
       const effectiveType =
         activePriorAssignments.length > 0 && input.assignmentType === 'issue'
@@ -872,6 +901,10 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         entityId: String(created.id),
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, created);
+      }
+
       return created;
     });
   },
@@ -881,18 +914,17 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const [existing] = await tx
         .select()
         .from(assetAssignments)
-        .where(eq(assetAssignments.id, input.assignmentId))
+        .where(
+          and(
+            eq(assetAssignments.id, input.assignmentId),
+            eq(assetAssignments.organisationId, input.organisationId)
+          )
+        )
         .for('update')
         .limit(1);
 
       if (!existing) {
         throw new TenantOwnershipError(404, 'Assignment record not found.');
-      }
-      if (existing.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(
-          403,
-          'Access denied: referenced assignment belongs to another organisation.'
-        );
       }
       if (existing.status !== 'active') {
         throw new TenantOwnershipError(
@@ -900,7 +932,10 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           `Cannot acknowledge an assignment with status "${existing.status}".`
         );
       }
-      if (existing.acknowledgementStatus === 'acknowledged') {
+      if (
+        existing.acknowledgementStatus === 'acknowledged' ||
+        existing.acknowledgementStatus === 'recorded_by_officer'
+      ) {
         throw new TenantOwnershipError(409, 'This assignment handover has already been acknowledged.');
       }
 
@@ -910,20 +945,23 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const matchesEmail =
         Boolean(existing.custodianEmail) &&
         existing.custodianEmail.trim().toLowerCase() === input.userEmail.trim().toLowerCase();
+      const isCustodian = matchesMembership || matchesEmail;
 
-      if (existing.issuingOfficerUserId === input.userId && !matchesMembership && !matchesEmail) {
+      if (existing.issuingOfficerUserId === input.userId && !isCustodian) {
         throw new TenantOwnershipError(
           403,
           'Separation of duties: issuing officer cannot acknowledge handover on behalf of the custodian.'
         );
       }
 
-      if (!input.canManageAll && !matchesMembership && !matchesEmail) {
+      if (!input.canManageAll && !isCustodian) {
         throw new TenantOwnershipError(
           403,
           'Permission denied: only the assigned custodian or an authorised custody officer can acknowledge this handover.'
         );
       }
+
+      const nextAckStatus = isCustodian ? 'acknowledged' : 'recorded_by_officer';
 
       const nextNotes = input.handoverNotes
         ? existing.handoverNotes
@@ -934,7 +972,7 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const [updated] = await tx
         .update(assetAssignments)
         .set({
-          acknowledgementStatus: 'acknowledged',
+          acknowledgementStatus: nextAckStatus,
           acknowledgedByUserId: input.userId,
           acknowledgedByName: input.userName,
           acknowledgedSignature: input.acknowledgedSignature,
@@ -954,7 +992,9 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         organisationId: input.organisationId,
         assetId: existing.assetId,
         eventType: 'handover_acknowledged',
-        summary: `Custody handover ${existing.assignmentCode} acknowledged by ${input.userName} (Signature: "${input.acknowledgedSignature}").`,
+        summary: isCustodian
+          ? `Custody handover ${existing.assignmentCode} acknowledged by custodian ${input.userName} (Signature: "${input.acknowledgedSignature}").`
+          : `Custody handover ${existing.assignmentCode} recorded by officer ${input.userName} on behalf of ${existing.custodianName} (Confirmation: "${input.acknowledgedSignature}").`,
         actorUserId: input.userId,
         actorName: input.userName,
       });
@@ -963,11 +1003,17 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         organisationId: input.organisationId,
         recipientRole: 'asset_manager',
         category: 'assignment_acknowledged',
-        title: `Handover Acknowledged: ${existing.assignmentCode}`,
+        title: isCustodian
+          ? `Handover Acknowledged: ${existing.assignmentCode}`
+          : `Handover Recorded by Officer: ${existing.assignmentCode}`,
         message: `${input.userName} confirmed receipt of ${existing.custodianName}'s assigned asset.`,
         entityType: 'assignment',
         entityId: String(existing.id),
       });
+
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
 
       return updated;
     });
@@ -978,18 +1024,17 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const [existing] = await tx
         .select()
         .from(assetAssignments)
-        .where(eq(assetAssignments.id, input.assignmentId))
+        .where(
+          and(
+            eq(assetAssignments.id, input.assignmentId),
+            eq(assetAssignments.organisationId, input.organisationId)
+          )
+        )
         .for('update')
         .limit(1);
 
       if (!existing) {
         throw new TenantOwnershipError(404, 'Assignment record not found.');
-      }
-      if (existing.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(
-          403,
-          'Access denied: referenced assignment belongs to another organisation.'
-        );
       }
       if (existing.status !== 'active') {
         throw new TenantOwnershipError(
@@ -1062,6 +1107,10 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         actorName: input.actorName,
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
+
       return updated;
     });
   },
@@ -1088,20 +1137,14 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const [asset] = await tx
         .select()
         .from(assets)
-        .where(eq(assets.id, input.assetId))
+        .where(and(eq(assets.id, input.assetId), eq(assets.organisationId, input.organisationId)))
         .for('update')
         .limit(1);
 
       if (!asset) {
         throw new TenantOwnershipError(404, 'Asset not found.');
       }
-      if (asset.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(
-          403,
-          'Access denied: referenced asset belongs to another organisation.'
-        );
-      }
-      if (['disposed', 'retired', 'missing', 'in_transit'].includes(asset.status)) {
+      if (['disposed', 'retired', 'missing', 'stolen', 'in_transit'].includes(asset.status)) {
         throw new TenantOwnershipError(
           409,
           `Assets with status "${asset.status}" cannot be transferred.`
@@ -1139,25 +1182,14 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         );
       }
 
-      const [{ countVal }] = await tx
-        .select({ countVal: sql<number>`count(*)::int` })
-        .from(assetTransfers)
-        .where(eq(assetTransfers.organisationId, input.organisationId));
-
-      let transferCode = formatCode('TRF', countVal + 1);
-      const [dup] = await tx
-        .select({ id: assetTransfers.id })
-        .from(assetTransfers)
-        .where(
-          and(
-            eq(assetTransfers.organisationId, input.organisationId),
-            eq(assetTransfers.transferCode, transferCode)
-          )
-        )
-        .limit(1);
-      if (dup) {
-        transferCode = `TRF-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      }
+      const year = new Date().getFullYear();
+      const transferCode = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `transfer:${year}`,
+        prefix: 'TRF',
+        includeYear: true,
+        padLength: 4,
+      });
 
       const [created] = await tx
         .insert(assetTransfers)
@@ -1179,6 +1211,7 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           status: 'pending',
           requestedByUserId: input.actorUserId,
           requestedByName: input.actorName,
+          requestNotes: input.notes,
           notes: input.notes,
         })
         .returning();
@@ -1202,6 +1235,10 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         entityId: String(created.id),
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, created);
+      }
+
       return created;
     });
   },
@@ -1211,18 +1248,17 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const [existing] = await tx
         .select()
         .from(assetTransfers)
-        .where(eq(assetTransfers.id, input.transferId))
+        .where(
+          and(
+            eq(assetTransfers.id, input.transferId),
+            eq(assetTransfers.organisationId, input.organisationId)
+          )
+        )
         .for('update')
         .limit(1);
 
       if (!existing) {
         throw new TenantOwnershipError(404, 'Asset transfer record not found.');
-      }
-      if (existing.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(
-          403,
-          'Access denied: referenced transfer belongs to another organisation.'
-        );
       }
       if (existing.status !== 'pending') {
         throw new TenantOwnershipError(
@@ -1237,6 +1273,9 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         );
       }
 
+      const stageApprovalNote =
+        input.notes ?? (input.decision === 'rejected' ? input.rejectionReason : existing.approvalNotes);
+
       const [updated] = await tx
         .update(assetTransfers)
         .set({
@@ -1245,6 +1284,7 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           approvedByName: input.actorName,
           approvedAt: new Date(),
           rejectionReason: input.decision === 'rejected' ? input.rejectionReason : '',
+          approvalNotes: stageApprovalNote ?? '',
           notes: input.notes ?? existing.notes,
           updatedAt: new Date(),
         })
@@ -1283,6 +1323,10 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         });
       }
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
+
       return updated;
     });
   },
@@ -1292,18 +1336,17 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const [existing] = await tx
         .select()
         .from(assetTransfers)
-        .where(eq(assetTransfers.id, input.transferId))
+        .where(
+          and(
+            eq(assetTransfers.id, input.transferId),
+            eq(assetTransfers.organisationId, input.organisationId)
+          )
+        )
         .for('update')
         .limit(1);
 
       if (!existing) {
         throw new TenantOwnershipError(404, 'Asset transfer record not found.');
-      }
-      if (existing.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(
-          403,
-          'Access denied: referenced transfer belongs to another organisation.'
-        );
       }
       if (existing.status !== 'approved') {
         throw new TenantOwnershipError(
@@ -1319,6 +1362,7 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           dispatchedByUserId: input.actorUserId,
           dispatchedByName: input.actorName,
           dispatchedAt: new Date(),
+          dispatchNotes: input.notes || existing.dispatchNotes,
           notes: input.notes || existing.notes,
           updatedAt: new Date(),
         })
@@ -1347,6 +1391,10 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         actorName: input.actorName,
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
+
       return updated;
     });
   },
@@ -1356,18 +1404,17 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const [existing] = await tx
         .select()
         .from(assetTransfers)
-        .where(eq(assetTransfers.id, input.transferId))
+        .where(
+          and(
+            eq(assetTransfers.id, input.transferId),
+            eq(assetTransfers.organisationId, input.organisationId)
+          )
+        )
         .for('update')
         .limit(1);
 
       if (!existing) {
         throw new TenantOwnershipError(404, 'Asset transfer record not found.');
-      }
-      if (existing.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(
-          403,
-          'Access denied: referenced transfer belongs to another organisation.'
-        );
       }
       if (existing.status !== 'approved' && existing.status !== 'dispatched') {
         throw new TenantOwnershipError(
@@ -1396,6 +1443,7 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           receivedByUserId: input.actorUserId,
           receivedByName: input.actorName,
           receivedAt: new Date(),
+          receiptNotes: input.notes || existing.receiptNotes,
           notes: input.notes || existing.notes,
           updatedAt: new Date(),
         })
@@ -1410,14 +1458,15 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const nextStatus =
         input.assetStatusOnReceipt || (asset.custodianName ? 'in_use' : 'active');
 
+      // Preserve existing asset location fields unless explicitly specified by the transfer
       const [updatedAsset] = await tx
         .update(assets)
         .set({
-          branchId: existing.toBranchId,
-          buildingId: existing.toBuildingId,
-          departmentId: existing.toDepartmentId,
-          floor: existing.toFloor,
-          room: existing.toRoom,
+          branchId: existing.toBranchId ?? asset.branchId,
+          buildingId: existing.toBuildingId ?? asset.buildingId,
+          departmentId: existing.toDepartmentId ?? asset.departmentId,
+          floor: existing.toFloor ? existing.toFloor : asset.floor,
+          room: existing.toRoom ? existing.toRoom : asset.room,
           status: nextStatus,
           updatedAt: new Date(),
         })
@@ -1447,7 +1496,84 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         });
       }
 
-      return { transfer: updatedTransfer, asset: updatedAsset };
+      const result = { transfer: updatedTransfer, asset: updatedAsset };
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, result);
+      }
+
+      return result;
+    });
+  },
+
+  async cancelTransfer(input) {
+    return db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(assetTransfers)
+        .where(
+          and(
+            eq(assetTransfers.id, input.transferId),
+            eq(assetTransfers.organisationId, input.organisationId)
+          )
+        )
+        .for('update')
+        .limit(1);
+
+      if (!existing) {
+        throw new TenantOwnershipError(404, 'Asset transfer record not found.');
+      }
+
+      const isRequester =
+        existing.requestedByUserId !== null && existing.requestedByUserId === input.actorUserId;
+      if (!isRequester && !input.canManageTransfers) {
+        throw new TenantOwnershipError(
+          403,
+          'Permission denied: only the transfer requester or an authorised manager can cancel this transfer.'
+        );
+      }
+
+      if (existing.status !== 'pending' && existing.status !== 'approved') {
+        throw new TenantOwnershipError(
+          409,
+          `Transfer ${existing.transferCode} cannot be cancelled from status "${existing.status}".`
+        );
+      }
+
+      const cancelReason = (input.reason || '').trim();
+      const [updated] = await tx
+        .update(assetTransfers)
+        .set({
+          status: 'cancelled',
+          rejectionReason: cancelReason || existing.rejectionReason,
+          notes: cancelReason
+            ? existing.notes
+              ? `${existing.notes}\n[Cancelled]: ${cancelReason}`
+              : cancelReason
+            : existing.notes,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(assetTransfers.id, existing.id),
+            eq(assetTransfers.organisationId, input.organisationId)
+          )
+        )
+        .returning();
+
+      await tx.insert(assetEvents).values({
+        organisationId: input.organisationId,
+        assetId: existing.assetId,
+        eventType: 'transfer_cancelled',
+        summary: `Transfer ${existing.transferCode} cancelled by ${input.actorName}${cancelReason ? `: ${cancelReason}` : '.'}`,
+        actorUserId: input.actorUserId,
+        actorName: input.actorName,
+      });
+
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
+
+      return updated;
     });
   },
 
@@ -1457,16 +1583,9 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
     const [asset] = await db
       .select()
       .from(assets)
-      .where(orMatchAsset(cleaned, upper))
+      .where(and(eq(assets.organisationId, organisationId), orMatchAsset(cleaned, upper)))
       .limit(1);
-    if (!asset) return null;
-    if (asset.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: scanned asset belongs to another organisation.'
-      );
-    }
-    return asset;
+    return asset ?? null;
   },
 
   async listVerifications(organisationId) {
@@ -1505,17 +1624,11 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         const [foundAsset] = await tx
           .select()
           .from(assets)
-          .where(eq(assets.id, input.assetId))
+          .where(and(eq(assets.id, input.assetId), eq(assets.organisationId, input.organisationId)))
           .for('update')
           .limit(1);
         if (!foundAsset) {
           throw new TenantOwnershipError(404, 'Asset not found.');
-        }
-        if (foundAsset.organisationId !== input.organisationId) {
-          throw new TenantOwnershipError(
-            403,
-            'Access denied: referenced asset belongs to another organisation.'
-          );
         }
         asset = foundAsset;
         expectedLocationSummary = await resolveLocationNames(input.organisationId, {
@@ -1527,49 +1640,79 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         });
       }
 
+      let existingCampaignItem: typeof auditCampaignItems.$inferSelect | null = null;
+      let campCheck: typeof auditCampaigns.$inferSelect | null = null;
       if (input.auditCampaignId) {
-        const [campCheck] = await tx
+        const [foundCamp] = await tx
           .select()
           .from(auditCampaigns)
-          .where(eq(auditCampaigns.id, input.auditCampaignId))
+          .where(
+            and(
+              eq(auditCampaigns.id, input.auditCampaignId),
+              eq(auditCampaigns.organisationId, input.organisationId)
+            )
+          )
           .for('update')
           .limit(1);
-        if (!campCheck) {
-          throw new TenantOwnershipError(400, 'Selected audit campaign does not exist.');
+        if (!foundCamp) {
+          throw new TenantOwnershipError(404, 'Selected audit campaign not found.');
         }
-        if (campCheck.organisationId !== input.organisationId) {
-          throw new TenantOwnershipError(
-            403,
-            'Access denied: referenced audit campaign belongs to another organisation.'
-          );
-        }
+        campCheck = foundCamp;
+
         if (campCheck.status === 'approved' || campCheck.status === 'closed') {
           throw new TenantOwnershipError(
             409,
             `Cannot record verifications against an audit campaign that is already ${campCheck.status}.`
           );
         }
+
+        const isAuditManager = input.actorRole
+          ? hasPermission(input.actorRole, 'audits:manage')
+          : true;
+        const isAssignedAuditor =
+          campCheck.assignedAuditorMembershipId !== null &&
+          input.actorMembershipId !== undefined &&
+          input.actorMembershipId !== null &&
+          campCheck.assignedAuditorMembershipId === input.actorMembershipId;
+
+        if (!isAuditManager && !isAssignedAuditor) {
+          throw new TenantOwnershipError(
+            403,
+            'Permission denied: only the assigned auditor or an audit manager can record verifications in this campaign.'
+          );
+        }
+
+        if (asset) {
+          const [foundItem] = await tx
+            .select()
+            .from(auditCampaignItems)
+            .where(
+              and(
+                eq(auditCampaignItems.organisationId, input.organisationId),
+                eq(auditCampaignItems.campaignId, input.auditCampaignId),
+                eq(auditCampaignItems.assetId, asset.id)
+              )
+            )
+            .for('update')
+            .limit(1);
+          if (!foundItem) {
+            throw new TenantOwnershipError(
+              409,
+              `Asset ${asset.assetCode} is outside the scope of audit campaign ${campCheck.campaignCode}.`
+            );
+          }
+          existingCampaignItem = foundItem;
+        }
       }
 
-      const [{ countVal }] = await tx
-        .select({ countVal: sql<number>`count(*)::int` })
-        .from(physicalVerifications)
-        .where(eq(physicalVerifications.organisationId, input.organisationId));
-
-      let verificationCode = formatCode('VER', countVal + 1);
-      const [dup] = await tx
-        .select({ id: physicalVerifications.id })
-        .from(physicalVerifications)
-        .where(
-          and(
-            eq(physicalVerifications.organisationId, input.organisationId),
-            eq(physicalVerifications.verificationCode, verificationCode)
-          )
-        )
-        .limit(1);
-      if (dup) {
-        verificationCode = `VER-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      }
+      const year = new Date().getFullYear();
+      const verificationCode = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `verification:${year}`,
+        prefix: 'VER',
+        includeYear: true,
+        padLength: 4,
+      });
 
       const [verification] = await tx
         .insert(physicalVerifications)
@@ -1599,9 +1742,12 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         })
         .returning();
 
+      const isLimitedVerifier =
+        input.actorRole === 'staff_member' || input.actorRole === 'technician';
+
       if (asset) {
         const assetPatches: Record<string, unknown> = {};
-        if (input.verificationOutcome === 'missing') {
+        if (input.verificationOutcome === 'missing' && !isLimitedVerifier) {
           assetPatches.status = 'missing';
         } else if (
           input.verificationOutcome === 'damaged' &&
@@ -1628,7 +1774,7 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       }
 
       if (input.auditCampaignId) {
-        if (asset) {
+        if (asset && existingCampaignItem) {
           const itemStatus =
             input.verificationOutcome === 'verified'
               ? 'verified'
@@ -1636,41 +1782,30 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
                 ? 'missing'
                 : 'discrepancy';
 
-          const [existingItem] = await tx
-            .select()
-            .from(auditCampaignItems)
-            .where(
-              and(
-                eq(auditCampaignItems.organisationId, input.organisationId),
-                eq(auditCampaignItems.campaignId, input.auditCampaignId),
-                eq(auditCampaignItems.assetId, asset.id)
-              )
-            )
-            .limit(1);
-
-          if (existingItem) {
-            await tx
-              .update(auditCampaignItems)
-              .set({
-                verificationStatus: itemStatus,
-                lastVerificationId: verification.id,
-                verifiedByName: input.actorName,
-                verifiedAt: new Date(),
-                notes: input.findingsNotes,
-              })
-              .where(eq(auditCampaignItems.id, existingItem.id));
-          } else {
-            await tx.insert(auditCampaignItems).values({
-              organisationId: input.organisationId,
-              campaignId: input.auditCampaignId,
-              assetId: asset.id,
+          await tx
+            .update(auditCampaignItems)
+            .set({
               verificationStatus: itemStatus,
               lastVerificationId: verification.id,
               verifiedByName: input.actorName,
               verifiedAt: new Date(),
               notes: input.findingsNotes,
-            });
-          }
+            })
+            .where(eq(auditCampaignItems.id, existingCampaignItem.id));
+
+          await tx.insert(auditCampaignItemHistory).values({
+            organisationId: input.organisationId,
+            campaignId: input.auditCampaignId,
+            campaignItemId: existingCampaignItem.id,
+            assetId: asset.id,
+            previousStatus: existingCampaignItem.verificationStatus,
+            newStatus: itemStatus,
+            previousNotes: existingCampaignItem.notes,
+            newNotes: input.findingsNotes,
+            verificationId: verification.id,
+            changedByUserId: input.actorUserId,
+            changedByName: input.actorName,
+          });
         }
 
         const allItems = await tx
@@ -1691,20 +1826,9 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           ['discrepancy', 'missing'].includes(i.verificationStatus)
         ).length;
 
-        const [camp] = await tx
-          .select()
-          .from(auditCampaigns)
-          .where(
-            and(
-              eq(auditCampaigns.id, input.auditCampaignId),
-              eq(auditCampaigns.organisationId, input.organisationId)
-            )
-          )
-          .limit(1);
-
-        if (camp) {
+        if (campCheck) {
           const nextCampStatus =
-            camp.status === 'planned' ? 'in_progress' : camp.status;
+            campCheck.status === 'planned' ? 'in_progress' : campCheck.status;
           await tx
             .update(auditCampaigns)
             .set({
@@ -1714,31 +1838,24 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
               status: nextCampStatus,
               updatedAt: new Date(),
             })
-            .where(eq(auditCampaigns.id, camp.id));
+            .where(eq(auditCampaigns.id, campCheck.id));
         }
       }
 
       let createdFinding: typeof auditFindings.$inferSelect | null = null;
-      if (input.verificationOutcome !== 'verified' && input.createFindingOnIssue) {
-        const [{ fndCount }] = await tx
-          .select({ fndCount: sql<number>`count(*)::int` })
-          .from(auditFindings)
-          .where(eq(auditFindings.organisationId, input.organisationId));
+      const shouldCreateFinding =
+        input.verificationOutcome !== 'verified' &&
+        (input.createFindingOnIssue ||
+          (input.verificationOutcome === 'missing' && isLimitedVerifier));
 
-        let findingCode = formatCode('FND', fndCount + 1);
-        const [fDup] = await tx
-          .select({ id: auditFindings.id })
-          .from(auditFindings)
-          .where(
-            and(
-              eq(auditFindings.organisationId, input.organisationId),
-              eq(auditFindings.findingCode, findingCode)
-            )
-          )
-          .limit(1);
-        if (fDup) {
-          findingCode = `FND-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-        }
+      if (shouldCreateFinding) {
+        const findingCode = await generateNextScopedCode(tx, {
+          organisationId: input.organisationId,
+          counterKey: `finding:${year}`,
+          prefix: 'FND',
+          includeYear: true,
+          padLength: 4,
+        });
 
         const findingType = mapOutcomeToFindingType(input.verificationOutcome);
         const severity = mapOutcomeToSeverity(input.verificationOutcome);
@@ -1771,6 +1888,18 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
 
         createdFinding = finding;
 
+        await tx.insert(auditFindingHistory).values({
+          organisationId: input.organisationId,
+          findingId: finding.id,
+          changeType: 'created',
+          previousStatus: '',
+          newStatus: 'open',
+          newPhotoUrl: input.photoUrl,
+          note: description,
+          changedByUserId: input.actorUserId,
+          changedByName: input.actorName,
+        });
+
         await tx.insert(notifications).values({
           organisationId: input.organisationId,
           recipientRole: 'asset_manager',
@@ -1782,7 +1911,12 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         });
       }
 
-      return { verification, finding: createdFinding };
+      const result = { verification, finding: createdFinding };
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, result);
+      }
+
+      return result;
     });
   },
 
@@ -1821,15 +1955,11 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
     const [campaign] = await db
       .select()
       .from(auditCampaigns)
-      .where(eq(auditCampaigns.id, campaignId))
+      .where(
+        and(eq(auditCampaigns.id, campaignId), eq(auditCampaigns.organisationId, organisationId))
+      )
       .limit(1);
     if (!campaign) return null;
-    if (campaign.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: referenced audit campaign belongs to another organisation.'
-      );
-    }
 
     const [items, verifs, finds] = await Promise.all([
       db
@@ -1914,25 +2044,14 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         );
       }
 
-      const [{ countVal }] = await tx
-        .select({ countVal: sql<number>`count(*)::int` })
-        .from(auditCampaigns)
-        .where(eq(auditCampaigns.organisationId, input.organisationId));
-
-      let campaignCode = formatCode('AUD', countVal + 1);
-      const [dup] = await tx
-        .select({ id: auditCampaigns.id })
-        .from(auditCampaigns)
-        .where(
-          and(
-            eq(auditCampaigns.organisationId, input.organisationId),
-            eq(auditCampaigns.campaignCode, campaignCode)
-          )
-        )
-        .limit(1);
-      if (dup) {
-        campaignCode = `AUD-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      }
+      const year = new Date().getFullYear();
+      const campaignCode = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `campaign:${year}`,
+        prefix: 'AUD',
+        includeYear: true,
+        padLength: 4,
+      });
 
       const [created] = await tx
         .insert(auditCampaigns)
@@ -1980,6 +2099,10 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         });
       }
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, created);
+      }
+
       return created;
     });
   },
@@ -1988,30 +2111,31 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
     const [row] = await db
       .select()
       .from(auditCampaigns)
-      .where(eq(auditCampaigns.id, campaignId))
+      .where(
+        and(eq(auditCampaigns.id, campaignId), eq(auditCampaigns.organisationId, organisationId))
+      )
       .limit(1);
-    if (!row) return null;
-    if (row.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: referenced audit campaign belongs to another organisation.'
-      );
-    }
-    return row;
+    return row ?? null;
   },
 
-  async updateCampaign(organisationId, campaignId, updates) {
-    const [updated] = await db
-      .update(auditCampaigns)
-      .set({ ...updates, updatedAt: new Date() })
-      .where(
-        and(
-          eq(auditCampaigns.id, campaignId),
-          eq(auditCampaigns.organisationId, organisationId)
+  async updateCampaign(organisationId, campaignId, updates, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(auditCampaigns)
+        .set({ ...updates, updatedAt: new Date() })
+        .where(
+          and(
+            eq(auditCampaigns.id, campaignId),
+            eq(auditCampaigns.organisationId, organisationId)
+          )
         )
-      )
-      .returning();
-    return updated ?? null;
+        .returning();
+      if (!updated) return null;
+      if (onAuditInTx) {
+        await onAuditInTx(tx, updated);
+      }
+      return updated;
+    });
   },
 
   async approveCampaign(input) {
@@ -2019,23 +2143,28 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
       const [existing] = await tx
         .select()
         .from(auditCampaigns)
-        .where(eq(auditCampaigns.id, input.campaignId))
+        .where(
+          and(
+            eq(auditCampaigns.id, input.campaignId),
+            eq(auditCampaigns.organisationId, input.organisationId)
+          )
+        )
         .for('update')
         .limit(1);
 
       if (!existing) {
         throw new TenantOwnershipError(404, 'Audit campaign not found.');
       }
-      if (existing.organisationId !== input.organisationId) {
-        throw new TenantOwnershipError(
-          403,
-          'Access denied: referenced audit campaign belongs to another organisation.'
-        );
-      }
-      if (existing.status === 'approved' || existing.status === 'closed') {
+      if (existing.status === 'closed') {
         throw new TenantOwnershipError(
           409,
-          `Audit campaign ${existing.campaignCode} is already ${existing.status}.`
+          `Audit campaign ${existing.campaignCode} is already closed.`
+        );
+      }
+      if (!canTransitionAuditCampaignStatus(existing.status, input.decision)) {
+        throw new TenantOwnershipError(
+          409,
+          `Cannot transition audit campaign ${existing.campaignCode} from "${existing.status}" to "${input.decision}". Submit the campaign for approval first.`
         );
       }
       if (existing.verifiedAssetsCount === 0) {
@@ -2075,7 +2204,7 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           status: input.decision,
           approvedByUserId: input.actorUserId,
           approvedByName: input.actorName,
-          approvalNotes: input.approvalNotes,
+          approvalNotes: input.approvalNotes || existing.approvalNotes,
           approvedAt: new Date(),
           updatedAt: new Date(),
         })
@@ -2086,6 +2215,10 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           )
         )
         .returning();
+
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
 
       return updated;
     });
@@ -2120,39 +2253,21 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
     const [row] = await db
       .select()
       .from(auditFindings)
-      .where(eq(auditFindings.id, findingId))
+      .where(and(eq(auditFindings.id, findingId), eq(auditFindings.organisationId, organisationId)))
       .limit(1);
-    if (!row) return null;
-    if (row.organisationId !== organisationId) {
-      throw new TenantOwnershipError(
-        403,
-        'Access denied: referenced audit finding belongs to another organisation.'
-      );
-    }
-    return row;
+    return row ?? null;
   },
 
   async createFinding(input) {
     return db.transaction(async (tx) => {
-      const [{ countVal }] = await tx
-        .select({ countVal: sql<number>`count(*)::int` })
-        .from(auditFindings)
-        .where(eq(auditFindings.organisationId, input.organisationId));
-
-      let findingCode = formatCode('FND', countVal + 1);
-      const [dup] = await tx
-        .select({ id: auditFindings.id })
-        .from(auditFindings)
-        .where(
-          and(
-            eq(auditFindings.organisationId, input.organisationId),
-            eq(auditFindings.findingCode, findingCode)
-          )
-        )
-        .limit(1);
-      if (dup) {
-        findingCode = `FND-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      }
+      const year = new Date().getFullYear();
+      const findingCode = await generateNextScopedCode(tx, {
+        organisationId: input.organisationId,
+        counterKey: `finding:${year}`,
+        prefix: 'FND',
+        includeYear: true,
+        padLength: 4,
+      });
 
       const [created] = await tx
         .insert(auditFindings)
@@ -2178,6 +2293,19 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         })
         .returning();
 
+      await tx.insert(auditFindingHistory).values({
+        organisationId: input.organisationId,
+        findingId: created.id,
+        changeType: 'created',
+        previousStatus: '',
+        newStatus: 'open',
+        newEvidenceUrl: input.evidenceUrl,
+        newPhotoUrl: input.photoUrl,
+        note: input.description,
+        changedByUserId: input.actorUserId,
+        changedByName: input.actorName,
+      });
+
       await tx.insert(notifications).values({
         organisationId: input.organisationId,
         recipientUserId: input.assignedToUserId,
@@ -2189,22 +2317,74 @@ const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         entityId: String(created.id),
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, created);
+      }
+
       return created;
     });
   },
 
   async updateFinding(input) {
-    const [updated] = await db
-      .update(auditFindings)
-      .set({ ...input.updates, updatedAt: new Date() })
-      .where(
-        and(
-          eq(auditFindings.id, input.findingId),
-          eq(auditFindings.organisationId, input.organisationId)
+    return db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(auditFindings)
+        .where(
+          and(
+            eq(auditFindings.id, input.findingId),
+            eq(auditFindings.organisationId, input.organisationId)
+          )
         )
-      )
-      .returning();
-    return updated ?? null;
+        .for('update')
+        .limit(1);
+
+      if (!existing) return null;
+
+      const [updated] = await tx
+        .update(auditFindings)
+        .set({ ...input.updates, updatedAt: new Date() })
+        .where(
+          and(
+            eq(auditFindings.id, input.findingId),
+            eq(auditFindings.organisationId, input.organisationId)
+          )
+        )
+        .returning();
+
+      if (!updated) return null;
+
+      await tx.insert(auditFindingHistory).values({
+        organisationId: input.organisationId,
+        findingId: updated.id,
+        changeType:
+          updated.status !== existing.status
+            ? `status:${updated.status}`
+            : updated.evidenceUrl !== existing.evidenceUrl || updated.photoUrl !== existing.photoUrl
+              ? 'evidence_updated'
+              : 'updated',
+        previousStatus: existing.status,
+        newStatus: updated.status,
+        previousEvidenceUrl: existing.evidenceUrl,
+        newEvidenceUrl: updated.evidenceUrl,
+        previousPhotoUrl: existing.photoUrl,
+        newPhotoUrl: updated.photoUrl,
+        note:
+          typeof input.updates.resolutionNotes === 'string'
+            ? input.updates.resolutionNotes
+            : typeof input.updates.correctiveAction === 'string'
+              ? input.updates.correctiveAction
+              : '',
+        changedByUserId: input.actorUserId ?? null,
+        changedByName: input.actorName ?? '',
+      });
+
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, updated);
+      }
+
+      return updated;
+    });
   },
 
   async getAssetAccountabilityHistory(organisationId, assetId) {
@@ -2411,7 +2591,9 @@ export function createAccountabilityRouter(
         }
 
         if (
-          ['disposed', 'retired', 'missing', 'in_maintenance', 'in_transit'].includes(asset.status)
+          ['disposed', 'retired', 'missing', 'stolen', 'in_maintenance', 'in_transit'].includes(
+            asset.status
+          )
         ) {
           res.status(409).json({
             error: `Assets with status "${asset.status}" cannot be assigned to a custodian.`,
@@ -2461,6 +2643,7 @@ export function createAccountabilityRouter(
           return;
         }
 
+        let auditedInTx = false;
         const created = await deps.createAssignment({
           organisationId: orgId,
           assetId: asset.id,
@@ -2479,17 +2662,34 @@ export function createAccountabilityRouter(
           handoverPhotoUrl: parsed.data.handoverPhotoUrl,
           issuingOfficerUserId: req.authUser!.id,
           issuingOfficerName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, createdAsn) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'assignment.created',
+                entityType: 'asset_assignment',
+                entityId: String(createdAsn.id),
+                summary: `Assigned asset ${asset.assetCode} to ${createdAsn.custodianName} (${createdAsn.assignmentCode})`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'assignment.created',
-          entityType: 'asset_assignment',
-          entityId: String(created.id),
-          summary: `Assigned asset ${asset.assetCode} to ${created.custodianName} (${created.assignmentCode})`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'assignment.created',
+            entityType: 'asset_assignment',
+            entityId: String(created.id),
+            summary: `Assigned asset ${asset.assetCode} to ${created.custodianName} (${created.assignmentCode})`,
+          });
+        }
 
         res.status(201).json({ assignment: created });
       } catch (error) {
@@ -2531,7 +2731,10 @@ export function createAccountabilityRouter(
           });
           return;
         }
-        if (existing.acknowledgementStatus === 'acknowledged') {
+        if (
+          existing.acknowledgementStatus === 'acknowledged' ||
+          existing.acknowledgementStatus === 'recorded_by_officer'
+        ) {
           res.status(409).json({
             error: 'This assignment handover has already been acknowledged.',
           });
@@ -2562,6 +2765,7 @@ export function createAccountabilityRouter(
           return;
         }
 
+        let auditedInTx = false;
         const updated = await deps.acknowledgeAssignment({
           organisationId: orgId,
           assignmentId,
@@ -2572,17 +2776,34 @@ export function createAccountabilityRouter(
           canManageAll,
           acknowledgedSignature: parsed.data.acknowledgedSignature,
           handoverNotes: parsed.data.handoverNotes,
+          onAuditInTx: async (tx, updatedAsn) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'assignment.acknowledged',
+                entityType: 'asset_assignment',
+                entityId: String(assignmentId),
+                summary: `Custody handover ${updatedAsn.assignmentCode} (${updatedAsn.acknowledgementStatus}) recorded by ${updatedAsn.acknowledgedByName}`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'assignment.acknowledged',
-          entityType: 'asset_assignment',
-          entityId: String(assignmentId),
-          summary: `Custody handover ${updated.assignmentCode} acknowledged by ${updated.acknowledgedByName}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'assignment.acknowledged',
+            entityType: 'asset_assignment',
+            entityId: String(assignmentId),
+            summary: `Custody handover ${updated.assignmentCode} (${updated.acknowledgementStatus}) recorded by ${updated.acknowledgedByName}`,
+          });
+        }
 
         res.json({ assignment: updated });
       } catch (error) {
@@ -2643,6 +2864,7 @@ export function createAccountabilityRouter(
           return;
         }
 
+        let auditedInTx = false;
         const updated = await deps.returnAssignment({
           organisationId: orgId,
           assignmentId,
@@ -2655,17 +2877,34 @@ export function createAccountabilityRouter(
           actorName: req.authUser!.fullName || req.authUser!.email,
           actorMembershipId: req.orgContext!.membershipId,
           actorEmail: req.authUser!.email,
+          onAuditInTx: async (tx, updatedAsn) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'assignment.returned',
+                entityType: 'asset_assignment',
+                entityId: String(assignmentId),
+                summary: `Recorded asset return for ${updatedAsn.assignmentCode} (${updatedAsn.conditionOnReturn})`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'assignment.returned',
-          entityType: 'asset_assignment',
-          entityId: String(assignmentId),
-          summary: `Recorded asset return for ${updated.assignmentCode} (${updated.conditionOnReturn})`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'assignment.returned',
+            entityType: 'asset_assignment',
+            entityId: String(assignmentId),
+            summary: `Recorded asset return for ${updated.assignmentCode} (${updated.conditionOnReturn})`,
+          });
+        }
 
         res.json({ assignment: updated });
       } catch (error) {
@@ -2736,7 +2975,7 @@ export function createAccountabilityRouter(
           res.status(400).json({ error: 'Selected asset does not exist.' });
           return;
         }
-        if (['disposed', 'retired', 'missing', 'in_transit'].includes(asset.status)) {
+        if (['disposed', 'retired', 'missing', 'stolen', 'in_transit'].includes(asset.status)) {
           res.status(409).json({
             error: `Assets with status "${asset.status}" cannot be transferred.`,
           });
@@ -2787,6 +3026,7 @@ export function createAccountabilityRouter(
           }),
         ]);
 
+        let auditedInTx = false;
         const created = await deps.createTransfer({
           organisationId: orgId,
           assetId: asset.id,
@@ -2801,17 +3041,34 @@ export function createAccountabilityRouter(
           notes: parsed.data.notes,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, createdTrf) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'transfer.requested',
+                entityType: 'asset_transfer',
+                entityId: String(createdTrf.id),
+                summary: `Requested transfer ${createdTrf.transferCode} for ${asset.assetCode} -> ${toLocationSummary}`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'transfer.requested',
-          entityType: 'asset_transfer',
-          entityId: String(created.id),
-          summary: `Requested transfer ${created.transferCode} for ${asset.assetCode} -> ${toLocationSummary}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'transfer.requested',
+            entityType: 'asset_transfer',
+            entityId: String(created.id),
+            summary: `Requested transfer ${created.transferCode} for ${asset.assetCode} -> ${toLocationSummary}`,
+          });
+        }
 
         res.status(201).json({ transfer: created });
       } catch (error) {
@@ -2865,6 +3122,7 @@ export function createAccountabilityRouter(
           }
         }
 
+        let auditedInTx = false;
         const updated = await deps.approveOrRejectTransfer({
           organisationId: orgId,
           transferId,
@@ -2873,17 +3131,34 @@ export function createAccountabilityRouter(
           notes: parsed.data.notes,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, updatedTrf) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: `transfer.${parsed.data.decision}`,
+                entityType: 'asset_transfer',
+                entityId: String(transferId),
+                summary: `Transfer ${updatedTrf.transferCode} ${parsed.data.decision} by ${req.authUser!.email}`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: `transfer.${parsed.data.decision}`,
-          entityType: 'asset_transfer',
-          entityId: String(transferId),
-          summary: `Transfer ${updated.transferCode} ${parsed.data.decision} by ${req.authUser!.email}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: `transfer.${parsed.data.decision}`,
+            entityType: 'asset_transfer',
+            entityId: String(transferId),
+            summary: `Transfer ${updated.transferCode} ${parsed.data.decision} by ${req.authUser!.email}`,
+          });
+        }
 
         res.json({ transfer: updated });
       } catch (error) {
@@ -2912,23 +3187,41 @@ export function createAccountabilityRouter(
 
       try {
         const orgId = req.orgContext!.organisation.id;
+        let auditedInTx = false;
         const updated = await deps.dispatchTransfer({
           organisationId: orgId,
           transferId,
           notes: parsed.data.notes,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, updatedTrf) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'transfer.dispatched',
+                entityType: 'asset_transfer',
+                entityId: String(transferId),
+                summary: `Dispatched transfer ${updatedTrf.transferCode}`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'transfer.dispatched',
-          entityType: 'asset_transfer',
-          entityId: String(transferId),
-          summary: `Dispatched transfer ${updated.transferCode}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'transfer.dispatched',
+            entityType: 'asset_transfer',
+            entityId: String(transferId),
+            summary: `Dispatched transfer ${updated.transferCode}`,
+          });
+        }
 
         res.json({ transfer: updated });
       } catch (error) {
@@ -2957,6 +3250,7 @@ export function createAccountabilityRouter(
 
       try {
         const orgId = req.orgContext!.organisation.id;
+        let auditedInTx = false;
         const result = await deps.receiveTransfer({
           organisationId: orgId,
           transferId,
@@ -2964,21 +3258,105 @@ export function createAccountabilityRouter(
           assetStatusOnReceipt: parsed.data.assetStatusOnReceipt,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, receivedRes) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'transfer.received',
+                entityType: 'asset_transfer',
+                entityId: String(transferId),
+                summary: `Completed transfer ${receivedRes.transfer.transferCode}; authoritative asset location updated.`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'transfer.received',
-          entityType: 'asset_transfer',
-          entityId: String(transferId),
-          summary: `Completed transfer ${result.transfer.transferCode}; authoritative asset location updated.`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'transfer.received',
+            entityType: 'asset_transfer',
+            entityId: String(transferId),
+            summary: `Completed transfer ${result.transfer.transferCode}; authoritative asset location updated.`,
+          });
+        }
 
         res.json(result);
       } catch (error) {
         handleDomainError(res, error, 'Failed to confirm transfer receipt.');
+      }
+    }
+  );
+
+  router.post(
+    '/transfers/:id/cancel',
+    authGuard,
+    orgGuard,
+    requireAnyPermission(['transfers:request', 'transfers:approve']),
+    async (req: AuthRequest, res: Response) => {
+      const transferId = Number(req.params.id);
+      if (!Number.isInteger(transferId) || transferId <= 0) {
+        res.status(400).json({ error: 'Invalid transfer ID.' });
+        return;
+      }
+
+      const parsed = cancelTransferSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        const orgId = req.orgContext!.organisation.id;
+        const canManageTransfers = hasPermission(req.orgContext!.role, 'transfers:approve');
+        const reason = (parsed.data.reason || parsed.data.notes || '').trim();
+        let auditedInTx = false;
+
+        const updated = await deps.cancelTransfer({
+          organisationId: orgId,
+          transferId,
+          reason,
+          actorUserId: req.authUser!.id,
+          actorName: req.authUser!.fullName || req.authUser!.email,
+          canManageTransfers,
+          onAuditInTx: async (tx, cancelledTrf) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'transfer.cancelled',
+                entityType: 'asset_transfer',
+                entityId: String(transferId),
+                summary: `Cancelled transfer ${cancelledTrf.transferCode}${reason ? `: ${reason}` : ''}`,
+              },
+              tx
+            );
+          },
+        });
+
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'transfer.cancelled',
+            entityType: 'asset_transfer',
+            entityId: String(transferId),
+            summary: `Cancelled transfer ${updated.transferCode}${reason ? `: ${reason}` : ''}`,
+          });
+        }
+
+        res.json({ transfer: updated });
+      } catch (error) {
+        handleDomainError(res, error, 'Failed to cancel asset transfer.');
       }
     }
   );
@@ -3074,12 +3452,24 @@ export function createAccountabilityRouter(
         if (parsed.data.auditCampaignId) {
           const camp = await deps.getCampaignInOrg(orgId, parsed.data.auditCampaignId);
           if (!camp) {
-            res.status(400).json({ error: 'Selected audit campaign does not exist.' });
+            res.status(404).json({ error: 'Selected audit campaign not found.' });
             return;
           }
           if (camp.status === 'approved' || camp.status === 'closed') {
             res.status(409).json({
               error: `Cannot record verifications against an audit campaign that is already ${camp.status}.`,
+            });
+            return;
+          }
+          const isAuditManager = hasPermission(req.orgContext!.role, 'audits:manage');
+          const isAssignedAuditor =
+            camp.assignedAuditorMembershipId !== null &&
+            req.orgContext!.membershipId !== null &&
+            camp.assignedAuditorMembershipId === req.orgContext!.membershipId;
+          if (!isAuditManager && !isAssignedAuditor) {
+            res.status(403).json({
+              error:
+                'Permission denied: only the assigned auditor or an audit manager can record verifications in this campaign.',
             });
             return;
           }
@@ -3100,6 +3490,7 @@ export function createAccountabilityRouter(
           room: parsed.data.observedRoom,
         });
 
+        let auditedInTx = false;
         const result = await deps.recordVerification({
           organisationId: orgId,
           assetId: resolvedAssetId,
@@ -3120,17 +3511,36 @@ export function createAccountabilityRouter(
           createFindingOnIssue: parsed.data.createFindingOnIssue,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          actorRole: req.orgContext!.role,
+          actorMembershipId: req.orgContext!.membershipId,
+          onAuditInTx: async (tx, verRes) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'verification.recorded',
+                entityType: 'physical_verification',
+                entityId: String(verRes.verification.id),
+                summary: `Recorded ${verRes.verification.verificationOutcome} verification (${verRes.verification.verificationCode})`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'verification.recorded',
-          entityType: 'physical_verification',
-          entityId: String(result.verification.id),
-          summary: `Recorded ${result.verification.verificationOutcome} verification (${result.verification.verificationCode})`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'verification.recorded',
+            entityType: 'physical_verification',
+            entityId: String(result.verification.id),
+            summary: `Recorded ${result.verification.verificationOutcome} verification (${result.verification.verificationCode})`,
+          });
+        }
 
         res.status(201).json(result);
       } catch (error) {
@@ -3250,6 +3660,7 @@ export function createAccountabilityRouter(
           auditorUserId = member.userId ?? null;
         }
 
+        let auditedInTx = false;
         const created = await deps.createCampaign({
           organisationId: orgId,
           title: parsed.data.title,
@@ -3266,17 +3677,34 @@ export function createAccountabilityRouter(
           dueDate: parsed.data.dueDate,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, createdCamp) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'audit_campaign.created',
+                entityType: 'audit_campaign',
+                entityId: String(createdCamp.id),
+                summary: `Created audit campaign ${createdCamp.campaignCode} ("${createdCamp.title}") covering ${createdCamp.totalTargetAssets} assets`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'audit_campaign.created',
-          entityType: 'audit_campaign',
-          entityId: String(created.id),
-          summary: `Created audit campaign ${created.campaignCode} ("${created.title}") covering ${created.totalTargetAssets} assets`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'audit_campaign.created',
+            entityType: 'audit_campaign',
+            entityId: String(created.id),
+            summary: `Created audit campaign ${created.campaignCode} ("${created.title}") covering ${created.totalTargetAssets} assets`,
+          });
+        }
 
         res.status(201).json({ campaign: created });
       } catch (error) {
@@ -3328,19 +3756,14 @@ export function createAccountabilityRouter(
           res.status(400).json({ error: 'Campaign due date cannot be earlier than start date.' });
           return;
         }
-        if (parsed.data.status !== undefined) {
-          const allowedCampaignPatchTransitions: Record<string, string[]> = {
-            planned: ['planned', 'in_progress', 'pending_approval'],
-            in_progress: ['in_progress', 'pending_approval'],
-            pending_approval: ['pending_approval', 'in_progress'],
-          };
-          const allowedNext = allowedCampaignPatchTransitions[existing.status] || [];
-          if (!allowedNext.includes(parsed.data.status)) {
-            res.status(409).json({
-              error: `Cannot transition audit campaign from "${existing.status}" to "${parsed.data.status}".`,
-            });
-            return;
-          }
+        if (
+          parsed.data.status !== undefined &&
+          !canTransitionAuditCampaignStatus(existing.status, parsed.data.status)
+        ) {
+          res.status(409).json({
+            error: `Cannot transition audit campaign from "${existing.status}" to "${parsed.data.status}".`,
+          });
+          return;
         }
 
         const updates: Record<string, unknown> = { ...parsed.data };
@@ -3360,16 +3783,34 @@ export function createAccountabilityRouter(
           }
         }
 
-        const updated = await deps.updateCampaign(orgId, campaignId, updates);
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'audit_campaign.updated',
-          entityType: 'audit_campaign',
-          entityId: String(campaignId),
-          summary: `Updated audit campaign ${existing.campaignCode} (${updated?.status})`,
+        let auditedInTx = false;
+        const updated = await deps.updateCampaign(orgId, campaignId, updates, async (tx, camp) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'audit_campaign.updated',
+              entityType: 'audit_campaign',
+              entityId: String(campaignId),
+              summary: `Updated audit campaign ${existing.campaignCode} (${camp.status})`,
+            },
+            tx
+          );
         });
+
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'audit_campaign.updated',
+            entityType: 'audit_campaign',
+            entityId: String(campaignId),
+            summary: `Updated audit campaign ${existing.campaignCode} (${updated?.status})`,
+          });
+        }
 
         res.json({ campaign: updated });
       } catch (error) {
@@ -3403,9 +3844,15 @@ export function createAccountabilityRouter(
           res.status(404).json({ error: 'Audit campaign not found.' });
           return;
         }
-        if (existing.status === 'approved' || existing.status === 'closed') {
+        if (existing.status === 'closed') {
           res.status(409).json({
-            error: `Audit campaign ${existing.campaignCode} is already ${existing.status}.`,
+            error: `Audit campaign ${existing.campaignCode} is already closed.`,
+          });
+          return;
+        }
+        if (!canTransitionAuditCampaignStatus(existing.status, parsed.data.decision)) {
+          res.status(409).json({
+            error: `Cannot transition audit campaign ${existing.campaignCode} from "${existing.status}" to "${parsed.data.decision}". Submit the campaign for approval first.`,
           });
           return;
         }
@@ -3440,6 +3887,7 @@ export function createAccountabilityRouter(
           }
         }
 
+        let auditedInTx = false;
         const updated = await deps.approveCampaign({
           organisationId: orgId,
           campaignId,
@@ -3447,17 +3895,34 @@ export function createAccountabilityRouter(
           approvalNotes: parsed.data.approvalNotes,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, camp) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: `audit_campaign.${parsed.data.decision}`,
+                entityType: 'audit_campaign',
+                entityId: String(campaignId),
+                summary: `Supervisor ${parsed.data.decision} audit campaign ${camp.campaignCode}`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: `audit_campaign.${parsed.data.decision}`,
-          entityType: 'audit_campaign',
-          entityId: String(campaignId),
-          summary: `Supervisor ${parsed.data.decision} audit campaign ${updated.campaignCode}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: `audit_campaign.${parsed.data.decision}`,
+            entityType: 'audit_campaign',
+            entityId: String(campaignId),
+            summary: `Supervisor ${parsed.data.decision} audit campaign ${updated.campaignCode}`,
+          });
+        }
 
         res.json({ campaign: updated });
       } catch (error) {
@@ -3519,14 +3984,14 @@ export function createAccountabilityRouter(
         if (parsed.data.assetId) {
           const asset = await deps.assertAssetInOrg(orgId, parsed.data.assetId);
           if (!asset) {
-            res.status(400).json({ error: 'Selected asset does not exist.' });
+            res.status(404).json({ error: 'Selected asset not found.' });
             return;
           }
         }
         if (parsed.data.auditCampaignId) {
           const camp = await deps.getCampaignInOrg(orgId, parsed.data.auditCampaignId);
           if (!camp) {
-            res.status(400).json({ error: 'Selected audit campaign does not exist.' });
+            res.status(404).json({ error: 'Selected audit campaign not found.' });
             return;
           }
         }
@@ -3546,6 +4011,7 @@ export function createAccountabilityRouter(
           assigneeUserId = member.userId ?? null;
         }
 
+        let auditedInTx = false;
         const created = await deps.createFinding({
           organisationId: orgId,
           auditCampaignId: parsed.data.auditCampaignId ?? null,
@@ -3564,17 +4030,34 @@ export function createAccountabilityRouter(
           dueDate: parsed.data.dueDate,
           actorUserId: req.authUser!.id,
           actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, createdFnd) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action: 'audit_finding.created',
+                entityType: 'audit_finding',
+                entityId: String(createdFnd.id),
+                summary: `Logged audit finding ${createdFnd.findingCode} (${createdFnd.findingType}): ${createdFnd.title}`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action: 'audit_finding.created',
-          entityType: 'audit_finding',
-          entityId: String(created.id),
-          summary: `Logged audit finding ${created.findingCode} (${created.findingType}): ${created.title}`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'audit_finding.created',
+            entityType: 'audit_finding',
+            entityId: String(created.id),
+            summary: `Logged audit finding ${created.findingCode} (${created.findingType}): ${created.title}`,
+          });
+        }
 
         res.status(201).json({ finding: created });
       } catch (error) {
@@ -3587,7 +4070,7 @@ export function createAccountabilityRouter(
     '/findings/:id',
     authGuard,
     orgGuard,
-    requireAnyPermission(['audits:verify', 'audits:manage', 'audits:approve']),
+    requireAnyPermission(['audits:manage', 'audits:approve']),
     async (req: AuthRequest, res: Response) => {
       const findingId = Number(req.params.id);
       if (!Number.isInteger(findingId) || findingId <= 0) {
@@ -3692,24 +4175,47 @@ export function createAccountabilityRouter(
           updates.approvedAt = new Date();
         }
 
+        let auditedInTx = false;
         const updated = await deps.updateFinding({
           organisationId: orgId,
           findingId,
           updates,
+          actorUserId: req.authUser!.id,
+          actorName: req.authUser!.fullName || req.authUser!.email,
+          onAuditInTx: async (tx, updatedFnd) => {
+            auditedInTx = true;
+            await deps.recordAuditLog(
+              {
+                organisationId: orgId,
+                actorUserId: req.authUser!.id,
+                actorEmail: req.authUser!.email,
+                action:
+                  parsed.data.status === 'approved_closed'
+                    ? 'audit_finding.approved_closed'
+                    : 'audit_finding.updated',
+                entityType: 'audit_finding',
+                entityId: String(findingId),
+                summary: `Updated audit finding ${existing.findingCode} (${updatedFnd.status})`,
+              },
+              tx
+            );
+          },
         });
 
-        await deps.recordAuditLog({
-          organisationId: orgId,
-          actorUserId: req.authUser!.id,
-          actorEmail: req.authUser!.email,
-          action:
-            parsed.data.status === 'approved_closed'
-              ? 'audit_finding.approved_closed'
-              : 'audit_finding.updated',
-          entityType: 'audit_finding',
-          entityId: String(findingId),
-          summary: `Updated audit finding ${existing.findingCode} (${updated?.status})`,
-        });
+        if (!auditedInTx) {
+          await deps.recordAuditLog({
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action:
+              parsed.data.status === 'approved_closed'
+                ? 'audit_finding.approved_closed'
+                : 'audit_finding.updated',
+            entityType: 'audit_finding',
+            entityId: String(findingId),
+            summary: `Updated audit finding ${existing.findingCode} (${updated?.status})`,
+          });
+        }
 
         res.json({ finding: updated });
       } catch (error) {

@@ -337,7 +337,6 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
 
 export const TECHNICIAN_UPDATABLE_ASSET_FIELDS = [
   'condition',
-  'status',
   'description',
   'photoUrl',
 ] as const;
@@ -367,6 +366,20 @@ export const TECHNICIAN_ALLOWED_WORK_ORDER_STATUSES = [
   'pending_verification',
   'completed',
 ] as const;
+
+export const WORK_ORDER_ALLOWED_TRANSITIONS: Record<string, readonly string[]> = {
+  open: ['open', 'assigned', 'in_progress', 'cancelled'],
+  assigned: ['assigned', 'in_progress', 'pending_verification', 'completed', 'cancelled'],
+  in_progress: ['in_progress', 'pending_verification', 'completed', 'cancelled'],
+  pending_verification: ['pending_verification', 'in_progress', 'completed', 'closed', 'cancelled'],
+  completed: ['completed', 'pending_verification', 'in_progress', 'closed', 'cancelled'],
+  closed: [],
+  cancelled: [],
+};
+
+export function canTransitionWorkOrderStatus(from: string, to: string): boolean {
+  return (WORK_ORDER_ALLOWED_TRANSITIONS[from] ?? []).includes(to);
+}
 
 export function getDisallowedWorkOrderFieldsForRole(
   role: string | undefined,
@@ -400,6 +413,7 @@ export const ASSET_STATUSES = [
   { value: 'retired', label: 'Retired' },
   { value: 'disposed', label: 'Disposed' },
   { value: 'missing', label: 'Missing' },
+  { value: 'stolen', label: 'Stolen' },
 ] as const;
 
 export type AssetStatus = (typeof ASSET_STATUSES)[number]['value'];
@@ -561,6 +575,7 @@ export const ASSIGNMENT_STATUSES = [
 export const ACKNOWLEDGEMENT_STATUSES = [
   { value: 'pending', label: 'Pending Acknowledgement' },
   { value: 'acknowledged', label: 'Acknowledged' },
+  { value: 'recorded_by_officer', label: 'Recorded by Officer' },
   { value: 'returned', label: 'Returned' },
   { value: 'cancelled', label: 'Cancelled' },
 ] as const;
@@ -599,6 +614,18 @@ export const AUDIT_CAMPAIGN_STATUSES = [
   { value: 'approved', label: 'Approved' },
   { value: 'closed', label: 'Closed' },
 ] as const;
+
+export const AUDIT_CAMPAIGN_ALLOWED_TRANSITIONS: Record<string, readonly string[]> = {
+  planned: ['planned', 'in_progress'],
+  in_progress: ['in_progress', 'pending_approval'],
+  pending_approval: ['pending_approval', 'in_progress', 'approved', 'closed'],
+  approved: ['approved', 'closed'],
+  closed: [],
+};
+
+export function canTransitionAuditCampaignStatus(from: string, to: string): boolean {
+  return (AUDIT_CAMPAIGN_ALLOWED_TRANSITIONS[from] ?? []).includes(to);
+}
 
 export const AUDIT_FINDING_TYPES = [
   { value: 'missing_asset', label: 'Missing Asset' },

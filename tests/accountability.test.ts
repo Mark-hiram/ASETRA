@@ -1120,6 +1120,14 @@ describe('ASETRA Phase 3 Asset Accountability & Audit Management', () => {
     });
     assert.equal(editClosedFinding.status, 409);
 
+    const submitCampRes = await callJson(baseUrl, `/api/accountability/campaigns/${campaignId}`, {
+      method: 'PATCH',
+      userId: 14,
+      orgId: 1,
+      body: { status: 'pending_approval' },
+    });
+    assert.equal(submitCampRes.status, 200);
+
     const approveCampByMgr = await callJson(baseUrl, `/api/accountability/campaigns/${campaignId}/approve`, {
       method: 'POST',
       userId: 11,
@@ -1402,6 +1410,15 @@ describe('ASETRA Phase 3 Asset Accountability & Audit Management', () => {
         body: { status: 'approved_closed' },
       });
       assert.equal(skipResolveClose.status, 409);
+
+      // Submit campaign for approval first (in_progress -> pending_approval)
+      const submitForApprove = await callJson(pUrl, `/api/accountability/campaigns/${cid}`, {
+        method: 'PATCH',
+        userId: 14,
+        orgId: 1,
+        body: { status: 'pending_approval' },
+      });
+      assert.equal(submitForApprove.status, 200);
 
       // Creator (10) cannot self-approve campaign (403)
       const creatorApprove = await callJson(pUrl, `/api/accountability/campaigns/${cid}/approve`, {

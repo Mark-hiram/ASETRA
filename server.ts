@@ -17,7 +17,7 @@ async function startServer() {
   const httpServer = http.createServer(app);
   const port = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
-  const hmrDisabled = process.env.DISABLE_HMR === 'true';
+  const hmrDisabled = process.env.DISABLE_HMR === 'true' || Boolean(process.env.K_SERVICE);
 
   app.set('trust proxy', true);
   app.use(express.json({ limit: '1mb' }));
@@ -44,8 +44,8 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: hmrDisabled ? false : true,
-        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+        ws: hmrDisabled ? false : { server: httpServer },
         allowedHosts: true,
       },
       appType: 'spa',

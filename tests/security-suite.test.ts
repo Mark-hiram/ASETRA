@@ -689,7 +689,7 @@ describe('ASETRA Security Suite: RBAC, Technician Field Guards & Last-Admin Prot
 
     assert.deepEqual(
       getDisallowedAssetFieldsForRole('technician', ['condition', 'status', 'description', 'photoUrl']),
-      []
+      ['status']
     );
 
     const restrictedPayloads: Array<Record<string, unknown>> = [
@@ -707,6 +707,8 @@ describe('ASETRA Security Suite: RBAC, Technician Field Guards & Last-Admin Prot
       { custodianName: 'Nobody' },
       { custodianEmail: 'nobody@org1.com' },
       { documentUrl: 'https://example.com/doc.pdf' },
+      { status: 'disposed' },
+      { status: 'in_maintenance' },
       { organisationId: 2, status: 'in_maintenance' },
     ];
 
@@ -715,15 +717,14 @@ describe('ASETRA Security Suite: RBAC, Technician Field Guards & Last-Admin Prot
       assert.equal(res.status, 403, `Expected 403 for technician payload keys ${Object.keys(payload).join(',')}`);
     }
 
-    // Permitted fields update succeeds cleanly
+    // Permitted fields update succeeds cleanly without modifying status
     const allowedRes = await reqJson(baseUrl, 'PATCH', '/api/assets/140', techHeaders, {
-      status: 'in_maintenance',
       condition: 'poor',
       description: 'PSU fan replacement underway',
       photoUrl: 'https://assets.org1.com/psu-repair.jpg',
     });
     assert.equal(allowedRes.status, 200);
-    assert.equal(allowedRes.data.asset.status, 'in_maintenance');
+    assert.equal(allowedRes.data.asset.status, 'active');
     assert.equal(allowedRes.data.asset.condition, 'poor');
     assert.equal(allowedRes.data.asset.purchaseCost, '5200.00');
   });

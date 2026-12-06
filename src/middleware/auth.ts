@@ -97,6 +97,16 @@ export function createRequireAuth(overrides: Partial<AuthMiddlewareDeps> = {}) {
           : 'auth/invalid-token';
       console.warn(`Firebase token verification rejected (${code}).`);
 
+      if (
+        code === 'auth/internal-error' ||
+        code === 'auth/insufficient-permission' ||
+        code === 'auth/network-request-failed'
+      ) {
+        res.status(503).json({
+          error: 'Authentication verification service is temporarily unavailable. Please try again.',
+        });
+        return;
+      }
       if (code === 'auth/id-token-revoked') {
         res.status(401).json({
           error: 'Authentication session has been revoked. Please sign in again.',

@@ -6,9 +6,11 @@ import QRCode from 'qrcode';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
+  assetAssignments,
   assetCategories,
   assetEvents,
   assets,
+  auditCampaigns,
   auditLogs,
   branches,
   buildings,
@@ -304,6 +306,7 @@ export interface ApiRouterDeps {
     documentUrl: string;
     registeredByUserId: number;
     actorName: string;
+    onAuditInTx?: (tx: any, createdAsset: typeof assets.$inferSelect) => Promise<void>;
   }) => Promise<typeof assets.$inferSelect>;
   updateAssetInOrg: (
     organisationId: number,
@@ -312,7 +315,8 @@ export interface ApiRouterDeps {
     updates: Record<string, unknown>,
     changes: string[],
     actorUserId: number,
-    actorName: string
+    actorName: string,
+    onAuditInTx?: (tx: any, updatedAsset: typeof assets.$inferSelect) => Promise<void>
   ) => Promise<typeof assets.$inferSelect>;
   insertMemberInOrg: (values: {
     organisationId: number;
@@ -360,7 +364,8 @@ export interface ApiRouterDeps {
   ) => Promise<typeof branches.$inferSelect>;
   deleteBranchInOrg: (
     organisationId: number,
-    branchId: number
+    branchId: number,
+    onAuditInTx?: (tx: any, deletedBranch: typeof branches.$inferSelect) => Promise<void>
   ) => Promise<typeof branches.$inferSelect | null>;
   createBuildingInOrg: (
     organisationId: number,
@@ -368,7 +373,8 @@ export interface ApiRouterDeps {
   ) => Promise<typeof buildings.$inferSelect>;
   deleteBuildingInOrg: (
     organisationId: number,
-    buildingId: number
+    buildingId: number,
+    onAuditInTx?: (tx: any, deletedBuilding: typeof buildings.$inferSelect) => Promise<void>
   ) => Promise<typeof buildings.$inferSelect | null>;
   createDepartmentInOrg: (
     organisationId: number,
@@ -376,7 +382,8 @@ export interface ApiRouterDeps {
   ) => Promise<typeof departments.$inferSelect>;
   deleteDepartmentInOrg: (
     organisationId: number,
-    deptId: number
+    deptId: number,
+    onAuditInTx?: (tx: any, deletedDept: typeof departments.$inferSelect) => Promise<void>
   ) => Promise<typeof departments.$inferSelect | null>;
   listCategoriesInOrg: (organisationId: number) => Promise<Array<typeof assetCategories.$inferSelect>>;
   createCategoryInOrg: (
@@ -385,7 +392,8 @@ export interface ApiRouterDeps {
   ) => Promise<typeof assetCategories.$inferSelect>;
   deleteCategoryInOrg: (
     organisationId: number,
-    categoryId: number
+    categoryId: number,
+    onAuditInTx?: (tx: any) => Promise<void>
   ) => Promise<'deleted' | 'in_use' | 'not_found'>;
   findAssetForVerification: (
     allowedOrgIds: number[],
@@ -419,7 +427,7 @@ export interface ApiRouterDeps {
   countMembersInOrg: (organisationId: number) => Promise<number>;
 }
 
-const defaultDeps: ApiRouterDeps = {
+export const defaultApiDeps: ApiRouterDeps = {
   requireAuthMiddleware: requireAuth,
   requireOrgContextMiddleware: requireOrgContext,
   getUserOrganisations,
@@ -477,6 +485,10 @@ const defaultDeps: ApiRouterDeps = {
         actorName: input.actorName,
       });
 
+      if (input.onAuditInTx) {
+        await input.onAuditInTx(tx, asset);
+      }
+
       return asset;
     });
   },
@@ -487,7 +499,8 @@ const defaultDeps: ApiRouterDeps = {
     updates,
     changes,
     actorUserId,
-    actorName
+    actorName,
+    onAuditInTx
   ) {
     return db.transaction(async (tx) => {
       const [row] = await tx
@@ -508,6 +521,10 @@ const defaultDeps: ApiRouterDeps = {
         actorUserId,
         actorName,
       });
+
+      if (onAuditInTx) {
+        await onAuditInTx(tx, row);
+      }
 
       return row;
     });
@@ -662,12 +679,55 @@ const defaultDeps: ApiRouterDeps = {
       .returning();
     return created;
   },
-  async deleteBranchInOrg(organisationId, branchId) {
-    const [deleted] = await db
-      .delete(branches)
-      .where(and(eq(branches.id, branchId), eq(branches.organisationId, organisationId)))
-      .returning();
-    return deleted ?? null;
+  async deleteBranchInOrg(organisationId, branchId, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(branches)
+        .where(and(eq(branches.id, branchId), eq(branches.organisationId, organisationId)))
+        .for('update')
+        .limit(1);
+      if (!existing) return null;
+
+      const [childBuilding, childDept, refAsset, refCampaign] = await Promise.all([
+        tx
+          .select({ id: buildings.id })
+          .from(buildings)
+          .where(and(eq(buildings.organisationId, organisationId), eq(buildings.branchId, branchId)))
+          .limit(1),
+        tx
+          .select({ id: departments.id })
+          .from(departments)
+          .where(and(eq(departments.organisationId, organisationId), eq(departments.branchId, branchId)))
+          .limit(1),
+        tx
+          .select({ id: assets.id })
+          .from(assets)
+          .where(and(eq(assets.organisationId, organisationId), eq(assets.branchId, branchId)))
+          .limit(1),
+        tx
+          .select({ id: auditCampaigns.id })
+          .from(auditCampaigns)
+          .where(and(eq(auditCampaigns.organisationId, organisationId), eq(auditCampaigns.branchId, branchId)))
+          .limit(1),
+      ]);
+
+      if (childBuilding[0] || childDept[0] || refAsset[0] || refCampaign[0]) {
+        throw new TenantOwnershipError(
+          409,
+          'Cannot delete branch while buildings, departments, assets, or audit campaigns reference it.'
+        );
+      }
+
+      const [deleted] = await tx
+        .delete(branches)
+        .where(and(eq(branches.id, branchId), eq(branches.organisationId, organisationId)))
+        .returning();
+      if (deleted && onAuditInTx) {
+        await onAuditInTx(tx, deleted);
+      }
+      return deleted ?? null;
+    });
   },
   async createBuildingInOrg(organisationId, data) {
     const [created] = await db
@@ -680,12 +740,37 @@ const defaultDeps: ApiRouterDeps = {
       .returning();
     return created;
   },
-  async deleteBuildingInOrg(organisationId, buildingId) {
-    const [deleted] = await db
-      .delete(buildings)
-      .where(and(eq(buildings.id, buildingId), eq(buildings.organisationId, organisationId)))
-      .returning();
-    return deleted ?? null;
+  async deleteBuildingInOrg(organisationId, buildingId, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(buildings)
+        .where(and(eq(buildings.id, buildingId), eq(buildings.organisationId, organisationId)))
+        .for('update')
+        .limit(1);
+      if (!existing) return null;
+
+      const [refAsset] = await tx
+        .select({ id: assets.id })
+        .from(assets)
+        .where(and(eq(assets.organisationId, organisationId), eq(assets.buildingId, buildingId)))
+        .limit(1);
+      if (refAsset) {
+        throw new TenantOwnershipError(
+          409,
+          'Cannot delete building while assets are located in it.'
+        );
+      }
+
+      const [deleted] = await tx
+        .delete(buildings)
+        .where(and(eq(buildings.id, buildingId), eq(buildings.organisationId, organisationId)))
+        .returning();
+      if (deleted && onAuditInTx) {
+        await onAuditInTx(tx, deleted);
+      }
+      return deleted ?? null;
+    });
   },
   async createDepartmentInOrg(organisationId, data) {
     const [created] = await db
@@ -699,12 +784,70 @@ const defaultDeps: ApiRouterDeps = {
       .returning();
     return created;
   },
-  async deleteDepartmentInOrg(organisationId, deptId) {
-    const [deleted] = await db
-      .delete(departments)
-      .where(and(eq(departments.id, deptId), eq(departments.organisationId, organisationId)))
-      .returning();
-    return deleted ?? null;
+  async deleteDepartmentInOrg(organisationId, deptId, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(departments)
+        .where(and(eq(departments.id, deptId), eq(departments.organisationId, organisationId)))
+        .for('update')
+        .limit(1);
+      if (!existing) return null;
+
+      const [refAsset, refAssign, refMember, refCampaign] = await Promise.all([
+        tx
+          .select({ id: assets.id })
+          .from(assets)
+          .where(and(eq(assets.organisationId, organisationId), eq(assets.departmentId, deptId)))
+          .limit(1),
+        tx
+          .select({ id: assetAssignments.id })
+          .from(assetAssignments)
+          .where(
+            and(
+              eq(assetAssignments.organisationId, organisationId),
+              eq(assetAssignments.custodianDepartmentId, deptId)
+            )
+          )
+          .limit(1),
+        tx
+          .select({ id: organisationMemberships.id })
+          .from(organisationMemberships)
+          .where(
+            and(
+              eq(organisationMemberships.organisationId, organisationId),
+              eq(organisationMemberships.departmentId, deptId)
+            )
+          )
+          .limit(1),
+        tx
+          .select({ id: auditCampaigns.id })
+          .from(auditCampaigns)
+          .where(
+            and(
+              eq(auditCampaigns.organisationId, organisationId),
+              eq(auditCampaigns.departmentId, deptId)
+            )
+          )
+          .limit(1),
+      ]);
+
+      if (refAsset[0] || refAssign[0] || refMember[0] || refCampaign[0]) {
+        throw new TenantOwnershipError(
+          409,
+          'Cannot delete department while assets, assignments, members, or audit campaigns reference it.'
+        );
+      }
+
+      const [deleted] = await tx
+        .delete(departments)
+        .where(and(eq(departments.id, deptId), eq(departments.organisationId, organisationId)))
+        .returning();
+      if (deleted && onAuditInTx) {
+        await onAuditInTx(tx, deleted);
+      }
+      return deleted ?? null;
+    });
   },
   async listCategoriesInOrg(organisationId) {
     return db
@@ -724,19 +867,25 @@ const defaultDeps: ApiRouterDeps = {
       .returning();
     return created;
   },
-  async deleteCategoryInOrg(organisationId, categoryId) {
-    const [inUse] = await db
-      .select({ id: assets.id })
-      .from(assets)
-      .where(and(eq(assets.organisationId, organisationId), eq(assets.categoryId, categoryId)))
-      .limit(1);
-    if (inUse) return 'in_use';
+  async deleteCategoryInOrg(organisationId, categoryId, onAuditInTx) {
+    return db.transaction(async (tx) => {
+      const [inUse] = await tx
+        .select({ id: assets.id })
+        .from(assets)
+        .where(and(eq(assets.organisationId, organisationId), eq(assets.categoryId, categoryId)))
+        .limit(1);
+      if (inUse) return 'in_use';
 
-    const [deleted] = await db
-      .delete(assetCategories)
-      .where(and(eq(assetCategories.id, categoryId), eq(assetCategories.organisationId, organisationId)))
-      .returning();
-    return deleted ? 'deleted' : 'not_found';
+      const [deleted] = await tx
+        .delete(assetCategories)
+        .where(and(eq(assetCategories.id, categoryId), eq(assetCategories.organisationId, organisationId)))
+        .returning();
+      if (!deleted) return 'not_found';
+      if (onAuditInTx) {
+        await onAuditInTx(tx);
+      }
+      return 'deleted';
+    });
   },
   async findAssetForVerification(allowedOrgIds, codeOrToken) {
     const matches = await db
@@ -835,7 +984,7 @@ const defaultDeps: ApiRouterDeps = {
 };
 
 export function createApiRouter(overrides: Partial<ApiRouterDeps> = {}) {
-  const deps: ApiRouterDeps = { ...defaultDeps, ...overrides };
+  const deps: ApiRouterDeps = { ...defaultApiDeps, ...overrides };
   const authGuard = deps.requireAuthMiddleware;
   const orgGuard = deps.requireOrgContextMiddleware;
   const apiRouter = Router();
@@ -1132,26 +1281,43 @@ apiRouter.delete(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const deleted = await deps.deleteBranchInOrg(orgId, branchId);
+      let auditedInTx = false;
+      const deleted = await deps.deleteBranchInOrg(orgId, branchId, async (tx, row) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(
+          {
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'branch.deleted',
+            entityType: 'branch',
+            entityId: String(branchId),
+            summary: `Removed branch "${row.name}"`,
+          },
+          tx
+        );
+      });
 
       if (!deleted) {
         res.status(404).json({ error: 'Branch not found.' });
         return;
       }
 
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'branch.deleted',
-        entityType: 'branch',
-        entityId: String(branchId),
-        summary: `Removed branch "${deleted.name}"`,
-      });
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'branch.deleted',
+          entityType: 'branch',
+          entityId: String(branchId),
+          summary: `Removed branch "${deleted.name}"`,
+        });
+      }
 
       res.json({ deleted: true });
-    } catch {
-      res.status(500).json({ error: 'Failed to delete branch.' });
+    } catch (error) {
+      handleOwnershipError(res, error, 'Failed to delete branch.');
     }
   }
 );
@@ -1208,14 +1374,40 @@ apiRouter.delete(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const deleted = await deps.deleteBuildingInOrg(orgId, buildingId);
+      let auditedInTx = false;
+      const deleted = await deps.deleteBuildingInOrg(orgId, buildingId, async (tx, row) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(
+          {
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'building.deleted',
+            entityType: 'building',
+            entityId: String(buildingId),
+            summary: `Removed building "${row.name}"`,
+          },
+          tx
+        );
+      });
       if (!deleted) {
         res.status(404).json({ error: 'Building not found.' });
         return;
       }
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'building.deleted',
+          entityType: 'building',
+          entityId: String(buildingId),
+          summary: `Removed building "${deleted.name}"`,
+        });
+      }
       res.json({ deleted: true });
-    } catch {
-      res.status(500).json({ error: 'Failed to delete building.' });
+    } catch (error) {
+      handleOwnershipError(res, error, 'Failed to delete building.');
     }
   }
 );
@@ -1275,14 +1467,40 @@ apiRouter.delete(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const deleted = await deps.deleteDepartmentInOrg(orgId, deptId);
+      let auditedInTx = false;
+      const deleted = await deps.deleteDepartmentInOrg(orgId, deptId, async (tx, row) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(
+          {
+            organisationId: orgId,
+            actorUserId: req.authUser!.id,
+            actorEmail: req.authUser!.email,
+            action: 'department.deleted',
+            entityType: 'department',
+            entityId: String(deptId),
+            summary: `Removed department "${row.name}"`,
+          },
+          tx
+        );
+      });
       if (!deleted) {
         res.status(404).json({ error: 'Department not found.' });
         return;
       }
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'department.deleted',
+          entityType: 'department',
+          entityId: String(deptId),
+          summary: `Removed department "${deleted.name}"`,
+        });
+      }
       res.json({ deleted: true });
-    } catch {
-      res.status(500).json({ error: 'Failed to delete department.' });
+    } catch (error) {
+      handleOwnershipError(res, error, 'Failed to delete department.');
     }
   }
 );
@@ -1354,7 +1572,20 @@ apiRouter.delete(
 
     try {
       const orgId = req.orgContext!.organisation.id;
-      const result = await deps.deleteCategoryInOrg(orgId, categoryId);
+      let auditedInTx = false;
+      const auditEntry = {
+        organisationId: orgId,
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email,
+        action: 'category.deleted',
+        entityType: 'asset_category',
+        entityId: String(categoryId),
+        summary: `Removed asset category #${categoryId}`,
+      };
+      const result = await deps.deleteCategoryInOrg(orgId, categoryId, async (tx) => {
+        auditedInTx = true;
+        await deps.recordAuditLog(auditEntry, tx);
+      });
       if (result === 'in_use') {
         res.status(409).json({
           error: 'Cannot delete this category while assets are assigned to it.',
@@ -1365,9 +1596,12 @@ apiRouter.delete(
         res.status(404).json({ error: 'Category not found.' });
         return;
       }
+      if (!auditedInTx) {
+        await deps.recordAuditLog(auditEntry);
+      }
       res.json({ deleted: true });
-    } catch {
-      res.status(500).json({ error: 'Failed to delete category.' });
+    } catch (error) {
+      handleOwnershipError(res, error, 'Failed to delete category.');
     }
   }
 );
@@ -1453,6 +1687,7 @@ apiRouter.post(
         : await deps.generateNextAssetCode(orgId, org.assetIdPrefix, branchCode);
       const qrToken = crypto.randomUUID();
 
+      let auditedInTx = false;
       const created = await deps.createAssetInOrg({
         organisationId: orgId,
         assetCode,
@@ -1480,17 +1715,34 @@ apiRouter.post(
         documentUrl: parsed.data.documentUrl,
         registeredByUserId: req.authUser!.id,
         actorName: req.authUser!.fullName || req.authUser!.email,
+        onAuditInTx: async (tx, row) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'asset.registered',
+              entityType: 'asset',
+              entityId: String(row.id),
+              summary: `Registered asset ${row.assetCode} ("${row.name}")`,
+            },
+            tx
+          );
+        },
       });
 
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'asset.registered',
-        entityType: 'asset',
-        entityId: String(created.id),
-        summary: `Registered asset ${created.assetCode} ("${created.name}")`,
-      });
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'asset.registered',
+          entityType: 'asset',
+          entityId: String(created.id),
+          summary: `Registered asset ${created.assetCode} ("${created.name}")`,
+        });
+      }
 
       res.status(201).json({ asset: created });
     } catch (error: any) {
@@ -1747,6 +1999,7 @@ apiRouter.patch(
         );
       }
 
+      let auditedInTx = false;
       const updated = await deps.updateAssetInOrg(
         orgId,
         assetId,
@@ -1754,18 +2007,35 @@ apiRouter.patch(
         updates,
         changes,
         req.authUser!.id,
-        req.authUser!.fullName || req.authUser!.email
+        req.authUser!.fullName || req.authUser!.email,
+        async (tx, row) => {
+          auditedInTx = true;
+          await deps.recordAuditLog(
+            {
+              organisationId: orgId,
+              actorUserId: req.authUser!.id,
+              actorEmail: req.authUser!.email,
+              action: 'asset.updated',
+              entityType: 'asset',
+              entityId: String(assetId),
+              summary: `Updated asset ${row.assetCode} ("${row.name}")`,
+            },
+            tx
+          );
+        }
       );
 
-      await deps.recordAuditLog({
-        organisationId: orgId,
-        actorUserId: req.authUser!.id,
-        actorEmail: req.authUser!.email,
-        action: 'asset.updated',
-        entityType: 'asset',
-        entityId: String(assetId),
-        summary: `Updated asset ${updated.assetCode} ("${updated.name}")`,
-      });
+      if (!auditedInTx) {
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'asset.updated',
+          entityType: 'asset',
+          entityId: String(assetId),
+          summary: `Updated asset ${updated.assetCode} ("${updated.name}")`,
+        });
+      }
 
       res.json({ asset: updated });
     } catch (error: any) {

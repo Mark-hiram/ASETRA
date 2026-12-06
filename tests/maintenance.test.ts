@@ -876,12 +876,30 @@ describe('ASETRA Phase 2 Maintenance & Repairs Module', () => {
     });
     assert.equal(crossOrgWo.status, 403);
 
-    const crossOrgPart = await callJson(baseUrl, `/api/maintenance/work-orders/${workOrderId}/parts`, {
+    const openWoRes = await callJson(baseUrl, '/api/maintenance/work-orders', {
       method: 'POST',
       userId: 10,
       orgId: 1,
-      body: { sparePartId: 600, quantity: 1 },
+      body: {
+        assetId: 100,
+        title: 'Cross-org spare part isolation check',
+        maintenanceType: 'corrective',
+        priority: 'medium',
+        dueDate: '2026-03-10',
+      },
     });
+    assert.equal(openWoRes.status, 201);
+
+    const crossOrgPart = await callJson(
+      baseUrl,
+      `/api/maintenance/work-orders/${openWoRes.data.workOrder.id}/parts`,
+      {
+        method: 'POST',
+        userId: 10,
+        orgId: 1,
+        body: { sparePartId: 600, quantity: 1 },
+      }
+    );
     assert.equal(crossOrgPart.status, 403);
 
     const staffReport = await callJson(baseUrl, '/api/maintenance/reports', {

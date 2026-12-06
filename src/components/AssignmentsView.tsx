@@ -267,7 +267,8 @@ export const AssignmentsView: React.FC<AssignmentsViewProps> = ({
         >
           <option value="">All Acknowledgements</option>
           <option value="pending">Pending Acknowledgement</option>
-          <option value="acknowledged">Acknowledged</option>
+          <option value="acknowledged">Acknowledged (Custodian)</option>
+          <option value="recorded_by_officer">Recorded by Officer</option>
           <option value="returned">Returned</option>
         </select>
 
@@ -380,6 +381,16 @@ export const AssignmentsView: React.FC<AssignmentsViewProps> = ({
                               {a.acknowledgedSignature}
                             </div>
                           </div>
+                        ) : a.acknowledgementStatus === 'recorded_by_officer' ? (
+                          <div>
+                            <span className="inline-flex items-center gap-1 font-semibold text-blue-700">
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>Recorded by Officer</span>
+                            </span>
+                            <div className="text-[11px] text-slate-500 truncate max-w-[130px]">
+                              {a.acknowledgedByName || a.acknowledgedSignature}
+                            </div>
+                          </div>
                         ) : a.acknowledgementStatus === 'pending' ? (
                           <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
                             <Clock className="w-3.5 h-3.5" />
@@ -387,7 +398,7 @@ export const AssignmentsView: React.FC<AssignmentsViewProps> = ({
                           </span>
                         ) : (
                           <span className="text-slate-500 capitalize">
-                            {a.acknowledgementStatus}
+                            {a.acknowledgementStatus.replace(/_/g, ' ')}
                           </span>
                         )}
                       </td>
