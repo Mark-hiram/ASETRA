@@ -54,6 +54,7 @@ import {
   transferPlatformOwnership,
 } from '../../db/queries.ts';
 import {
+  isFirebaseRevocationCheckEnabled,
   requireAuth,
   requirePlatformSuperAdmin,
 } from '../../middleware/auth.ts';
@@ -1726,7 +1727,7 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       })),
       orgSecurityPosture,
       controls: {
-        firebaseTokenRevocationChecked: true,
+        firebaseTokenRevocationChecked: isFirebaseRevocationCheckEnabled(),
         verifiedEmailRequiredForInvites: true,
         ssrfWebhookGuardEnabled: true,
         orgIsolationEnforced: true,
@@ -1872,7 +1873,7 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       firebase: {
         configured: Boolean(projectId),
         projectId,
-        checkRevokedEnabled: true,
+        checkRevokedEnabled: isFirebaseRevocationCheckEnabled(),
       },
       webhook: {
         url: settings.webhookUrl || '',

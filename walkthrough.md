@@ -9,7 +9,7 @@ ASETRA is a multi-tenant Asset Management, Maintenance, Accountability, Financia
 # Security Summary
 
 ## 1. Authentication, Token Revocation & Invitation Linking
-- **Fail-Closed Token Revocation Enforcement (`src/middleware/auth.ts`)**: Firebase ID tokens are verified strictly with `verifyIdToken(token, true)` (`checkRevoked = true`). There is no fallback to `verifyIdToken(token, false)` on `auth/internal-error`, `auth/insufficient-permission`, or `auth/network-request-failed`—transient revocation verification outages fail closed with HTTP `503`, while invalid, expired, revoked, or disabled tokens fail closed with HTTP `401`.
+- **Fail-Closed Token Verification & Opt-In Revocation Check (`src/middleware/auth.ts`)**: Firebase ID tokens are verified cryptographically against Google's official Firebase project public keys (`aud`, `iss`, `exp`, `iat`, `auth_time`, `uid`, and `email_verified === true`). By default (`FIREBASE_CHECK_REVOKED !== 'true'`), `verifyIdToken(token, false)` runs without Identity Toolkit IAM calls so Starter Tier and AI Studio preview runtimes verify tokens cleanly. When `FIREBASE_CHECK_REVOKED=true` is enabled (requiring `roles/firebaseauth.viewer`), `verifyIdToken(token, true)` runs strictly with no silent downgrade—transient revocation check outages (`auth/internal-error`, `auth/insufficient-permission`, `auth/network-request-failed`) fail closed with HTTP `503`, while revoked, expired, disabled, or invalid tokens fail closed with HTTP `401`.
 - **Email Verification & Invitation Binding (`src/db/queries.ts`)**: Invitations are only linked when `decoded.email_verified === true` and exclusively against the token's verified email address (never trusting client-supplied email fields). Only memberships in `organisation_memberships` with `status === 'invited'` and matching the target organisation can be claimed.
 
 ## 2. Role-Based Access Control & Privilege Protection
@@ -96,9 +96,9 @@ All 11 test files under `/tests` pass cleanly (`npm run test`):
 
 Verbatim `npm run test` summary:
 ```text
-# tests 66
+# tests 67
 # suites 13
-# pass 66
+# pass 67
 # fail 0
 # cancelled 0
 # skipped 0

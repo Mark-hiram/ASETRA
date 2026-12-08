@@ -364,6 +364,7 @@ describe('ASETRA authentication & invitation linking middleware', () => {
     resetState();
 
     const authMiddleware = createRequireAuth({
+      checkRevoked: true,
       async verifyIdToken(token, checkRevoked) {
         checkRevokedObserved.push(checkRevoked);
         if (token === 'revoked-token') {
@@ -724,5 +725,56 @@ describe('ASETRA authentication & invitation linking middleware', () => {
 
     assert.equal(upsertCalls, 0);
     assert.deepEqual(checkRevokedObserved, [true, true, true]);
+  });
+
+  it('defaults to signature/claim verification (checkRevoked=false) when FIREBASE_CHECK_REVOKED is unset so preview runtimes without Identity Toolkit IAM succeed', async () => {
+    const prevEnv = process.env.FIREBASE_CHECK_REVOKED;
+    delete process.env.FIREBASE_CHECK_REVOKED;
+    const observedFlags: Array<boolean | undefined> = [];
+    const defaultAuth = createRequireAuth({
+      async verifyIdToken(_token, checkRevoked) {
+        observedFlags.push(checkRevoked);
+        if (checkRevoked) {
+          const err = new Error('Identity Toolkit disabled in preview') as Error & { code: string };
+          err.code = 'auth/internal-error';
+          throw err;
+        }
+        return makeDecodedToken({
+          uid: 'uid-preview-user',
+          email: 'preview.user@alpha.edu',
+          email_verified: true,
+          name: 'Preview User',
+        });
+      },
+      async upsertUserByUid(uid, email, fullName, avatarUrl) {
+        return {
+          id: 77,
+          uid,
+          email,
+          fullName,
+          avatarUrl,
+          isPlatformSuperAdmin: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+      },
+    });
+
+    const pApp = express();
+    pApp.post('/api/me', defaultAuth, (req: AuthRequest, res) => res.json({ user: req.authUser }));
+    const pSrv = http.createServer(pApp);
+    await new Promise<void>((resolve) => pSrv.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const pAddr = pSrv.address() as { port: number };
+      const res = await fetch(`http://127.0.0.1:${pAddr.port}/api/me`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer preview-valid-token' },
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(observedFlags, [false]);
+    } finally {
+      if (prevEnv !== undefined) process.env.FIREBASE_CHECK_REVOKED = prevEnv;
+      await new Promise<void>((resolve, reject) => pSrv.close((err) => (err ? reject(err) : resolve())));
+    }
   });
 });

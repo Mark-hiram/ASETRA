@@ -538,8 +538,9 @@ describe('ASETRA Phase 3.5 Security, Workflow & Database Hardening', () => {
       /Simulated DB failure/
     );
 
-    // 2. auth.ts must return HTTP 503 when checkRevoked fails due to Firebase outage
+    // 2. auth.ts must return HTTP 503 when checkRevoked=true fails due to Firebase outage
     const authMiddleware = createRequireAuth({
+      checkRevoked: true,
       async verifyIdToken(_token, checkRevoked) {
         assert.equal(checkRevoked, true);
         const err = new Error('IAM outage') as Error & { code: string };

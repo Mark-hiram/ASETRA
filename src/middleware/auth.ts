@@ -48,10 +48,15 @@ export interface AuthMiddlewareDeps {
   upsertUserByUid: typeof upsertUserByUid;
   getOrganisationById: typeof getOrganisationById;
   getOrganisationMembership: typeof getOrganisationMembership;
+  checkRevoked?: boolean;
+}
+
+export function isFirebaseRevocationCheckEnabled(): boolean {
+  return process.env.FIREBASE_CHECK_REVOKED === 'true';
 }
 
 const defaultAuthDeps: AuthMiddlewareDeps = {
-  verifyIdToken: (token: string, checkRevoked = true) => adminAuth.verifyIdToken(token, checkRevoked),
+  verifyIdToken: (token: string, checkRevoked = false) => adminAuth.verifyIdToken(token, checkRevoked),
   upsertUserByUid,
   getOrganisationById,
   getOrganisationMembership,
@@ -88,9 +93,14 @@ export function createRequireAuth(overrides: Partial<AuthMiddlewareDeps> = {}) {
       return;
     }
 
+    const checkRevoked =
+      overrides.checkRevoked !== undefined
+        ? overrides.checkRevoked
+        : isFirebaseRevocationCheckEnabled();
+
     let decoded: DecodedIdToken;
     try {
-      decoded = await deps.verifyIdToken(token, true);
+      decoded = await deps.verifyIdToken(token, checkRevoked);
     } catch (error: unknown) {
       const code =
         typeof (error as { code?: unknown })?.code === 'string'

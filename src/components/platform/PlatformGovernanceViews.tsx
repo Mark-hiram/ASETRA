@@ -1689,7 +1689,9 @@ export const SecurityAuditSection: React.FC<{
           {
             label: 'Token Revocation Check',
             active: data.controls.firebaseTokenRevocationChecked,
-            detail: 'Firebase verifyIdToken(checkRevoked=true)',
+            detail: data.controls.firebaseTokenRevocationChecked
+              ? 'Firebase verifyIdToken(checkRevoked=true)'
+              : 'Signature & expiry verified (set FIREBASE_CHECK_REVOKED=true with IAM)',
           },
           {
             label: 'Verified Invite Linking',
