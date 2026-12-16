@@ -374,6 +374,7 @@ export const GestureHologramMenu: React.FC<GestureHologramMenuProps> = ({
       }
 
       let lastVideoTime = -1;
+      let lastDetectorTimestampMs = 0;
       let rollingInferenceMs = 0;
       let inferenceSamples = 0;
       let downgradedResolution = false;
@@ -407,7 +408,9 @@ export const GestureHologramMenu: React.FC<GestureHologramMenuProps> = ({
           if (video.currentTime !== lastVideoTime) {
             lastVideoTime = video.currentTime;
             const t0 = performance.now();
-            const result = detector.detectForVideo(video, t0);
+            const detectorTs = Math.max(lastDetectorTimestampMs + 1, Math.round(t0));
+            lastDetectorTimestampMs = detectorTs;
+            const result = detector.detectForVideo(video, detectorTs);
             const dt = performance.now() - t0;
 
             rollingInferenceMs += dt;
