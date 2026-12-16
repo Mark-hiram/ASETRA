@@ -32,6 +32,7 @@ export type ActiveRoute =
   | 'asset_intelligence'
   | 'finance_reports'
   | 'offline_sync'
+  | 'billing'
   | 'platform_admin';
 
 export const ROUTE_LABELS: Record<ActiveRoute, string> = {
@@ -65,6 +66,7 @@ export const ROUTE_LABELS: Record<ActiveRoute, string> = {
   asset_intelligence: 'Asset Health Intelligence',
   finance_reports: 'Financial Reports & Exports',
   offline_sync: 'Offline & Sync Center',
+  billing: 'Subscription & Billing',
   platform_admin: 'Platform Super Admin',
 };
 
@@ -99,6 +101,7 @@ export const PARENT_ROUTE_MAP: Record<ActiveRoute, ActiveRoute | null> = {
   asset_intelligence: 'finance_overview',
   finance_reports: 'finance_overview',
   offline_sync: 'dashboard',
+  billing: 'dashboard',
   platform_admin: 'dashboard',
 };
 
@@ -158,6 +161,8 @@ export function isRoutePermitted(
       return hasPermission(normalizedRole, 'finance:read');
     case 'finance_reports':
       return hasPermission(normalizedRole, 'reports:financial');
+    case 'billing':
+      return hasPermission(normalizedRole, 'org:update');
     case 'platform_admin':
       return isPlatformSuperAdmin === true;
     default:

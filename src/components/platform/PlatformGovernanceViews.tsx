@@ -14,23 +14,34 @@ import {
   ShieldCheck,
   Sliders,
   Trash2,
-  X,
 } from 'lucide-react';
 import {
+  BILLING_CYCLES,
+  INVOICE_STATUSES,
   ORGANISATION_STATUSES,
   ORGANISATION_TYPES,
   SUBSCRIPTION_PLANS,
+  SUBSCRIPTION_STATUSES,
+  formatCentsUsd,
+  formatStorageBytes,
   getRoleLabel,
 } from '../../shared/asetra';
-import { BackButton } from '../BackButton';
 import type {
+  BillingCycleType,
+  InvoiceStatusType,
   PlatformAuditLogRecord,
+  PlatformBillingOverviewPayload,
+  PlatformBillingTenantRow,
   PlatformOrganisationSummary,
   PlatformSecurityPayload,
   PlatformSupportInspectionPayload,
   PlatformSupportSessionRecord,
   PlatformUsersPayload,
+  SubscriptionInvoiceItem,
+  SubscriptionStatusType,
+  SubscriptionUpgradeRequestItem,
 } from '../../types/client';
+import { MobileFilterSheet, MobileRecordCard, ResponsiveModal } from '../MobilePrimitives';
 import {
   EmptyStateRow,
   QuotaMeter,
@@ -261,19 +272,27 @@ export const OrganisationsSection: React.FC<{
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-[#0C182B] border border-slate-800 rounded-lg p-4">
-        <div className="flex flex-wrap items-center gap-3 flex-1">
-          <div className="relative flex-1 min-w-[220px] max-w-sm">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 flex-1">
+          <div className="relative flex-1 min-w-0 sm:max-w-sm">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search organisation, slug, country, email…"
-              className="w-full bg-[#060D1A] border border-slate-700 rounded-md pl-9 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
+              className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md pl-9 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
             />
           </div>
-          <div className="flex items-center gap-2">
-            <Filter className="w-3.5 h-3.5 text-slate-400" />
+          <MobileFilterSheet
+            dark
+            title="Filter Organisations"
+            activeFilterCount={(statusFilter !== 'all' ? 1 : 0) + (planFilter !== 'all' ? 1 : 0)}
+            onReset={() => {
+              setStatusFilter('all');
+              setPlanFilter('all');
+            }}
+          >
+            <Filter className="hidden md:block w-3.5 h-3.5 text-slate-400 shrink-0" />
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
@@ -298,16 +317,16 @@ export const OrganisationsSection: React.FC<{
                 </option>
               ))}
             </select>
-          </div>
+          </MobileFilterSheet>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3">
           <span className="text-xs font-mono tabular-nums text-slate-400">
             {filtered.length} / {organisations.length} tenants
           </span>
           <button
             type="button"
             onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             Create Organisation
@@ -332,13 +351,13 @@ export const OrganisationsSection: React.FC<{
               return (
                 <div
                   key={session.id}
-                  className="bg-[#081221] border border-slate-800 rounded-md px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                  className="bg-[#081221] border border-slate-800 rounded-md px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
                 >
                   <div className="min-w-0">
                     <div className="font-semibold text-white truncate">
                       {targetOrg?.organisation.name || `Organisation #${session.organisationId}`}
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate">
+                    <div className="text-[11px] text-slate-400 break-words">
                       Reason: {session.reason} · Expires {formatDateTime(session.expiresAt)}
                     </div>
                   </div>
@@ -346,14 +365,14 @@ export const OrganisationsSection: React.FC<{
                     <button
                       type="button"
                       onClick={() => onInspectSupportSession(session.id)}
-                      className="px-2.5 py-1 text-[11px] font-semibold text-cyan-300 border border-cyan-500/40 rounded hover:bg-cyan-500/10 cursor-pointer"
+                      className="min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs sm:text-[11px] font-semibold text-cyan-300 border border-cyan-500/40 rounded hover:bg-cyan-500/10 cursor-pointer"
                     >
                       Inspect Snapshot
                     </button>
                     <button
                       type="button"
                       onClick={() => onEndSupportSession(session.id)}
-                      className="px-2.5 py-1 text-[11px] font-medium text-rose-300 border border-rose-500/40 rounded hover:bg-rose-500/10 cursor-pointer"
+                      className="min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs sm:text-[11px] font-medium text-rose-300 border border-rose-500/40 rounded hover:bg-rose-500/10 cursor-pointer"
                     >
                       End
                     </button>
@@ -366,7 +385,85 @@ export const OrganisationsSection: React.FC<{
       )}
 
       <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile stacked tenant governance cards */}
+        <div className="md:hidden divide-y divide-slate-800/80">
+          {filtered.map((row) => {
+            const org = row.organisation;
+            const assetCap = effectiveLimit(org.subscriptionPlan, org.maxAssetsLimit ?? null, 'assets');
+            const userCap = effectiveLimit(org.subscriptionPlan, org.maxUsersLimit ?? null, 'users');
+            const health = row.healthIndicator ?? (org.status === 'suspended' ? 'suspended' : 'healthy');
+            return (
+              <MobileRecordCard
+                key={org.id}
+                dark
+                code={`${org.slug} · ${org.type}${org.country ? ` · ${org.country}` : ''}`}
+                title={org.name}
+                subtitle={
+                  <span className="capitalize text-cyan-300 font-medium">
+                    {org.subscriptionPlan} tier · {health === 'suspended' ? 'Locked' : health === 'attention' ? 'Attention' : 'Nominal'}
+                  </span>
+                }
+                badge={
+                  org.status === 'suspended' ? (
+                    <StatusLabel tone="rose" label="Suspended" icon="bad" />
+                  ) : org.status === 'onboarding' ? (
+                    <StatusLabel tone="amber" label="Onboarding" icon="warn" />
+                  ) : (
+                    <StatusLabel tone="emerald" label="Active" icon="ok" />
+                  )
+                }
+                summaryFields={[
+                  { label: 'Assets', value: `${row.assetsCount} / ${assetCap ?? '∞'}` },
+                  { label: 'Users', value: `${row.membersCount} / ${userCap ?? '∞'}` },
+                ]}
+                detailFields={[
+                  { label: 'Branches', value: `${row.branchesCount} branch(es)` },
+                  {
+                    label: 'Memberships',
+                    value: `${row.activeMembersCount ?? row.membersCount} active · ${row.invitedMembersCount ?? 0} invited`,
+                  },
+                  {
+                    label: 'Asset Value',
+                    value: `${org.currency} ${row.totalAssetValue.toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}`,
+                  },
+                  {
+                    label: 'Admins / Open WO',
+                    value: `${row.adminCount ?? 0} admin(s) · ${row.openWorkOrdersCount} open WO`,
+                  },
+                ]}
+                actions={
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSupportTarget(row);
+                        setSupportReason('');
+                        setSupportDuration(30);
+                      }}
+                      className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-cyan-300 border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 rounded cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      Support Access
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openGovernanceDrawer(row)}
+                      className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-teal-300 border border-teal-500/40 bg-teal-500/10 hover:bg-teal-500/20 rounded cursor-pointer"
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                      Govern
+                    </button>
+                  </>
+                }
+              />
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#081221] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
               <tr>
@@ -475,575 +572,515 @@ export const OrganisationsSection: React.FC<{
               })}
             </tbody>
           </table>
-          {filtered.length === 0 && (
-            <EmptyStateRow message="No organisations match the active search or filter criteria." />
-          )}
         </div>
+        {filtered.length === 0 && (
+          <EmptyStateRow message="No organisations match the active search or filter criteria." />
+        )}
       </div>
 
       {/* Organisation Profile & Governance Modal */}
       {selectedRow && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#0C182B] border border-slate-700 rounded-lg max-w-xl w-full overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-slate-800 flex items-start justify-between gap-3 bg-[#081221]">
-              <div className="flex items-start gap-3">
-                <BackButton
-                  variant="dark"
-                  onClick={() => setSelectedRow(null)}
-                  label="Back"
-                  destinationHint="Organisation Directory"
-                />
-                <div>
-                  <h3 className="text-sm font-bold text-white font-display">
-                    {selectedRow.organisation.name}
-                  </h3>
-                  <p className="text-[11px] text-slate-400 font-mono">
-                    ID #{selectedRow.organisation.id} · {selectedRow.organisation.slug} · Last audit:{' '}
-                    {formatDateTime(selectedRow.lastActivityAt)}
-                  </p>
+        <ResponsiveModal
+          dark
+          onClose={() => setSelectedRow(null)}
+          title={selectedRow.organisation.name}
+          subtitle={`ID #${selectedRow.organisation.id} · ${selectedRow.organisation.slug} · Last audit: ${formatDateTime(selectedRow.lastActivityAt)}`}
+          maxWidthClass="sm:max-w-xl"
+        >
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#081221] border border-slate-800 rounded-md p-3 text-xs">
+              <div>
+                <div className="text-[11px] text-slate-400">Assets</div>
+                <div className="font-mono tabular-nums text-white font-semibold mt-0.5">
+                  {selectedRow.assetsCount}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedRow(null)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div>
+                <div className="text-[11px] text-slate-400">Members</div>
+                <div className="font-mono tabular-nums text-white font-semibold mt-0.5">
+                  {selectedRow.membersCount}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">Org Admins</div>
+                <div className="font-mono tabular-nums text-white font-semibold mt-0.5">
+                  {selectedRow.adminCount ?? 0}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">Open WOs</div>
+                <div className="font-mono tabular-nums text-white font-semibold mt-0.5">
+                  {selectedRow.openWorkOrdersCount}
+                </div>
+              </div>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#081221] border border-slate-800 rounded-md p-3 text-xs">
-                <div>
-                  <div className="text-[11px] text-slate-400">Assets</div>
-                  <div className="font-mono tabular-nums text-white font-semibold mt-0.5">
-                    {selectedRow.assetsCount}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-400">Members</div>
-                  <div className="font-mono tabular-nums text-white font-semibold mt-0.5">
-                    {selectedRow.membersCount}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-400">Org Admins</div>
-                  <div className="font-mono tabular-nums text-white font-semibold mt-0.5">
-                    {selectedRow.adminCount ?? 0}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-400">Open WOs</div>
-                  <div className="font-mono tabular-nums text-white font-semibold mt-0.5">
-                    {selectedRow.openWorkOrdersCount}
-                  </div>
-                </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Tenant Lifecycle Status
+                </label>
+                <select
+                  value={form.status}
+                  onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-teal-400"
+                >
+                  {ORGANISATION_STATUSES.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Tenant Lifecycle Status
-                  </label>
-                  <select
-                    value={form.status}
-                    onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))}
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-teal-400"
-                  >
-                    {ORGANISATION_STATUSES.map((s) => (
-                      <option key={s.value} value={s.value}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Subscription Tier
-                  </label>
-                  <select
-                    value={form.subscriptionPlan}
-                    onChange={(e) => setForm((f) => ({ ...f, subscriptionPlan: e.target.value }))}
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-teal-400"
-                  >
-                    {SUBSCRIPTION_PLANS.map((p) => (
-                      <option key={p.value} value={p.value}>
-                        {p.label} ({p.assetLimit})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Subscription Tier
+                </label>
+                <select
+                  value={form.subscriptionPlan}
+                  onChange={(e) => setForm((f) => ({ ...f, subscriptionPlan: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-teal-400"
+                >
+                  {SUBSCRIPTION_PLANS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label} ({p.assetLimit})
+                    </option>
+                  ))}
+                </select>
               </div>
+            </div>
 
-              {(form.status === 'suspended' ||
-                (selectedRow.organisation.status === 'suspended' && form.status === 'active')) && (
-                <div>
-                  <label className="block text-xs font-medium text-amber-300 mb-1">
-                    {form.status === 'suspended'
-                      ? 'Suspension Justification * (min 5 chars, displayed to tenant)'
-                      : 'Reactivation Justification * (min 5 chars, recorded in audit log)'}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    minLength={5}
-                    maxLength={300}
-                    value={form.status === 'suspended' ? form.suspensionReason || form.reason : form.reason}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setForm((f) => ({
-                        ...f,
-                        reason: val,
-                        suspensionReason: f.status === 'suspended' ? val : f.suspensionReason,
-                      }));
-                    }}
-                    placeholder={
-                      form.status === 'suspended'
-                        ? 'e.g. Compliance verification pending or billing hold'
-                        : 'e.g. Billing hold cleared and admin verification completed'
-                    }
-                    className="w-full bg-[#060D1A] border border-amber-500/40 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
-                  />
-                </div>
-              )}
-
-              {formError && (
-                <div className="p-2.5 rounded bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200">
-                  {formError}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Custom Asset Quota Override
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={form.maxAssetsLimit}
-                    onChange={(e) => setForm((f) => ({ ...f, maxAssetsLimit: e.target.value }))}
-                    placeholder="Blank = plan default"
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-teal-400"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Custom User Quota Override
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={form.maxUsersLimit}
-                    onChange={(e) => setForm((f) => ({ ...f, maxUsersLimit: e.target.value }))}
-                    placeholder="Blank = plan default"
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-teal-400"
-                  />
-                </div>
+            {(form.status === 'suspended' ||
+              (selectedRow.organisation.status === 'suspended' && form.status === 'active')) && (
+              <div>
+                <label className="block text-xs font-medium text-amber-300 mb-1">
+                  {form.status === 'suspended'
+                    ? 'Suspension Justification * (min 5 chars, displayed to tenant)'
+                    : 'Reactivation Justification * (min 5 chars, recorded in audit log)'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={5}
+                  maxLength={300}
+                  value={form.status === 'suspended' ? form.suspensionReason || form.reason : form.reason}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setForm((f) => ({
+                      ...f,
+                      reason: val,
+                      suspensionReason: f.status === 'suspended' ? val : f.suspensionReason,
+                    }));
+                  }}
+                  placeholder={
+                    form.status === 'suspended'
+                      ? 'e.g. Compliance verification pending or billing hold'
+                      : 'e.g. Billing hold cleared and admin verification completed'
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-amber-500/40 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                />
               </div>
+            )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800">
+            {formError && (
+              <div className="p-2.5 rounded bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200">
+                {formError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Custom Asset Quota Override
+                </label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  value={form.maxAssetsLimit}
+                  onChange={(e) => setForm((f) => ({ ...f, maxAssetsLimit: e.target.value }))}
+                  placeholder="Blank = plan default"
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-teal-400"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Custom User Quota Override
+                </label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  value={form.maxUsersLimit}
+                  onChange={(e) => setForm((f) => ({ ...f, maxUsersLimit: e.target.value }))}
+                  placeholder="Blank = plan default"
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-teal-400"
+                />
+              </div>
+            </div>
+
+            <div className="sticky bottom-0 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-[#081221] border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteTarget(selectedRow);
+                  setDeleteConfirmName('');
+                  setDeleteReason('');
+                }}
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-300 border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 rounded-md cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Organisation
+              </button>
+              <div className="flex flex-col-reverse sm:flex-row gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setDeleteTarget(selectedRow);
-                    setDeleteConfirmName('');
-                    setDeleteReason('');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-300 border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 rounded-md cursor-pointer"
+                  onClick={() => setSelectedRow(null)}
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 text-xs font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Delete Organisation
+                  Cancel
                 </button>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedRow(null)}
-                    className="px-4 py-2 text-xs font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="px-4 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
-                  >
-                    {saving ? 'Applying…' : 'Save Governance Policy'}
-                  </button>
-                </div>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? 'Applying…' : 'Save Governance Policy'}
+                </button>
               </div>
-            </form>
-          </div>
-        </div>
+            </div>
+          </form>
+        </ResponsiveModal>
       )}
 
       {/* Create Organisation Modal (Platform Level) */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#0C182B] border border-slate-700 rounded-lg max-w-xl w-full overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#081221]">
-              <div>
-                <h3 className="text-sm font-bold text-white font-display">
-                  Create Tenant Organisation
-                </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Provisions an isolated PostgreSQL workspace without adding the Platform Owner as a tenant member.
-                </p>
+        <ResponsiveModal
+          dark
+          onClose={() => setShowCreateModal(false)}
+          title="Create Tenant Organisation"
+          subtitle="Provisions an isolated PostgreSQL workspace without adding the Platform Owner as a tenant member."
+          maxWidthClass="sm:max-w-xl"
+        >
+          <form onSubmit={handleCreateSubmit} className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-300 mb-1">Organisation Name *</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={createForm.name}
+                  onChange={(e) => setCreateForm((f) => ({ ...f, name: e.target.value }))}
+                  placeholder="e.g. Northgate Regional Hospital"
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                />
               </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Sector Type</label>
+                <select
+                  value={createForm.type}
+                  onChange={(e) => setCreateForm((f) => ({ ...f, type: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                >
+                  {ORGANISATION_TYPES.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Subscription Plan</label>
+                <select
+                  value={createForm.subscriptionPlan}
+                  onChange={(e) => setCreateForm((f) => ({ ...f, subscriptionPlan: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                >
+                  {SUBSCRIPTION_PLANS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Asset ID Prefix</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={6}
+                  value={createForm.assetIdPrefix}
+                  onChange={(e) =>
+                    setCreateForm((f) => ({
+                      ...f,
+                      assetIdPrefix: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''),
+                    }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono focus:outline-none focus:border-teal-400"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Currency & Country</label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={createForm.currency}
+                    onChange={(e) =>
+                      setCreateForm((f) => ({ ...f, currency: e.target.value.toUpperCase() }))
+                    }
+                    className="w-20 min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-2.5 py-2 text-white font-mono focus:outline-none focus:border-teal-400"
+                  />
+                  <input
+                    type="text"
+                    value={createForm.country}
+                    onChange={(e) => setCreateForm((f) => ({ ...f, country: e.target.value }))}
+                    placeholder="Country"
+                    className="flex-1 min-w-0 min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-300 mb-1">
+                  Initial Organisation Admin Email (Optional invitation)
+                </label>
+                <input
+                  type="email"
+                  value={createForm.adminEmail}
+                  onChange={(e) => setCreateForm((f) => ({ ...f, adminEmail: e.target.value }))}
+                  placeholder="admin@institution.org"
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono focus:outline-none focus:border-teal-400"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-300 mb-1">Provisioning Reason</label>
+                <input
+                  type="text"
+                  required
+                  minLength={5}
+                  value={createForm.reason}
+                  onChange={(e) => setCreateForm((f) => ({ ...f, reason: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
+                />
+              </div>
+            </div>
+            <label className="min-h-[44px] flex items-center gap-2.5 text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={createForm.seedStarterStructure}
+                onChange={(e) =>
+                  setCreateForm((f) => ({ ...f, seedStarterStructure: e.target.checked }))
+                }
+                className="w-4 h-4 rounded border-slate-600 bg-[#060D1A] shrink-0"
+              />
+              <span>Seed Headquarters branch, starter departments, and core asset categories</span>
+            </label>
+            <div className="sticky bottom-0 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-[#081221] border-t border-slate-800 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingOrg}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
+              >
+                {creatingOrg ? 'Provisioning…' : 'Create Organisation'}
               </button>
             </div>
-            <form onSubmit={handleCreateSubmit} className="p-6 space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div className="sm:col-span-2">
-                  <label className="block font-medium text-slate-300 mb-1">Organisation Name *</label>
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    value={createForm.name}
-                    onChange={(e) => setCreateForm((f) => ({ ...f, name: e.target.value }))}
-                    placeholder="e.g. Northgate Regional Hospital"
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-300 mb-1">Sector Type</label>
-                  <select
-                    value={createForm.type}
-                    onChange={(e) => setCreateForm((f) => ({ ...f, type: e.target.value }))}
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
-                  >
-                    {ORGANISATION_TYPES.map((t) => (
-                      <option key={t.value} value={t.value}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-300 mb-1">Subscription Plan</label>
-                  <select
-                    value={createForm.subscriptionPlan}
-                    onChange={(e) => setCreateForm((f) => ({ ...f, subscriptionPlan: e.target.value }))}
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
-                  >
-                    {SUBSCRIPTION_PLANS.map((p) => (
-                      <option key={p.value} value={p.value}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-300 mb-1">Asset ID Prefix</label>
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    maxLength={6}
-                    value={createForm.assetIdPrefix}
-                    onChange={(e) =>
-                      setCreateForm((f) => ({
-                        ...f,
-                        assetIdPrefix: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''),
-                      }))
-                    }
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono focus:outline-none focus:border-teal-400"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-300 mb-1">Currency & Country</label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      maxLength={6}
-                      value={createForm.currency}
-                      onChange={(e) =>
-                        setCreateForm((f) => ({ ...f, currency: e.target.value.toUpperCase() }))
-                      }
-                      className="w-20 bg-[#060D1A] border border-slate-700 rounded-md px-2.5 py-2 text-white font-mono focus:outline-none focus:border-teal-400"
-                    />
-                    <input
-                      type="text"
-                      value={createForm.country}
-                      onChange={(e) => setCreateForm((f) => ({ ...f, country: e.target.value }))}
-                      placeholder="Country"
-                      className="flex-1 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
-                    />
-                  </div>
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-medium text-slate-300 mb-1">
-                    Initial Organisation Admin Email (Optional invitation)
-                  </label>
-                  <input
-                    type="email"
-                    value={createForm.adminEmail}
-                    onChange={(e) => setCreateForm((f) => ({ ...f, adminEmail: e.target.value }))}
-                    placeholder="admin@institution.org"
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono focus:outline-none focus:border-teal-400"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-medium text-slate-300 mb-1">Provisioning Reason</label>
-                  <input
-                    type="text"
-                    required
-                    minLength={5}
-                    value={createForm.reason}
-                    onChange={(e) => setCreateForm((f) => ({ ...f, reason: e.target.value }))}
-                    className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-teal-400"
-                  />
-                </div>
-              </div>
-              <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={createForm.seedStarterStructure}
-                  onChange={(e) =>
-                    setCreateForm((f) => ({ ...f, seedStarterStructure: e.target.checked }))
-                  }
-                  className="rounded border-slate-600 bg-[#060D1A]"
-                />
-                <span>Seed Headquarters branch, starter departments, and core asset categories</span>
-              </label>
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={creatingOrg}
-                  className="px-4 py-2 font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
-                >
-                  {creatingOrg ? 'Provisioning…' : 'Create Organisation'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+          </form>
+        </ResponsiveModal>
       )}
 
       {/* Delete Organisation Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#0C182B] border border-rose-500/40 rounded-lg max-w-lg w-full overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#081221]">
-              <div>
-                <h3 className="text-sm font-bold text-rose-300 font-display">
-                  Permanent Organisation Deletion
-                </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Cascade-deletes all assets, work orders, audits, financial records, and memberships for{' '}
-                  <strong className="text-white">{deleteTarget.organisation.name}</strong>.
-                </p>
-              </div>
+        <ResponsiveModal
+          dark
+          onClose={() => setDeleteTarget(null)}
+          title="Permanent Organisation Deletion"
+          subtitle={`Cascade-deletes all records and memberships for ${deleteTarget.organisation.name}.`}
+          maxWidthClass="sm:max-w-lg"
+        >
+          <form onSubmit={handleDeleteSubmit} className="space-y-4 text-xs">
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                Type <span className="font-mono text-rose-300">{deleteTarget.organisation.name}</span>{' '}
+                (or slug <span className="font-mono text-rose-300">{deleteTarget.organisation.slug}</span>) to confirm
+              </label>
+              <input
+                type="text"
+                required
+                value={deleteConfirmName}
+                onChange={(e) => setDeleteConfirmName(e.target.value)}
+                placeholder={deleteTarget.organisation.name}
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-rose-500/40 rounded-md px-3 py-2 text-white font-mono focus:outline-none focus:border-rose-400"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                Written Deletion Justification * (min 5 characters)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={5}
+                maxLength={300}
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder="e.g. Tenant offboarded under signed closure request"
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-rose-400"
+              />
+            </div>
+            <div className="sticky bottom-0 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-[#081221] border-t border-slate-800 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  deletingOrg ||
+                  deleteReason.trim().length < 5 ||
+                  (deleteConfirmName.trim().toLowerCase() !==
+                    deleteTarget.organisation.name.trim().toLowerCase() &&
+                    deleteConfirmName.trim().toLowerCase() !==
+                      deleteTarget.organisation.slug.trim().toLowerCase())
+                }
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-rose-600 hover:bg-rose-500 text-white rounded-md disabled:opacity-40 cursor-pointer"
+              >
+                {deletingOrg ? 'Deleting…' : 'Permanently Delete Tenant'}
               </button>
             </div>
-            <form onSubmit={handleDeleteSubmit} className="p-6 space-y-4 text-xs">
-              <div>
-                <label className="block font-medium text-slate-300 mb-1">
-                  Type <span className="font-mono text-rose-300">{deleteTarget.organisation.name}</span>{' '}
-                  (or slug <span className="font-mono text-rose-300">{deleteTarget.organisation.slug}</span>) to confirm
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={deleteConfirmName}
-                  onChange={(e) => setDeleteConfirmName(e.target.value)}
-                  placeholder={deleteTarget.organisation.name}
-                  className="w-full bg-[#060D1A] border border-rose-500/40 rounded-md px-3 py-2 text-white font-mono focus:outline-none focus:border-rose-400"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-300 mb-1">
-                  Written Deletion Justification * (min 5 characters)
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={5}
-                  maxLength={300}
-                  value={deleteReason}
-                  onChange={(e) => setDeleteReason(e.target.value)}
-                  placeholder="e.g. Tenant offboarded under signed closure request"
-                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-rose-400"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setDeleteTarget(null)}
-                  className="px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    deletingOrg ||
-                    deleteReason.trim().length < 5 ||
-                    (deleteConfirmName.trim().toLowerCase() !==
-                      deleteTarget.organisation.name.trim().toLowerCase() &&
-                      deleteConfirmName.trim().toLowerCase() !==
-                        deleteTarget.organisation.slug.trim().toLowerCase())
-                  }
-                  className="px-4 py-2 font-semibold bg-rose-600 hover:bg-rose-500 text-white rounded-md disabled:opacity-40 cursor-pointer"
-                >
-                  {deletingOrg ? 'Deleting…' : 'Permanently Delete Tenant'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+          </form>
+        </ResponsiveModal>
       )}
 
       {/* Start Time-Bound Support Access Session Modal */}
       {supportTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#0C182B] border border-cyan-500/40 rounded-lg max-w-lg w-full overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#081221]">
-              <div>
-                <h3 className="text-sm font-bold text-white font-display">
-                  Initiate Support Access Mode
-                </h3>
-                <p className="text-[11px] text-cyan-300 mt-0.5">
-                  Target: {supportTarget.organisation.name} ({supportTarget.organisation.slug})
-                </p>
-              </div>
+        <ResponsiveModal
+          dark
+          onClose={() => setSupportTarget(null)}
+          title="Initiate Support Access Mode"
+          subtitle={`Target: ${supportTarget.organisation.name} (${supportTarget.organisation.slug})`}
+          maxWidthClass="sm:max-w-lg"
+        >
+          <form onSubmit={handleStartSupport} className="space-y-4 text-xs">
+            <div className="bg-cyan-500/10 border border-cyan-500/30 rounded-md p-3.5 text-cyan-100 leading-relaxed">
+              Support Access opens a scoped, read-only diagnostic snapshot of asset status,
+              work-order counts, and role counts. Every start, inspection, and closure is written
+              to the tenant audit log attributed to{' '}
+              <strong className="text-white">Platform support</strong>.
+            </div>
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                Support Ticket / Justification * (min 5 characters)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={5}
+                maxLength={300}
+                value={supportReason}
+                onChange={(e) => setSupportReason(e.target.value)}
+                placeholder="e.g. Investigating asset quota discrepancy per ticket #412"
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                Session Duration Cap (minutes, max 60)
+              </label>
+              <select
+                value={supportDuration}
+                onChange={(e) => setSupportDuration(Number(e.target.value))}
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
+              >
+                <option value={15}>15 minutes</option>
+                <option value={30}>30 minutes</option>
+                <option value={45}>45 minutes</option>
+                <option value={60}>60 minutes</option>
+              </select>
+            </div>
+            <div className="sticky bottom-0 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-[#081221] border-t border-slate-800 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setSupportTarget(null)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={startingSupport || supportReason.trim().length < 5}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-cyan-400 hover:bg-cyan-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
+              >
+                {startingSupport ? 'Starting Session…' : 'Open Support Access'}
               </button>
             </div>
-            <form onSubmit={handleStartSupport} className="p-6 space-y-4 text-xs">
-              <div className="bg-cyan-500/10 border border-cyan-500/30 rounded-md p-3.5 text-cyan-100 leading-relaxed">
-                Support Access opens a scoped, read-only diagnostic snapshot of asset status,
-                work-order counts, and role counts. Every start, inspection, and closure is written
-                to the tenant audit log attributed to{' '}
-                <strong className="text-white">Platform support</strong>.
-              </div>
-              <div>
-                <label className="block font-medium text-slate-300 mb-1">
-                  Support Ticket / Justification * (min 5 characters)
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={5}
-                  maxLength={300}
-                  value={supportReason}
-                  onChange={(e) => setSupportReason(e.target.value)}
-                  placeholder="e.g. Investigating asset quota discrepancy per ticket #412"
-                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-300 mb-1">
-                  Session Duration Cap (minutes, max 60)
-                </label>
-                <select
-                  value={supportDuration}
-                  onChange={(e) => setSupportDuration(Number(e.target.value))}
-                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
-                >
-                  <option value={15}>15 minutes</option>
-                  <option value={30}>30 minutes</option>
-                  <option value={45}>45 minutes</option>
-                  <option value={60}>60 minutes</option>
-                </select>
-              </div>
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setSupportTarget(null)}
-                  className="px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={startingSupport || supportReason.trim().length < 5}
-                  className="px-4 py-2 font-semibold bg-cyan-400 hover:bg-cyan-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
-                >
-                  {startingSupport ? 'Starting Session…' : 'Open Support Access'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+          </form>
+        </ResponsiveModal>
       )}
 
       {/* Read-Only Support Access Inspection Snapshot Modal */}
       {activeSupportInspection && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#0C182B] border border-cyan-500/40 rounded-lg max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#081221] shrink-0">
-              <div>
-                <div className="flex items-center gap-2 text-xs font-mono text-cyan-300">
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>SUPPORT SESSION #{activeSupportInspection.session.id} · READ-ONLY SNAPSHOT</span>
+        <ResponsiveModal
+          dark
+          onClose={onClearSupportInspection}
+          title={activeSupportInspection.organisation.name}
+          subtitle={`SUPPORT SESSION #${activeSupportInspection.session.id} · READ-ONLY SNAPSHOT`}
+          maxWidthClass="sm:max-w-2xl"
+        >
+          <div className="space-y-5 text-xs">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="bg-[#081221] border border-slate-800 rounded p-3">
+                <div className="text-slate-400">Assets</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
+                  {activeSupportInspection.metrics.assetsCount}
                 </div>
-                <h3 className="text-base font-bold text-white font-display mt-0.5">
-                  {activeSupportInspection.organisation.name}
-                </h3>
               </div>
-              <button
-                type="button"
-                onClick={onClearSupportInspection}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="bg-[#081221] border border-slate-800 rounded p-3">
+                <div className="text-slate-400">Members</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-cyan-300 mt-0.5">
+                  {activeSupportInspection.metrics.membersCount}
+                </div>
+              </div>
+              <div className="bg-[#081221] border border-slate-800 rounded p-3">
+                <div className="text-slate-400">Open Work Orders</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-amber-300 mt-0.5">
+                  {activeSupportInspection.metrics.openWorkOrdersCount}
+                </div>
+              </div>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-5 text-xs">
-              <div className="grid grid-cols-3 gap-3">
-                <div className="bg-[#081221] border border-slate-800 rounded p-3">
-                  <div className="text-slate-400">Assets</div>
-                  <div className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
-                    {activeSupportInspection.metrics.assetsCount}
-                  </div>
-                </div>
-                <div className="bg-[#081221] border border-slate-800 rounded p-3">
-                  <div className="text-slate-400">Members</div>
-                  <div className="text-lg font-bold font-mono tabular-nums text-cyan-300 mt-0.5">
-                    {activeSupportInspection.metrics.membersCount}
-                  </div>
-                </div>
-                <div className="bg-[#081221] border border-slate-800 rounded p-3">
-                  <div className="text-slate-400">Open Work Orders</div>
-                  <div className="text-lg font-bold font-mono tabular-nums text-amber-300 mt-0.5">
-                    {activeSupportInspection.metrics.openWorkOrdersCount}
-                  </div>
-                </div>
+            <div>
+              <div className="font-semibold text-white mb-2">
+                Recent Non-Secret Asset Records (Latest {activeSupportInspection.recentAssets.length})
               </div>
-
-              <div>
-                <div className="font-semibold text-white mb-2">
-                  Recent Non-Secret Asset Records (Latest {activeSupportInspection.recentAssets.length})
+              <div className="border border-slate-800 rounded overflow-hidden">
+                <div className="md:hidden divide-y divide-slate-800/80">
+                  {activeSupportInspection.recentAssets.map((a) => (
+                    <MobileRecordCard
+                      key={a.id}
+                      dark
+                      code={a.assetCode}
+                      title={a.name}
+                      summaryFields={[
+                        { label: 'Status', value: a.status },
+                        { label: 'Condition', value: a.condition },
+                      ]}
+                    />
+                  ))}
                 </div>
-                <div className="border border-slate-800 rounded overflow-hidden">
+                <div className="hidden md:block">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-[#081221] border-b border-slate-800 text-[11px] text-slate-400">
                       <tr>
@@ -1064,61 +1101,410 @@ export const OrganisationsSection: React.FC<{
                       ))}
                     </tbody>
                   </table>
-                  {activeSupportInspection.recentAssets.length === 0 && (
-                    <EmptyStateRow message="No asset records registered in this tenant." />
-                  )}
                 </div>
+                {activeSupportInspection.recentAssets.length === 0 && (
+                  <EmptyStateRow message="No asset records registered in this tenant." />
+                )}
               </div>
             </div>
 
-            <div className="px-6 py-3.5 border-t border-slate-800 bg-[#081221] flex items-center justify-between gap-3 shrink-0">
-              <span className="text-[11px] font-mono text-slate-400">
+            <div className="sticky bottom-0 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-[#081221] border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5" />
                 Expires {formatDateTime(activeSupportInspection.session.expiresAt)}
               </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => onEndSupportSession(activeSupportInspection.session.id)}
-                  className="px-3.5 py-1.5 text-xs font-medium text-rose-300 border border-rose-500/40 rounded hover:bg-rose-500/10 cursor-pointer"
-                >
-                  End Support Session
-                </button>
+              <div className="flex flex-col-reverse sm:flex-row gap-2">
                 <button
                   type="button"
                   onClick={onClearSupportInspection}
-                  className="px-3.5 py-1.5 text-xs font-semibold bg-slate-800 text-white rounded hover:bg-slate-700 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-3.5 py-2 text-xs font-semibold bg-slate-800 text-white rounded hover:bg-slate-700 cursor-pointer"
                 >
                   Close Snapshot
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onEndSupportSession(activeSupportInspection.session.id)}
+                  className="min-h-[44px] sm:min-h-0 px-3.5 py-2 text-xs font-medium text-rose-300 border border-rose-500/40 rounded hover:bg-rose-500/10 cursor-pointer"
+                >
+                  End Support Session
                 </button>
               </div>
             </div>
           </div>
-        </div>
+        </ResponsiveModal>
       )}
     </div>
   );
 };
 
 /* ============================================================================
-   3. Subscription & Plan Management
+   3. Subscription & Plan Management (Manual / Offline Billing Only)
    ============================================================================ */
+function subscriptionTone(status: string): 'emerald' | 'teal' | 'amber' | 'rose' | 'slate' {
+  switch (status) {
+    case 'active':
+    case 'approved':
+    case 'recorded_paid':
+      return 'emerald';
+    case 'trial':
+      return 'teal';
+    case 'grace':
+    case 'pending':
+      return 'amber';
+    case 'suspended':
+    case 'declined':
+    case 'void':
+      return 'rose';
+    default:
+      return 'slate';
+  }
+}
+
+function isoDateOnly(value: string | null | undefined): string {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value).slice(0, 10);
+  return d.toISOString().slice(0, 10);
+}
+
+export interface UpdatePlatformSubscriptionInput {
+  planCode?: 'starter' | 'professional' | 'enterprise';
+  status?: SubscriptionStatusType;
+  billingCycle?: BillingCycleType;
+  trialEndsAt?: string | null;
+  currentPeriodEnd?: string | null;
+  graceEndsAt?: string | null;
+  customMaxUsers?: number | null;
+  customMaxAssets?: number | null;
+  customMaxBranches?: number | null;
+  customMaxStorageBytes?: number | null;
+  notes?: string;
+  reason: string;
+}
+
+export interface CreateManualInvoiceInput {
+  organisationId: number;
+  planCode: 'starter' | 'professional' | 'enterprise';
+  billingCycle: BillingCycleType;
+  amountCents?: number;
+  periodStart: string;
+  periodEnd: string;
+  status: InvoiceStatusType;
+  paymentMethodNote?: string;
+  notes?: string;
+  issuedDate?: string;
+  paidDate?: string;
+}
+
 export const SubscriptionsSection: React.FC<{
   organisations: PlatformOrganisationSummary[];
   planBreakdown: Record<string, number>;
   defaultPlan: string;
+  billingData: PlatformBillingOverviewPayload | null;
+  loadingBilling: boolean;
   onUpdatePlan: (orgId: number, plan: string) => Promise<void>;
+  onUpdateSubscription: (
+    orgId: number,
+    payload: UpdatePlatformSubscriptionInput
+  ) => Promise<boolean>;
+  onResolveUpgradeRequest: (
+    requestId: number,
+    payload: { decision: 'approved' | 'declined'; reason: string }
+  ) => Promise<boolean>;
+  onCreateManualInvoice: (payload: CreateManualInvoiceInput) => Promise<boolean>;
+  onUpdateInvoiceStatus: (
+    invoiceId: number,
+    payload: { status: InvoiceStatusType; paidDate?: string; reason: string }
+  ) => Promise<boolean>;
   onNavigateOrganisations: () => void;
-}> = ({ organisations, planBreakdown, defaultPlan, onUpdatePlan, onNavigateOrganisations }) => {
-  const [updatingOrgId, setUpdatingOrgId] = useState<number | null>(null);
+}> = ({
+  organisations,
+  planBreakdown,
+  defaultPlan,
+  billingData,
+  loadingBilling,
+  onUpdateSubscription,
+  onResolveUpgradeRequest,
+  onCreateManualInvoice,
+  onUpdateInvoiceStatus,
+}) => {
+  const [tenantQuery, setTenantQuery] = useState('');
+  const [tenantPlanFilter, setTenantPlanFilter] = useState('all');
+  const [tenantStatusFilter, setTenantStatusFilter] = useState('all');
+  const [showAllRequests, setShowAllRequests] = useState(false);
 
-  const handlePlanChange = async (orgId: number, plan: string) => {
-    setUpdatingOrgId(orgId);
-    await onUpdatePlan(orgId, plan);
-    setUpdatingOrgId(null);
+  // Edit Subscription Modal
+  const [editTenant, setEditTenant] = useState<PlatformBillingTenantRow | null>(null);
+  const [subForm, setSubForm] = useState({
+    planCode: 'starter' as 'starter' | 'professional' | 'enterprise',
+    status: 'active' as SubscriptionStatusType,
+    billingCycle: 'monthly' as BillingCycleType,
+    trialEndsAt: '',
+    currentPeriodEnd: '',
+    graceEndsAt: '',
+    customMaxUsers: '',
+    customMaxAssets: '',
+    customMaxBranches: '',
+    customMaxStorageMb: '',
+    notes: '',
+    reason: '',
+  });
+  const [savingSub, setSavingSub] = useState(false);
+
+  // Resolve Upgrade Request Modal
+  const [resolveTarget, setResolveTarget] = useState<{
+    req: SubscriptionUpgradeRequestItem;
+    decision: 'approved' | 'declined';
+  } | null>(null);
+  const [resolveReason, setResolveReason] = useState('');
+  const [resolvingReq, setResolvingReq] = useState(false);
+
+  // Record Manual Invoice Modal
+  const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
+  const [invoiceForm, setInvoiceForm] = useState({
+    organisationId: '',
+    planCode: 'professional' as 'starter' | 'professional' | 'enterprise',
+    billingCycle: 'monthly' as BillingCycleType,
+    amountUsd: '149.00',
+    periodStart: new Date().toISOString().slice(0, 10),
+    periodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    status: 'recorded_paid' as InvoiceStatusType,
+    paymentMethodNote: 'Manual / Offline Bank Transfer — No Online Payment Provider',
+    notes: '',
+    paidDate: new Date().toISOString().slice(0, 10),
+  });
+  const [creatingInvoice, setCreatingInvoice] = useState(false);
+
+  // Update Invoice Status Modal
+  const [invoiceStatusTarget, setInvoiceStatusTarget] = useState<{
+    invoice: SubscriptionInvoiceItem;
+    nextStatus: InvoiceStatusType;
+  } | null>(null);
+  const [invoiceStatusReason, setInvoiceStatusReason] = useState('');
+  const [updatingInvoice, setUpdatingInvoice] = useState(false);
+
+  // Printable Receipt Preview Modal
+  const [previewInvoice, setPreviewInvoice] = useState<SubscriptionInvoiceItem | null>(null);
+
+  const openEditTenant = (row: PlatformBillingTenantRow) => {
+    const s = row.subscription;
+    setEditTenant(row);
+    setSubForm({
+      planCode: s.planCode,
+      status: s.status,
+      billingCycle: s.billingCycle,
+      trialEndsAt: isoDateOnly(s.trialEndsAt),
+      currentPeriodEnd: isoDateOnly(s.currentPeriodEnd),
+      graceEndsAt: isoDateOnly(s.graceEndsAt),
+      customMaxUsers:
+        s.customOverrides.maxUsers != null ? String(s.customOverrides.maxUsers) : '',
+      customMaxAssets:
+        s.customOverrides.maxAssets != null ? String(s.customOverrides.maxAssets) : '',
+      customMaxBranches:
+        s.customOverrides.maxBranches != null ? String(s.customOverrides.maxBranches) : '',
+      customMaxStorageMb:
+        s.customOverrides.maxStorageBytes != null
+          ? String(Math.round(s.customOverrides.maxStorageBytes / (1024 * 1024)))
+          : '',
+      notes: '',
+      reason: '',
+    });
   };
+
+  const handleSaveSubscription = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTenant) return;
+    setSavingSub(true);
+    const ok = await onUpdateSubscription(editTenant.organisationId, {
+      planCode: subForm.planCode,
+      status: subForm.status,
+      billingCycle: subForm.billingCycle,
+      trialEndsAt: subForm.trialEndsAt.trim() ? `${subForm.trialEndsAt.trim()}T23:59:59.000Z` : null,
+      currentPeriodEnd: subForm.currentPeriodEnd.trim()
+        ? `${subForm.currentPeriodEnd.trim()}T23:59:59.000Z`
+        : null,
+      graceEndsAt: subForm.graceEndsAt.trim() ? `${subForm.graceEndsAt.trim()}T23:59:59.000Z` : null,
+      customMaxUsers: subForm.customMaxUsers.trim() ? Number(subForm.customMaxUsers) : null,
+      customMaxAssets: subForm.customMaxAssets.trim() ? Number(subForm.customMaxAssets) : null,
+      customMaxBranches: subForm.customMaxBranches.trim()
+        ? Number(subForm.customMaxBranches)
+        : null,
+      customMaxStorageBytes: subForm.customMaxStorageMb.trim()
+        ? Math.max(1024, Math.round(Number(subForm.customMaxStorageMb) * 1024 * 1024))
+        : null,
+      ...(subForm.notes.trim() ? { notes: subForm.notes.trim() } : {}),
+      reason: subForm.reason.trim(),
+    });
+    setSavingSub(false);
+    if (ok) setEditTenant(null);
+  };
+
+  const handleResolveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resolveTarget) return;
+    setResolvingReq(true);
+    const ok = await onResolveUpgradeRequest(resolveTarget.req.id, {
+      decision: resolveTarget.decision,
+      reason: resolveReason.trim(),
+    });
+    setResolvingReq(false);
+    if (ok) {
+      setResolveTarget(null);
+      setResolveReason('');
+    }
+  };
+
+  const openNewInvoiceModal = (orgId?: number, planCode?: 'starter' | 'professional' | 'enterprise') => {
+    const defaultOrgId =
+      orgId ??
+      billingData?.tenants[0]?.organisationId ??
+      organisations[0]?.organisation.id ??
+      '';
+    const chosenPlan = planCode || 'professional';
+    const priceCents =
+      chosenPlan === 'enterprise' ? 39900 : chosenPlan === 'professional' ? 14900 : 4900;
+    setInvoiceForm({
+      organisationId: String(defaultOrgId),
+      planCode: chosenPlan,
+      billingCycle: 'monthly',
+      amountUsd: (priceCents / 100).toFixed(2),
+      periodStart: new Date().toISOString().slice(0, 10),
+      periodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+      status: 'recorded_paid',
+      paymentMethodNote: 'Manual / Offline Bank Transfer — No Online Payment Provider',
+      notes: '',
+      paidDate: new Date().toISOString().slice(0, 10),
+    });
+    setInvoiceModalOpen(true);
+  };
+
+  const handleCreateInvoiceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const orgIdNum = Number(invoiceForm.organisationId);
+    if (!Number.isInteger(orgIdNum) || orgIdNum <= 0) return;
+    const parsedCents = Math.max(0, Math.round(Number(invoiceForm.amountUsd || 0) * 100));
+    setCreatingInvoice(true);
+    const ok = await onCreateManualInvoice({
+      organisationId: orgIdNum,
+      planCode: invoiceForm.planCode,
+      billingCycle: invoiceForm.billingCycle,
+      amountCents: Number.isFinite(parsedCents) ? parsedCents : 0,
+      periodStart: invoiceForm.periodStart,
+      periodEnd: invoiceForm.periodEnd,
+      status: invoiceForm.status,
+      paymentMethodNote: invoiceForm.paymentMethodNote.trim(),
+      notes: invoiceForm.notes.trim(),
+      paidDate: invoiceForm.status === 'recorded_paid' ? invoiceForm.paidDate : undefined,
+    });
+    setCreatingInvoice(false);
+    if (ok) setInvoiceModalOpen(false);
+  };
+
+  const handleUpdateInvoiceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!invoiceStatusTarget) return;
+    setUpdatingInvoice(true);
+    const ok = await onUpdateInvoiceStatus(invoiceStatusTarget.invoice.id, {
+      status: invoiceStatusTarget.nextStatus,
+      paidDate:
+        invoiceStatusTarget.nextStatus === 'recorded_paid'
+          ? new Date().toISOString().slice(0, 10)
+          : undefined,
+      reason: invoiceStatusReason.trim(),
+    });
+    setUpdatingInvoice(false);
+    if (ok) {
+      setInvoiceStatusTarget(null);
+      setInvoiceStatusReason('');
+    }
+  };
+
+  const filteredTenants = useMemo(() => {
+    const rows = billingData?.tenants || [];
+    const q = tenantQuery.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (tenantPlanFilter !== 'all' && row.subscription.planCode !== tenantPlanFilter) {
+        return false;
+      }
+      if (tenantStatusFilter !== 'all' && row.subscription.status !== tenantStatusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        row.organisationName.toLowerCase().includes(q) ||
+        row.organisationSlug.toLowerCase().includes(q)
+      );
+    });
+  }, [billingData?.tenants, tenantQuery, tenantPlanFilter, tenantStatusFilter]);
+
+  const visibleRequests = useMemo(() => {
+    const reqs = billingData?.upgradeRequests || [];
+    return showAllRequests ? reqs : reqs.filter((r) => r.status === 'pending');
+  }, [billingData?.upgradeRequests, showAllRequests]);
+
+  const summary = billingData?.summary;
 
   return (
     <div className="space-y-6">
+      {/* Manual Billing Mode Banner + KPI Strip */}
+      <div className="bg-[#0C182B] border border-amber-500/30 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <div className="text-xs font-semibold text-amber-300">
+            {summary?.billingModeLabel ||
+              'Manual / Offline Billing Only (No Online Payment Provider Connected)'}
+          </div>
+          <p className="text-[11px] text-slate-300">
+            Review tenant upgrade requests, override capacity limits with audit reasons, and issue
+            or reconcile manual invoices.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => openNewInvoiceModal()}
+          className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-[#060D1A] rounded-md cursor-pointer shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>Record Manual Invoice</span>
+        </button>
+      </div>
+
+      {summary && (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          {[
+            { label: 'Active Paid', value: summary.activeSubscriptions, tone: 'text-emerald-300' },
+            { label: 'Active Trials', value: summary.trialSubscriptions, tone: 'text-teal-300' },
+            {
+              label: 'Grace / Suspended',
+              value: `${summary.graceSubscriptions} / ${summary.suspendedSubscriptions}`,
+              tone: 'text-amber-300',
+            },
+            {
+              label: 'Near / Over Quota',
+              value: `${summary.nearLimitOrganisations} / ${summary.overLimitOrganisations}`,
+              tone: summary.overLimitOrganisations > 0 ? 'text-rose-300' : 'text-white',
+            },
+            {
+              label: 'Est. Manual MRR',
+              value: formatCentsUsd(summary.estimatedManualMrrCents),
+              tone: 'text-cyan-300',
+            },
+            {
+              label: 'Recorded Paid',
+              value: formatCentsUsd(summary.totalRecordedPaidInvoicesCents),
+              tone: 'text-emerald-300',
+            },
+          ].map((card) => (
+            <div key={card.label} className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5">
+              <div className="text-[11px] text-slate-400">{card.label}</div>
+              <div className={`mt-1 text-lg font-bold font-mono tabular-nums ${card.tone}`}>
+                {card.value}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Tier Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {SUBSCRIPTION_PLANS.map((plan) => {
           const tenantRows = organisations.filter(
@@ -1139,13 +1525,13 @@ export const SubscriptionsSection: React.FC<{
                   {isDefault && <StatusLabel tone="cyan" label="Default Tier" />}
                 </div>
                 <p className="text-xs text-slate-400 mt-1">{plan.audience}</p>
-                <div className="mt-4 pt-3 border-t border-slate-800/80 space-y-1.5 text-xs">
+                <div className="mt-3 pt-3 border-t border-slate-800/80 space-y-1.5 text-xs">
                   <div className="flex justify-between">
                     <span className="text-slate-400">Asset cap</span>
                     <span className="text-slate-200 font-mono">{plan.assetLimit}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Team & site cap</span>
+                    <span className="text-slate-400">Team & branch cap</span>
                     <span className="text-slate-200 font-mono">{plan.branchLimit}</span>
                   </div>
                 </div>
@@ -1176,81 +1562,1049 @@ export const SubscriptionsSection: React.FC<{
         })}
       </div>
 
+      {/* Upgrade Requests Inbox */}
       <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Tenant Quota Utilization & Tier Assignment</h3>
-            <p className="text-[11px] text-slate-400">
-              Immediate plan changes update backend asset and member enforcement quotas.
-            </p>
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-white">Plan Upgrade & Change Requests</h3>
+            {summary && summary.pendingUpgradeRequests > 0 && (
+              <StatusLabel tone="amber" label={`${summary.pendingUpgradeRequests} Pending`} />
+            )}
           </div>
           <button
             type="button"
-            onClick={onNavigateOrganisations}
-            className="text-xs text-teal-300 hover:underline cursor-pointer"
+            onClick={() => setShowAllRequests((v) => !v)}
+            className="min-h-[36px] px-2.5 py-1 text-xs font-medium text-amber-300 border border-slate-700 bg-[#081221] hover:bg-[#102038] rounded cursor-pointer"
           >
-            Edit Custom Quota Overrides →
+            {showAllRequests ? 'Show Pending Only' : 'Show All Requests'}
           </button>
         </div>
 
-        <div className="overflow-x-auto">
+        {loadingBilling && !billingData ? (
+          <EmptyStateRow message="Loading upgrade requests and tenant billing ledger…" />
+        ) : visibleRequests.length === 0 ? (
+          <EmptyStateRow
+            message={
+              showAllRequests
+                ? 'No upgrade requests recorded yet.'
+                : 'No pending upgrade requests requiring review.'
+            }
+          />
+        ) : (
+          <>
+            <div className="md:hidden divide-y divide-slate-800/80">
+              {visibleRequests.map((reqItem) => (
+                <MobileRecordCard
+                  key={reqItem.id}
+                  dark
+                  code={`REQ-${reqItem.id} · ${isoDateOnly(reqItem.createdAt)}`}
+                  title={reqItem.organisationName || `Org #${reqItem.organisationId}`}
+                  subtitle={`${reqItem.currentPlanCode} → ${reqItem.requestedPlanCode} (${reqItem.billingCycle})`}
+                  badge={<StatusLabel tone={subscriptionTone(reqItem.status)} label={reqItem.status} />}
+                  summaryFields={[
+                    { label: 'Requested By', value: reqItem.requestedByEmail },
+                    { label: 'Notes', value: reqItem.notes || '—' },
+                  ]}
+                  detailFields={[
+                    { label: 'Decision Reason', value: reqItem.resolutionReason || 'Pending review' },
+                  ]}
+                  actions={
+                    reqItem.status === 'pending' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResolveTarget({ req: reqItem, decision: 'declined' });
+                            setResolveReason('');
+                          }}
+                          className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-rose-300 border border-rose-500/40 rounded cursor-pointer"
+                        >
+                          Decline
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResolveTarget({ req: reqItem, decision: 'approved' });
+                            setResolveReason('');
+                          }}
+                          className="min-h-[44px] px-3 py-1.5 text-xs font-semibold text-[#060D1A] bg-emerald-400 rounded cursor-pointer"
+                        >
+                          Approve
+                        </button>
+                      </>
+                    ) : undefined
+                  }
+                />
+              ))}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#081221] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Organisation</th>
+                    <th className="px-4 py-3 font-medium">Transition</th>
+                    <th className="px-4 py-3 font-medium">Requester & Notes</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80">
+                  {visibleRequests.map((reqItem) => (
+                    <tr key={reqItem.id} className="hover:bg-[#102038]/50">
+                      <td className="px-4 py-3 font-semibold text-white">
+                        {reqItem.organisationName || `Org #${reqItem.organisationId}`}
+                        <div className="text-[11px] font-mono text-slate-400">
+                          {isoDateOnly(reqItem.createdAt)}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 capitalize text-cyan-300 font-medium">
+                        {reqItem.currentPlanCode} → {reqItem.requestedPlanCode} ({reqItem.billingCycle})
+                      </td>
+                      <td className="px-4 py-3 text-slate-300 max-w-md">
+                        <div className="font-mono text-[11px] text-slate-400">
+                          {reqItem.requestedByEmail}
+                        </div>
+                        <div className="mt-0.5">{reqItem.notes || '—'}</div>
+                        {reqItem.resolutionReason && (
+                          <div className="text-[11px] text-amber-300 mt-0.5">
+                            Resolution: {reqItem.resolutionReason}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <StatusLabel tone={subscriptionTone(reqItem.status)} label={reqItem.status} />
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                        {reqItem.status === 'pending' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResolveTarget({ req: reqItem, decision: 'declined' });
+                                setResolveReason('');
+                              }}
+                              className="px-2.5 py-1.5 text-[11px] font-medium text-rose-300 border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 rounded cursor-pointer"
+                            >
+                              Decline
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResolveTarget({ req: reqItem, decision: 'approved' });
+                                setResolveReason('');
+                              }}
+                              className="px-2.5 py-1.5 text-[11px] font-semibold text-[#060D1A] bg-emerald-400 hover:bg-emerald-300 rounded cursor-pointer"
+                            >
+                              Approve Plan
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] text-slate-500 font-mono">Resolved</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Tenant Subscriptions, Live Usage (Users/Assets/Branches/Storage) & Override Controls */}
+      <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-white">
+              Tenant Subscriptions, Quotas & Storage Utilization
+            </h3>
+            <p className="text-[11px] text-slate-400">
+              All plan, status, grace-period, and custom quota changes require a written audit
+              reason.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={tenantQuery}
+                onChange={(e) => setTenantQuery(e.target.value)}
+                placeholder="Search tenant…"
+                className="w-full sm:w-48 min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+              />
+            </div>
+            <MobileFilterSheet
+              dark
+              title="Filter Tenant Subscriptions"
+              activeFilterCount={
+                (tenantPlanFilter !== 'all' ? 1 : 0) + (tenantStatusFilter !== 'all' ? 1 : 0)
+              }
+              onReset={() => {
+                setTenantPlanFilter('all');
+                setTenantStatusFilter('all');
+              }}
+            >
+              <select
+                value={tenantPlanFilter}
+                onChange={(e) => setTenantPlanFilter(e.target.value)}
+                className="bg-[#060D1A] border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-400"
+              >
+                <option value="all">All plans</option>
+                {SUBSCRIPTION_PLANS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={tenantStatusFilter}
+                onChange={(e) => setTenantStatusFilter(e.target.value)}
+                className="bg-[#060D1A] border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-400"
+              >
+                <option value="all">All sub statuses</option>
+                {SUBSCRIPTION_STATUSES.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </MobileFilterSheet>
+          </div>
+        </div>
+
+        <div className="md:hidden divide-y divide-slate-800/80">
+          {filteredTenants.map((row) => {
+            const s = row.subscription;
+            return (
+              <MobileRecordCard
+                key={row.organisationId}
+                dark
+                code={`${row.organisationSlug} · ${s.planName} (${s.billingCycle})`}
+                title={row.organisationName}
+                badge={<StatusLabel tone={subscriptionTone(s.status)} label={s.status} />}
+                summaryFields={[
+                  {
+                    label: 'Users / Assets',
+                    value: `${s.usage.usersCount}/${s.limits.maxUsers ?? '∞'} · ${
+                      s.usage.assetsCount
+                    }/${s.limits.maxAssets ?? '∞'}`,
+                  },
+                  {
+                    label: 'Branches / Storage',
+                    value: `${s.usage.branchesCount}/${
+                      s.limits.maxBranches ?? '∞'
+                    } · ${formatStorageBytes(s.usage.storageBytes)}`,
+                  },
+                ]}
+                detailFields={[
+                  { label: 'Trial Ends', value: isoDateOnly(s.trialEndsAt) || '—' },
+                  { label: 'Grace Ends', value: isoDateOnly(s.graceEndsAt) || '—' },
+                ]}
+                actions={
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openNewInvoiceModal(row.organisationId, s.planCode)}
+                      className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-slate-200 border border-slate-700 rounded cursor-pointer"
+                    >
+                      Invoice
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditTenant(row)}
+                      className="min-h-[44px] px-3 py-1.5 text-xs font-semibold text-[#060D1A] bg-amber-400 rounded cursor-pointer"
+                    >
+                      Manage Plan
+                    </button>
+                  </>
+                }
+              />
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#081221] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
               <tr>
                 <th className="px-4 py-3 font-medium">Organisation</th>
-                <th className="px-4 py-3 font-medium">Active Tier</th>
-                <th className="px-4 py-3 font-medium min-w-[180px]">Asset Quota</th>
-                <th className="px-4 py-3 font-medium min-w-[180px]">User Quota</th>
-                <th className="px-4 py-3 font-medium text-right">Change Plan</th>
+                <th className="px-4 py-3 font-medium">Plan & Status</th>
+                <th className="px-4 py-3 font-medium min-w-[160px]">Users & Branches</th>
+                <th className="px-4 py-3 font-medium min-w-[160px]">Assets</th>
+                <th className="px-4 py-3 font-medium min-w-[160px]">Storage</th>
+                <th className="px-4 py-3 font-medium text-right">Controls</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">
-              {organisations.map((row) => {
-                const org = row.organisation;
-                const assetCap = effectiveLimit(org.subscriptionPlan, org.maxAssetsLimit ?? null, 'assets');
-                const userCap = effectiveLimit(org.subscriptionPlan, org.maxUsersLimit ?? null, 'users');
-
+              {filteredTenants.map((row) => {
+                const s = row.subscription;
                 return (
-                  <tr key={org.id} className="hover:bg-[#102038]/50">
+                  <tr key={row.organisationId} className="hover:bg-[#102038]/50">
                     <td className="px-4 py-3">
-                      <div className="font-semibold text-white">{org.name}</div>
+                      <div className="font-semibold text-white">{row.organisationName}</div>
                       <div className="text-[11px] text-slate-400 font-mono">
-                        {org.maxAssetsLimit != null || org.maxUsersLimit != null
-                          ? 'Custom quota override active'
-                          : 'Standard plan limits'}
+                        {row.organisationSlug}
+                        {s.isWriteLocked ? ' · WRITE-LOCKED' : ''}
                       </div>
                     </td>
-                    <td className="px-4 py-3 capitalize font-semibold text-cyan-300">
-                      {org.subscriptionPlan}
+                    <td className="px-4 py-3 space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-cyan-300">{s.planName}</span>
+                        <StatusLabel tone={subscriptionTone(s.status)} label={s.status} />
+                      </div>
+                      <div className="text-[11px] text-slate-400 capitalize">
+                        {s.billingCycle}
+                        {s.status === 'trial' && s.trialEndsAt
+                          ? ` · trial ${isoDateOnly(s.trialEndsAt)}`
+                          : s.status === 'grace' && s.graceEndsAt
+                          ? ` · grace ${isoDateOnly(s.graceEndsAt)}`
+                          : ''}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 space-y-1.5">
+                      <QuotaMeter
+                        label="Users"
+                        used={s.usage.usersCount}
+                        limit={s.limits.maxUsers}
+                      />
+                      <div className="text-[11px] font-mono text-slate-400">
+                        Branches: {s.usage.branchesCount} / {s.limits.maxBranches ?? '∞'}
+                      </div>
                     </td>
                     <td className="px-4 py-3">
-                      <QuotaMeter label="Assets" used={row.assetsCount} limit={assetCap} />
+                      <QuotaMeter
+                        label="Assets"
+                        used={s.usage.assetsCount}
+                        limit={s.limits.maxAssets}
+                      />
                     </td>
                     <td className="px-4 py-3">
-                      <QuotaMeter label="Members" used={row.membersCount} limit={userCap} />
+                      <div className="text-[11px] font-mono text-slate-200 mb-1">
+                        {formatStorageBytes(s.usage.storageBytes)} /{' '}
+                        {s.limits.maxStorageBytes === null
+                          ? '∞'
+                          : formatStorageBytes(s.limits.maxStorageBytes)}
+                      </div>
+                      {s.limits.maxStorageBytes !== null && (
+                        <QuotaMeter
+                          label="Storage"
+                          used={s.usage.storageBytes}
+                          limit={s.limits.maxStorageBytes}
+                        />
+                      )}
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <select
-                        value={org.subscriptionPlan}
-                        disabled={updatingOrgId === org.id}
-                        onChange={(e) => handlePlanChange(org.id, e.target.value)}
-                        className="bg-[#060D1A] border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-teal-400 disabled:opacity-50"
+                    <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => openNewInvoiceModal(row.organisationId, s.planCode)}
+                        className="px-2.5 py-1.5 text-[11px] font-medium text-slate-200 border border-slate-700 hover:bg-white/5 rounded cursor-pointer"
                       >
-                        {SUBSCRIPTION_PLANS.map((p) => (
-                          <option key={p.value} value={p.value}>
-                            {p.label}
-                          </option>
-                        ))}
-                      </select>
+                        Record Invoice
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditTenant(row)}
+                        className="px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 rounded cursor-pointer"
+                      >
+                        Manage Plan
+                      </button>
                     </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
-          {organisations.length === 0 && <EmptyStateRow message="No organisations provisioned yet." />}
         </div>
+        {filteredTenants.length === 0 && !loadingBilling && (
+          <EmptyStateRow message="No matching tenant subscriptions found." />
+        )}
       </div>
+
+      {/* Manual Invoices Ledger */}
+      <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-white">Manual Invoices Ledger</h3>
+            <p className="text-[11px] text-slate-400">
+              Sequential offline billing records (INV-YYYY-XXXX). Zero online gateways connected.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => openNewInvoiceModal()}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#060D1A] bg-amber-400 hover:bg-amber-300 rounded cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New Manual Invoice</span>
+          </button>
+        </div>
+
+        {!billingData || billingData.invoices.length === 0 ? (
+          <EmptyStateRow message="No manual invoices recorded yet." />
+        ) : (
+          <>
+            <div className="md:hidden divide-y divide-slate-800/80">
+              {billingData.invoices.map((inv) => (
+                <MobileRecordCard
+                  key={inv.id}
+                  dark
+                  code={`${inv.invoiceNumber} · ${inv.issuedDate}`}
+                  title={inv.organisationName || `Org #${inv.organisationId}`}
+                  subtitle={`${inv.planCode} (${inv.billingCycle}) · ${inv.periodStart} → ${inv.periodEnd}`}
+                  badge={
+                    <StatusLabel
+                      tone={subscriptionTone(inv.status)}
+                      label={inv.status.replace('_', ' ')}
+                    />
+                  }
+                  summaryFields={[
+                    { label: 'Amount', value: formatCentsUsd(inv.amountCents) },
+                    { label: 'Paid Date', value: inv.paidDate || '—' },
+                  ]}
+                  actions={
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewInvoice(inv)}
+                        className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-slate-200 border border-slate-700 rounded cursor-pointer"
+                      >
+                        Receipt
+                      </button>
+                      {inv.status === 'pending' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInvoiceStatusTarget({ invoice: inv, nextStatus: 'recorded_paid' });
+                            setInvoiceStatusReason('');
+                          }}
+                          className="min-h-[44px] px-3 py-1.5 text-xs font-semibold text-[#060D1A] bg-emerald-400 rounded cursor-pointer"
+                        >
+                          Mark Paid
+                        </button>
+                      )}
+                    </>
+                  }
+                />
+              ))}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#081221] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Invoice #</th>
+                    <th className="px-4 py-3 font-medium">Organisation</th>
+                    <th className="px-4 py-3 font-medium">Plan & Period</th>
+                    <th className="px-4 py-3 font-medium">Amount</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80">
+                  {billingData.invoices.map((inv) => (
+                    <tr key={inv.id} className="hover:bg-[#102038]/50">
+                      <td className="px-4 py-3 font-mono font-semibold text-amber-300">
+                        {inv.invoiceNumber}
+                        <div className="text-[11px] text-slate-400 font-normal">
+                          Issued {inv.issuedDate}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-white">
+                        {inv.organisationName || `Org #${inv.organisationId}`}
+                      </td>
+                      <td className="px-4 py-3 text-slate-300">
+                        <span className="capitalize">{inv.planCode}</span> ({inv.billingCycle})
+                        <div className="text-[11px] font-mono text-slate-400">
+                          {inv.periodStart} → {inv.periodEnd}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono font-semibold text-white">
+                        {formatCentsUsd(inv.amountCents)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <StatusLabel
+                          tone={subscriptionTone(inv.status)}
+                          label={inv.status.replace('_', ' ')}
+                        />
+                        {inv.paidDate && (
+                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                            Paid {inv.paidDate}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewInvoice(inv)}
+                          className="px-2.5 py-1.5 text-[11px] font-medium text-slate-200 border border-slate-700 hover:bg-white/5 rounded cursor-pointer"
+                        >
+                          Receipt
+                        </button>
+                        {inv.status === 'pending' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInvoiceStatusTarget({ invoice: inv, nextStatus: 'recorded_paid' });
+                              setInvoiceStatusReason('');
+                            }}
+                            className="px-2.5 py-1.5 text-[11px] font-semibold text-[#060D1A] bg-emerald-400 hover:bg-emerald-300 rounded cursor-pointer"
+                          >
+                            Mark Paid
+                          </button>
+                        )}
+                        {inv.status !== 'void' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInvoiceStatusTarget({ invoice: inv, nextStatus: 'void' });
+                              setInvoiceStatusReason('');
+                            }}
+                            className="px-2.5 py-1.5 text-[11px] font-medium text-rose-300 border border-rose-500/40 hover:bg-rose-500/10 rounded cursor-pointer"
+                          >
+                            Void
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Edit Tenant Subscription & Quota Overrides Modal */}
+      {editTenant && (
+        <ResponsiveModal
+          dark
+          onClose={() => setEditTenant(null)}
+          title={`Manage Subscription — ${editTenant.organisationName}`}
+          subtitle="Non-destructive downgrades automatically start a 7-day grace period if usage exceeds new limits."
+          maxWidthClass="sm:max-w-2xl"
+        >
+          <form onSubmit={handleSaveSubscription} className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Plan Tier</label>
+                <select
+                  value={subForm.planCode}
+                  onChange={(e) =>
+                    setSubForm((f) => ({
+                      ...f,
+                      planCode: e.target.value as 'starter' | 'professional' | 'enterprise',
+                    }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                >
+                  {SUBSCRIPTION_PLANS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Status</label>
+                <select
+                  value={subForm.status}
+                  onChange={(e) =>
+                    setSubForm((f) => ({
+                      ...f,
+                      status: e.target.value as SubscriptionStatusType,
+                    }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                >
+                  {SUBSCRIPTION_STATUSES.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Billing Cycle</label>
+                <select
+                  value={subForm.billingCycle}
+                  onChange={(e) =>
+                    setSubForm((f) => ({
+                      ...f,
+                      billingCycle: e.target.value as BillingCycleType,
+                    }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                >
+                  {BILLING_CYCLES.map((b) => (
+                    <option key={b.value} value={b.value}>
+                      {b.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Trial Ends (ISO Date)</label>
+                <input
+                  type="date"
+                  value={subForm.trialEndsAt}
+                  onChange={(e) => setSubForm((f) => ({ ...f, trialEndsAt: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Period End (ISO Date)</label>
+                <input
+                  type="date"
+                  value={subForm.currentPeriodEnd}
+                  onChange={(e) =>
+                    setSubForm((f) => ({ ...f, currentPeriodEnd: e.target.value }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Grace Ends (ISO Date)</label>
+                <input
+                  type="date"
+                  value={subForm.graceEndsAt}
+                  onChange={(e) => setSubForm((f) => ({ ...f, graceEndsAt: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Max Users Override</label>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Plan default"
+                  value={subForm.customMaxUsers}
+                  onChange={(e) => setSubForm((f) => ({ ...f, customMaxUsers: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Max Assets Override</label>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Plan default"
+                  value={subForm.customMaxAssets}
+                  onChange={(e) => setSubForm((f) => ({ ...f, customMaxAssets: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Max Branches Override</label>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Plan default"
+                  value={subForm.customMaxBranches}
+                  onChange={(e) =>
+                    setSubForm((f) => ({ ...f, customMaxBranches: e.target.value }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Storage Override (MB)</label>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Plan default"
+                  value={subForm.customMaxStorageMb}
+                  onChange={(e) =>
+                    setSubForm((f) => ({ ...f, customMaxStorageMb: e.target.value }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-amber-300 mb-1">
+                Mandatory Audit Justification * (min 5 characters)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={5}
+                maxLength={300}
+                value={subForm.reason}
+                onChange={(e) => setSubForm((f) => ({ ...f, reason: e.target.value }))}
+                placeholder="e.g., Approved annual enterprise contract INV-2026-0001"
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-amber-500/40 rounded-md px-3 py-2 text-white"
+              />
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditTenant(null)}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-medium text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingSub || subForm.reason.trim().length < 5}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-amber-400 hover:bg-amber-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
+              >
+                {savingSub ? 'Saving…' : 'Apply Subscription Change'}
+              </button>
+            </div>
+          </form>
+        </ResponsiveModal>
+      )}
+
+      {/* Resolve Upgrade Request Modal */}
+      {resolveTarget && (
+        <ResponsiveModal
+          dark
+          onClose={() => setResolveTarget(null)}
+          title={`${resolveTarget.decision === 'approved' ? 'Approve' : 'Decline'} Upgrade Request`}
+          subtitle={`${resolveTarget.req.organisationName || 'Organisation'}: ${resolveTarget.req.currentPlanCode} → ${resolveTarget.req.requestedPlanCode}`}
+        >
+          <form onSubmit={handleResolveSubmit} className="space-y-4 text-xs">
+            <div className="bg-[#081221] border border-slate-800 rounded-md p-3 text-slate-300">
+              {resolveTarget.decision === 'approved'
+                ? 'Approving activates the requested tier immediately, clears any active grace period, and notifies Organisation Administrators.'
+                : 'Declining keeps the current plan unchanged and sends your written explanation to Organisation Administrators.'}
+            </div>
+            <div>
+              <label className="block font-medium text-amber-300 mb-1">
+                Written Decision Reason * (min 5 characters)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={5}
+                maxLength={300}
+                value={resolveReason}
+                onChange={(e) => setResolveReason(e.target.value)}
+                placeholder="e.g., Bank transfer verified by finance team; tier upgraded."
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-amber-500/40 rounded-md px-3 py-2 text-white"
+              />
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResolveTarget(null)}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={resolvingReq || resolveReason.trim().length < 5}
+                className={`min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold rounded-md disabled:opacity-40 cursor-pointer ${
+                  resolveTarget.decision === 'approved'
+                    ? 'bg-emerald-400 text-[#060D1A]'
+                    : 'bg-rose-600 text-white'
+                }`}
+              >
+                {resolvingReq
+                  ? 'Processing…'
+                  : resolveTarget.decision === 'approved'
+                  ? 'Confirm Approval'
+                  : 'Confirm Decline'}
+              </button>
+            </div>
+          </form>
+        </ResponsiveModal>
+      )}
+
+      {/* Record Manual Invoice Modal (Zero Card / Gateway Inputs) */}
+      {invoiceModalOpen && (
+        <ResponsiveModal
+          dark
+          onClose={() => setInvoiceModalOpen(false)}
+          title="Record Manual / Offline Invoice"
+          subtitle="Logs a sequential INV-YYYY-XXXX ledger record without online payment gateways."
+          maxWidthClass="sm:max-w-xl"
+        >
+          <form onSubmit={handleCreateInvoiceSubmit} className="space-y-4 text-xs">
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">Organisation *</label>
+              <select
+                required
+                value={invoiceForm.organisationId}
+                onChange={(e) =>
+                  setInvoiceForm((f) => ({ ...f, organisationId: e.target.value }))
+                }
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+              >
+                {(billingData?.tenants || []).map((t) => (
+                  <option key={t.organisationId} value={String(t.organisationId)}>
+                    {t.organisationName} ({t.subscription.planCode})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Plan</label>
+                <select
+                  value={invoiceForm.planCode}
+                  onChange={(e) =>
+                    setInvoiceForm((f) => ({
+                      ...f,
+                      planCode: e.target.value as 'starter' | 'professional' | 'enterprise',
+                    }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                >
+                  {SUBSCRIPTION_PLANS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Cycle</label>
+                <select
+                  value={invoiceForm.billingCycle}
+                  onChange={(e) =>
+                    setInvoiceForm((f) => ({
+                      ...f,
+                      billingCycle: e.target.value as BillingCycleType,
+                    }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                >
+                  {BILLING_CYCLES.map((b) => (
+                    <option key={b.value} value={b.value}>
+                      {b.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Amount (USD)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  required
+                  value={invoiceForm.amountUsd}
+                  onChange={(e) => setInvoiceForm((f) => ({ ...f, amountUsd: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Period Start *</label>
+                <input
+                  type="date"
+                  required
+                  value={invoiceForm.periodStart}
+                  onChange={(e) => setInvoiceForm((f) => ({ ...f, periodStart: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Period End *</label>
+                <input
+                  type="date"
+                  required
+                  value={invoiceForm.periodEnd}
+                  onChange={(e) => setInvoiceForm((f) => ({ ...f, periodEnd: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Invoice Status</label>
+                <select
+                  value={invoiceForm.status}
+                  onChange={(e) =>
+                    setInvoiceForm((f) => ({
+                      ...f,
+                      status: e.target.value as InvoiceStatusType,
+                    }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                >
+                  {INVOICE_STATUSES.map((st) => (
+                    <option key={st.value} value={st.value}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                Offline Settlement Reference / Note
+              </label>
+              <input
+                type="text"
+                maxLength={240}
+                value={invoiceForm.paymentMethodNote}
+                onChange={(e) =>
+                  setInvoiceForm((f) => ({ ...f, paymentMethodNote: e.target.value }))
+                }
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">Ledger Notes</label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                value={invoiceForm.notes}
+                onChange={(e) => setInvoiceForm((f) => ({ ...f, notes: e.target.value }))}
+                placeholder="Optional internal reconciliation note or PO reference."
+                className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+              />
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setInvoiceModalOpen(false)}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingInvoice}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-amber-400 hover:bg-amber-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
+              >
+                {creatingInvoice ? 'Recording…' : 'Record Manual Invoice'}
+              </button>
+            </div>
+          </form>
+        </ResponsiveModal>
+      )}
+
+      {/* Update Manual Invoice Status Modal */}
+      {invoiceStatusTarget && (
+        <ResponsiveModal
+          dark
+          onClose={() => setInvoiceStatusTarget(null)}
+          title={`Update Invoice ${invoiceStatusTarget.invoice.invoiceNumber}`}
+          subtitle={`Change status to "${invoiceStatusTarget.nextStatus.replace('_', ' ')}"`}
+        >
+          <form onSubmit={handleUpdateInvoiceSubmit} className="space-y-4 text-xs">
+            <div>
+              <label className="block font-medium text-amber-300 mb-1">
+                Audit Justification * (min 5 characters)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={5}
+                maxLength={300}
+                value={invoiceStatusReason}
+                onChange={(e) => setInvoiceStatusReason(e.target.value)}
+                placeholder="e.g., Confirmed manual EFT settlement reference EFT-8821"
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-amber-500/40 rounded-md px-3 py-2 text-white"
+              />
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setInvoiceStatusTarget(null)}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={updatingInvoice || invoiceStatusReason.trim().length < 5}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-amber-400 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
+              >
+                {updatingInvoice ? 'Updating…' : 'Confirm Status Update'}
+              </button>
+            </div>
+          </form>
+        </ResponsiveModal>
+      )}
+
+      {/* Print-Ready Manual Invoice Receipt Modal */}
+      {previewInvoice && (
+        <ResponsiveModal
+          dark
+          onClose={() => setPreviewInvoice(null)}
+          title={`Invoice ${previewInvoice.invoiceNumber}`}
+          subtitle="MANUALLY RECORDED — NO ONLINE PAYMENT"
+        >
+          <div className="space-y-4 text-xs">
+            <div className="border border-amber-400/50 bg-amber-500/10 text-amber-200 rounded-md px-3 py-2 text-center font-bold uppercase tracking-wide">
+              MANUALLY RECORDED — NO ONLINE PAYMENT
+            </div>
+            <div className="bg-[#081221] border border-slate-800 rounded-md p-4 space-y-2.5">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Organisation</span>
+                <span className="font-semibold text-white">
+                  {previewInvoice.organisationName || `Org #${previewInvoice.organisationId}`}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Plan & Cycle</span>
+                <span className="capitalize text-cyan-300 font-semibold">
+                  {previewInvoice.planCode} ({previewInvoice.billingCycle})
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Service Period</span>
+                <span className="font-mono text-white">
+                  {previewInvoice.periodStart} → {previewInvoice.periodEnd}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Amount</span>
+                <span className="font-mono font-bold text-white">
+                  {formatCentsUsd(previewInvoice.amountCents)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Status</span>
+                <span className="uppercase font-semibold text-white">
+                  {previewInvoice.status.replace('_', ' ')}
+                </span>
+              </div>
+              <div className="pt-2 border-t border-slate-800 text-slate-300">
+                <div>{previewInvoice.paymentMethodNote}</div>
+                {previewInvoice.notes && (
+                  <div className="text-slate-400 mt-1">{previewInvoice.notes}</div>
+                )}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPreviewInvoice(null)}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-amber-400 text-[#060D1A] rounded-md cursor-pointer"
+              >
+                Print Receipt
+              </button>
+            </div>
+          </div>
+        </ResponsiveModal>
+      )}
     </div>
   );
 };
@@ -1414,15 +2768,15 @@ export const UsersAccessSection: React.FC<{
         ))}
       </div>
 
-      <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[220px] max-w-sm">
+      <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="relative flex-1 min-w-0 md:max-w-sm">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search name, email, or organisation…"
-            className="w-full bg-[#060D1A] border border-slate-700 rounded-md pl-9 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
+            className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md pl-9 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
           />
         </div>
 
@@ -1437,7 +2791,7 @@ export const UsersAccessSection: React.FC<{
               key={btn.id}
               type="button"
               onClick={() => setFilter(btn.id as typeof filter)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer transition-colors ${
+              className={`min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer transition-colors ${
                 filter === btn.id
                   ? 'bg-teal-500/15 text-teal-300 border-teal-500/40'
                   : 'bg-[#081221] text-slate-400 border-slate-800 hover:text-white'
@@ -1450,7 +2804,55 @@ export const UsersAccessSection: React.FC<{
       </div>
 
       <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile stacked user account cards */}
+        <div className="md:hidden divide-y divide-slate-800/80">
+          {filteredUsers.map((u) => {
+            const isSelf = u.id === currentUserId;
+            return (
+              <MobileRecordCard
+                key={u.id}
+                dark
+                code={u.email}
+                title={u.fullName || u.email}
+                subtitle={isSelf ? 'Current Owner Session' : undefined}
+                badge={
+                  u.isPlatformSuperAdmin ? (
+                    <StatusLabel tone="teal" label="Sole Owner" icon="ok" />
+                  ) : (
+                    <StatusLabel tone="slate" label="Tenant User" />
+                  )
+                }
+                summaryFields={[
+                  {
+                    label: 'Memberships',
+                    value:
+                      u.memberships.length === 0
+                        ? 'None'
+                        : u.memberships
+                            .map((m) => `${m.organisationName} (${getRoleLabel(m.role)})`)
+                            .join(', '),
+                  },
+                  { label: 'Registered', value: formatDateTime(u.createdAt) },
+                ]}
+                actions={
+                  u.isPlatformSuperAdmin ? (
+                    <span className="text-[11px] text-slate-400 font-mono">Protected sole owner</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openTransferModal(u)}
+                      className="min-h-[44px] px-3 py-1.5 text-xs font-semibold text-amber-300 border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 rounded cursor-pointer"
+                    >
+                      Transfer Ownership…
+                    </button>
+                  )
+                }
+              />
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#081221] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
               <tr>
@@ -1525,119 +2927,97 @@ export const UsersAccessSection: React.FC<{
               })}
             </tbody>
           </table>
-          {filteredUsers.length === 0 && <EmptyStateRow message="No matching user accounts." />}
         </div>
+        {filteredUsers.length === 0 && <EmptyStateRow message="No matching user accounts." />}
       </div>
 
       {/* Atomic Ownership Handover Modal */}
       {transferTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#0C182B] border border-amber-500/40 rounded-lg max-w-lg w-full overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-slate-800 flex items-start justify-between gap-3 bg-[#081221]">
-              <div className="flex items-start gap-3">
-                <BackButton
-                  variant="dark"
-                  onClick={() => setTransferTarget(null)}
-                  label="Back"
-                  destinationHint="Platform Users"
-                />
-                <div>
-                  <h3 className="text-sm font-bold text-white font-display">
-                    Atomic Platform Ownership Handover
-                  </h3>
-                  <p className="text-[11px] text-amber-300 mt-0.5">
-                    Sole Platform Super Administrator authority will immediately transfer.
-                  </p>
-                </div>
-              </div>
+        <ResponsiveModal
+          dark
+          onClose={() => setTransferTarget(null)}
+          title="Atomic Platform Ownership Handover"
+          subtitle="Sole Platform Super Administrator authority will immediately transfer."
+          maxWidthClass="sm:max-w-lg"
+        >
+          <form onSubmit={handleTransferSubmit} className="space-y-4 text-xs">
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-md p-3.5 text-amber-200 leading-relaxed">
+              You are transferring sole Platform Super Administrator ownership to{' '}
+              <strong className="text-white">
+                {transferTarget.fullName || transferTarget.email}
+              </strong>{' '}
+              (<span className="font-mono">{transferTarget.email}</span>). Upon completion, your
+              account will immediately lose Platform Command Centre access while remaining intact
+              for any organisation memberships.
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                Confirm Successor Email Address
+              </label>
+              <input
+                type="email"
+                required
+                value={confirmEmail}
+                onChange={(e) => setConfirmEmail(e.target.value)}
+                placeholder={transferTarget.email}
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                Type <span className="font-mono text-amber-300">TRANSFER PLATFORM OWNERSHIP</span> to confirm
+              </label>
+              <input
+                type="text"
+                required
+                value={confirmPhrase}
+                onChange={(e) => setConfirmPhrase(e.target.value)}
+                placeholder="TRANSFER PLATFORM OWNERSHIP"
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                Audit Justification (min 8 characters)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={8}
+                maxLength={300}
+                value={transferReason}
+                onChange={(e) => setTransferReason(e.target.value)}
+                placeholder="e.g. Executive handover to incoming platform custodian"
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="sticky bottom-0 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-[#081221] border-t border-slate-800 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setTransferTarget(null)}
-                className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-xs font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  transferring ||
+                  confirmPhrase.trim() !== 'TRANSFER PLATFORM OWNERSHIP' ||
+                  confirmEmail.trim().toLowerCase() !== transferTarget.email.toLowerCase() ||
+                  transferReason.trim().length < 8
+                }
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
+              >
+                {transferring ? 'Transferring…' : 'Execute Atomic Handover'}
               </button>
             </div>
-
-            <form onSubmit={handleTransferSubmit} className="p-6 space-y-4 text-xs">
-              <div className="bg-amber-500/10 border border-amber-500/30 rounded-md p-3.5 text-amber-200 leading-relaxed">
-                You are transferring sole Platform Super Administrator ownership to{' '}
-                <strong className="text-white">
-                  {transferTarget.fullName || transferTarget.email}
-                </strong>{' '}
-                (<span className="font-mono">{transferTarget.email}</span>). Upon completion, your
-                account will immediately lose Platform Command Centre access while remaining intact
-                for any organisation memberships.
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-300 mb-1">
-                  Confirm Successor Email Address
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={confirmEmail}
-                  onChange={(e) => setConfirmEmail(e.target.value)}
-                  placeholder={transferTarget.email}
-                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-300 mb-1">
-                  Type <span className="font-mono text-amber-300">TRANSFER PLATFORM OWNERSHIP</span> to confirm
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={confirmPhrase}
-                  onChange={(e) => setConfirmPhrase(e.target.value)}
-                  placeholder="TRANSFER PLATFORM OWNERSHIP"
-                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-300 mb-1">
-                  Audit Justification (min 8 characters)
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={8}
-                  maxLength={300}
-                  value={transferReason}
-                  onChange={(e) => setTransferReason(e.target.value)}
-                  placeholder="e.g. Executive handover to incoming platform custodian"
-                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setTransferTarget(null)}
-                  className="px-4 py-2 text-xs font-medium text-slate-300 border border-slate-700 rounded-md hover:bg-slate-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    transferring ||
-                    confirmPhrase.trim() !== 'TRANSFER PLATFORM OWNERSHIP' ||
-                    confirmEmail.trim().toLowerCase() !== transferTarget.email.toLowerCase() ||
-                    transferReason.trim().length < 8
-                  }
-                  className="px-4 py-2 text-xs font-semibold bg-amber-400 hover:bg-amber-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
-                >
-                  {transferring ? 'Transferring…' : 'Execute Atomic Handover'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+          </form>
+        </ResponsiveModal>
       )}
     </div>
   );
@@ -1735,7 +3115,37 @@ export const SecurityAuditSection: React.FC<{
               {data.orgSecurityPosture.length} tenants audited
             </span>
           </div>
-          <div className="overflow-x-auto">
+          {/* Mobile stacked org security cards */}
+          <div className="md:hidden divide-y divide-slate-800/80">
+            {data.orgSecurityPosture.map((org) => (
+              <MobileRecordCard
+                key={org.organisationId}
+                dark
+                title={org.organisationName}
+                badge={
+                  org.flags.length === 0 ? (
+                    <StatusLabel tone="emerald" label="Clear" icon="ok" />
+                  ) : (
+                    <StatusLabel tone="amber" label={`${org.flags.length} flag(s)`} icon="warn" />
+                  )
+                }
+                summaryFields={[
+                  {
+                    label: 'Admins / Active / Invited',
+                    value: `${org.adminCount} / ${org.activeMembers} / ${org.invitedMembers}`,
+                  },
+                  { label: 'Last Audit Event', value: formatDateTime(org.lastAuditAt) },
+                ]}
+                detailFields={
+                  org.flags.length > 0
+                    ? [{ label: 'Signals', value: org.flags.join(' · ') }]
+                    : []
+                }
+              />
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#081221] border-b border-slate-800 text-[11px] text-slate-400">
                 <tr>
@@ -1774,10 +3184,10 @@ export const SecurityAuditSection: React.FC<{
                 ))}
               </tbody>
             </table>
-            {data.orgSecurityPosture.length === 0 && (
-              <EmptyStateRow message="No organisations found." />
-            )}
           </div>
+          {data.orgSecurityPosture.length === 0 && (
+            <EmptyStateRow message="No organisations found." />
+          )}
         </div>
 
         <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden flex flex-col">
@@ -1817,37 +3227,61 @@ export const SecurityAuditSection: React.FC<{
 
       {/* Audit Stream */}
       <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-white">Privileged & Cross-Tenant Audit Ledger</h3>
             <p className="text-[11px] text-slate-400">
               Immutable trail of platform governance mutations and tenant operational events.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="relative min-w-0">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={auditQuery}
                 onChange={(e) => setAuditQuery(e.target.value)}
                 placeholder="Filter action, actor, org…"
-                className="bg-[#060D1A] border border-slate-700 rounded pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
               />
             </div>
-            <select
-              value={scopeFilter}
-              onChange={(e) => setScopeFilter(e.target.value as typeof scopeFilter)}
-              className="bg-[#060D1A] border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-teal-400"
+            <MobileFilterSheet
+              dark
+              title="Filter Audit Stream"
+              activeFilterCount={scopeFilter !== 'all' ? 1 : 0}
+              onReset={() => setScopeFilter('all')}
             >
-              <option value="all">All events</option>
-              <option value="platform">Platform privileged only</option>
-              <option value="tenant">Tenant activity only</option>
-            </select>
+              <select
+                value={scopeFilter}
+                onChange={(e) => setScopeFilter(e.target.value as typeof scopeFilter)}
+                className="bg-[#060D1A] border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-teal-400"
+              >
+                <option value="all">All events</option>
+                <option value="platform">Platform privileged only</option>
+                <option value="tenant">Tenant activity only</option>
+              </select>
+            </MobileFilterSheet>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile stacked audit cards */}
+        <div className="md:hidden divide-y divide-slate-800/80">
+          {filteredLogs.map((log) => (
+            <MobileRecordCard
+              key={log.id}
+              dark
+              code={formatDateTime(log.createdAt)}
+              title={log.action}
+              subtitle={log.summary}
+              summaryFields={[
+                { label: 'Scope', value: log.organisationName || 'Platform Global' },
+                { label: 'Actor', value: log.actorEmail || 'System' },
+              ]}
+            />
+          ))}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#081221] border-b border-slate-800 text-[11px] text-slate-400">
               <tr>
@@ -1878,8 +3312,8 @@ export const SecurityAuditSection: React.FC<{
               ))}
             </tbody>
           </table>
-          {filteredLogs.length === 0 && <EmptyStateRow message="No matching audit events." />}
         </div>
+        {filteredLogs.length === 0 && <EmptyStateRow message="No matching audit events." />}
       </div>
     </div>
   );
@@ -1912,25 +3346,48 @@ export const PlatformAuditLogsSection: React.FC<{
 
   return (
     <div className="space-y-4">
-      <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs font-semibold text-white">
-          <FileText className="w-4 h-4 text-teal-400" />
+          <FileText className="w-4 h-4 text-teal-400 shrink-0" />
           <span>Platform Console Audit Trail</span>
         </div>
-        <div className="relative min-w-[240px]">
+        <div className="relative min-w-0 sm:min-w-[240px]">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter action, actor, or reason…"
-            className="w-full bg-[#060D1A] border border-slate-700 rounded-md pl-9 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
+            className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md pl-9 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
           />
         </div>
       </div>
 
       <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile stacked platform audit cards */}
+        <div className="md:hidden divide-y divide-slate-800/80">
+          {filtered.map((log) => (
+            <MobileRecordCard
+              key={log.id}
+              dark
+              code={formatDateTime(log.createdAt)}
+              title={log.action}
+              subtitle={log.summary}
+              summaryFields={[
+                { label: 'Actor', value: log.actorEmail || 'system' },
+                {
+                  label: 'Target',
+                  value: `${log.targetEntityType} #${log.targetEntityId || '—'}${
+                    log.targetOrganisationId != null ? ` (Org #${log.targetOrganisationId})` : ''
+                  }`,
+                },
+              ]}
+              detailFields={log.reason ? [{ label: 'Reason', value: log.reason }] : []}
+            />
+          ))}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#081221] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
               <tr>
@@ -1969,10 +3426,10 @@ export const PlatformAuditLogsSection: React.FC<{
               ))}
             </tbody>
           </table>
-          {filtered.length === 0 && (
-            <EmptyStateRow message="No platform audit log entries match the active query." />
-          )}
         </div>
+        {filtered.length === 0 && (
+          <EmptyStateRow message="No platform audit log entries match the active query." />
+        )}
       </div>
     </div>
   );

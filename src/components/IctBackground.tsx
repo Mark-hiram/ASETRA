@@ -165,9 +165,9 @@ export const IctBackground: React.FC<IctBackgroundProps> = ({
           </g>
         ))}
 
-        {/* Motion signal packets using transform + opacity only */}
+        {/* Motion signal packets using transform + opacity only (desktop only) */}
         {animateActive && (
-          <>
+          <g className="hidden md:inline">
             <motion.circle
               r="3"
               fill="#2dd4bf"
@@ -201,16 +201,16 @@ export const IctBackground: React.FC<IctBackgroundProps> = ({
                 ease: 'easeInOut',
               }}
             />
-          </>
+          </g>
         )}
       </svg>
 
-      {/* Low-opacity domain code traces (no secrets or tenant data) */}
-      <div className="absolute inset-0 font-mono text-[11px] tracking-tight text-teal-300/[0.08]">
+      {/* Low-opacity domain code traces (desktop only so mobile copy stays unobstructed) */}
+      <div className="hidden md:block absolute inset-0 font-mono text-[11px] tracking-tight text-teal-300/[0.08]">
         {DOMAIN_SNIPPETS.map((snippet, idx) => (
           <motion.div
             key={snippet.text}
-            className={`${snippet.desktopOnly ? 'hidden md:block' : 'block'} absolute whitespace-nowrap`}
+            className="block absolute whitespace-nowrap"
             style={{
               top: snippet.top,
               left: snippet.left,

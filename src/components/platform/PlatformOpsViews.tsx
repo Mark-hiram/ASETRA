@@ -5,6 +5,7 @@ import {
   Bell,
   CheckCircle2,
   Cpu,
+  CreditCard,
   Database,
   Globe,
   HardDrive,
@@ -24,6 +25,7 @@ import type {
   PlatformNotificationsPayload,
   PlatformOrganisationSummary,
 } from '../../types/client';
+import { MobileRecordCard } from '../MobilePrimitives';
 import {
   EmptyStateRow,
   StatusLabel,
@@ -51,6 +53,26 @@ export const InfrastructureSection: React.FC<{
 
   return (
     <div className="space-y-6">
+      {data.security?.revocationCheckWarningInProduction && (
+        <div
+          role="alert"
+          className="p-4 rounded-lg bg-amber-500/15 border border-amber-500/45 flex items-start gap-3 text-xs text-amber-100"
+        >
+          <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-semibold text-amber-200">
+              Production Security Warning: Token Revocation Check Disabled
+            </div>
+            <p className="mt-1 text-amber-100/90 leading-relaxed">
+              <code className="font-mono">FIREBASE_CHECK_REVOKED</code> is not set to{' '}
+              <code className="font-mono">&quot;true&quot;</code> in production. Set{' '}
+              <code className="font-mono">FIREBASE_CHECK_REVOKED=true</code> and verify Identity
+              Toolkit permissions.
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
@@ -128,7 +150,7 @@ export const InfrastructureSection: React.FC<{
             <button
               type="button"
               onClick={onRefresh}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-slate-300 border border-slate-700 rounded hover:text-white cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 border border-slate-700 rounded hover:text-white cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Probe
@@ -227,13 +249,16 @@ export const BackgroundJobsSection: React.FC<{
   jobs: BackgroundJobRecord[];
   webhookConfigured: boolean;
   runningJob: boolean;
-  onRunJob: (jobType: 'expiry_scan' | 'health_check', testWebhook: boolean) => Promise<void>;
+  onRunJob: (
+    jobType: 'expiry_scan' | 'health_check' | 'subscription_lifecycle',
+    testWebhook: boolean
+  ) => Promise<void>;
 }> = ({ jobs, webhookConfigured, runningJob, onRunJob }) => {
   const [dispatchWebhook, setDispatchWebhook] = useState(false);
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-5 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -246,13 +271,13 @@ export const BackgroundJobsSection: React.FC<{
             <Server className="w-5 h-5 text-teal-400 shrink-0" />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={dispatchWebhook}
                 disabled={!webhookConfigured}
                 onChange={(e) => setDispatchWebhook(e.target.checked)}
-                className="rounded border-slate-600 bg-[#060D1A]"
+                className="w-4 h-4 rounded border-slate-600 bg-[#060D1A]"
               />
               <span>{webhookConfigured ? 'Notify outbound webhook' : 'No webhook configured'}</span>
             </label>
@@ -260,7 +285,7 @@ export const BackgroundJobsSection: React.FC<{
               type="button"
               disabled={runningJob}
               onClick={() => onRunJob('expiry_scan', dispatchWebhook)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
             >
               <Play className="w-3.5 h-3.5" />
               {runningJob ? 'Executing…' : 'Execute Expiry Scan'}
@@ -284,10 +309,36 @@ export const BackgroundJobsSection: React.FC<{
               type="button"
               disabled={runningJob}
               onClick={() => onRunJob('health_check', dispatchWebhook)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#102038] hover:bg-slate-800 text-cyan-300 border border-cyan-500/40 rounded-md disabled:opacity-50 cursor-pointer"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#102038] hover:bg-slate-800 text-cyan-300 border border-cyan-500/40 rounded-md disabled:opacity-50 cursor-pointer"
             >
               <Play className="w-3.5 h-3.5" />
               {runningJob ? 'Running…' : 'Run Health Check'}
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-5 space-y-3 flex flex-col justify-between">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-white font-display">
+                Subscription Lifecycle &amp; Quotas
+              </h3>
+              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                Issues 7/3/1-day trial alerts, starts 7-day grace or read-only suspension when
+                periods lapse, and alerts org admins at 80% / 100% quota thresholds.
+              </p>
+            </div>
+            <CreditCard className="w-5 h-5 text-amber-400 shrink-0" />
+          </div>
+          <div className="flex items-center justify-end pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              disabled={runningJob}
+              onClick={() => onRunJob('subscription_lifecycle', false)}
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/40 rounded-md disabled:opacity-50 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5" />
+              {runningJob ? 'Checking…' : 'Run Subscription Lifecycle Check'}
             </button>
           </div>
         </div>
@@ -298,7 +349,35 @@ export const BackgroundJobsSection: React.FC<{
           <h3 className="text-sm font-semibold text-white">Background Job Execution Ledger</h3>
           <span className="text-xs font-mono tabular-nums text-slate-400">{jobs.length} runs</span>
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile stacked job cards */}
+        <div className="md:hidden divide-y divide-slate-800/80">
+          {jobs.map((job) => (
+            <MobileRecordCard
+              key={job.id}
+              dark
+              code={formatDateTime(job.createdAt)}
+              title={job.jobType}
+              subtitle={job.summary}
+              badge={
+                job.status === 'failed' ? (
+                  <StatusLabel tone="rose" label="Failed" icon="bad" />
+                ) : job.status === 'warning' ? (
+                  <StatusLabel tone="amber" label="Warning" icon="warn" />
+                ) : (
+                  <StatusLabel tone="emerald" label="Completed" icon="ok" />
+                )
+              }
+              summaryFields={[
+                { label: 'Processed', value: job.itemsProcessed },
+                { label: 'Duration', value: `${job.durationMs} ms` },
+              ]}
+              detailFields={[{ label: 'Triggered By', value: job.triggeredByName }]}
+            />
+          ))}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#081221] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
               <tr>
@@ -335,10 +414,10 @@ export const BackgroundJobsSection: React.FC<{
               ))}
             </tbody>
           </table>
-          {jobs.length === 0 && (
-            <EmptyStateRow message="No background jobs recorded yet. Run a scan above to generate telemetry." />
-          )}
         </div>
+        {jobs.length === 0 && (
+          <EmptyStateRow message="No background jobs recorded yet. Run a scan above to generate telemetry." />
+        )}
       </div>
     </div>
   );
@@ -396,13 +475,13 @@ export const IntegrationsSection: React.FC<{
           <div className="text-[11px] font-mono text-slate-300 truncate">
             {data.webhook.configured ? data.webhook.url : 'No outbound webhook URL set'}
           </div>
-          <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <StatusLabel tone="teal" label="SSRF Guard Active" icon="ok" />
-            <div className="space-x-2">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={onNavigateSettings}
-                className="text-[11px] text-slate-300 hover:text-white underline cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 px-2 text-[11px] text-slate-300 hover:text-white underline cursor-pointer"
               >
                 Configure
               </button>
@@ -411,7 +490,7 @@ export const IntegrationsSection: React.FC<{
                   type="button"
                   disabled={testing}
                   onClick={handleTest}
-                  className="px-2.5 py-1 text-[11px] font-semibold bg-teal-500/15 text-teal-300 border border-teal-500/40 rounded hover:bg-teal-500/25 disabled:opacity-50 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-3 py-1.5 text-[11px] font-semibold bg-teal-500/15 text-teal-300 border border-teal-500/40 rounded hover:bg-teal-500/25 disabled:opacity-50 cursor-pointer"
                 >
                   {testing ? 'Sending…' : 'Dispatch Test'}
                 </button>
@@ -652,7 +731,7 @@ export const NotificationsSection: React.FC<{
             <button
               type="submit"
               disabled={sending}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               {sending ? 'Dispatching…' : 'Send Broadcast'}
@@ -702,7 +781,26 @@ export const NotificationsSection: React.FC<{
             {loading && !data ? 'Loading…' : `${data?.recentNotifications.length ?? 0} latest`}
           </span>
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile stacked notification cards */}
+        <div className="md:hidden divide-y divide-slate-800/80">
+          {data?.recentNotifications.map((n) => (
+            <MobileRecordCard
+              key={n.id}
+              dark
+              code={formatDateTime(n.createdAt)}
+              title={n.title}
+              subtitle={n.message}
+              badge={n.isRead ? <StatusLabel tone="slate" label="Read" /> : <StatusLabel tone="teal" label="Unread" />}
+              summaryFields={[
+                { label: 'Organisation', value: n.organisationName },
+                { label: 'Category', value: n.category },
+              ]}
+            />
+          ))}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#081221] border-b border-slate-800 text-[11px] text-slate-400">
               <tr>
@@ -740,10 +838,10 @@ export const NotificationsSection: React.FC<{
               ))}
             </tbody>
           </table>
-          {(!data || data.recentNotifications.length === 0) && (
-            <EmptyStateRow message="No cross-tenant notifications recorded yet." />
-          )}
         </div>
+        {(!data || data.recentNotifications.length === 0) && (
+          <EmptyStateRow message="No cross-tenant notifications recorded yet." />
+        )}
       </div>
     </div>
   );
@@ -892,7 +990,7 @@ export const GlobalConfigSection: React.FC<{
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
+          className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-teal-500 hover:bg-teal-400 text-[#060D1A] rounded-md disabled:opacity-50 cursor-pointer"
         >
           <CheckCircle2 className="w-3.5 h-3.5" />
           {saving ? 'Saving Configuration…' : 'Save Global Configuration'}

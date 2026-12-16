@@ -32,7 +32,7 @@ export const SignInView: React.FC<SignInViewProps> = ({
       <IctBackground variant="hero" />
 
       {/* Minimal Top Brand Bar */}
-      <header className="relative z-10 px-6 h-14 flex items-center justify-between max-w-6xl w-full mx-auto">
+      <header className="relative z-10 px-4 sm:px-6 h-14 pt-safe flex items-center justify-between max-w-6xl w-full mx-auto">
         <div className="flex items-center gap-2.5">
           <svg
             aria-hidden="true"
@@ -51,13 +51,13 @@ export const SignInView: React.FC<SignInViewProps> = ({
           <span className="text-sm font-bold tracking-wider font-display text-white">ASETRA</span>
         </div>
 
-        <span className="text-[11px] font-mono text-slate-400 hidden sm:inline">
+        <span className="text-[11px] font-mono text-slate-300 hidden sm:inline">
           Enterprise Asset Governance
         </span>
       </header>
 
       {/* Center Single-Viewport Welcome Sequence */}
-      <main className="relative z-10 flex-1 flex items-center justify-center px-6 py-4">
+      <main className="relative z-10 flex-1 flex items-center justify-center px-4 sm:px-6 py-4">
         <div className="max-w-xl w-full text-center flex flex-col items-center">
           {/* 1. Emblem */}
           <motion.div
@@ -85,7 +85,7 @@ export const SignInView: React.FC<SignInViewProps> = ({
           {/* 2. Welcome Heading */}
           <motion.h1
             {...reveal(0.08)}
-            className="mt-5 text-3xl sm:text-5xl font-bold tracking-tight font-display text-white [text-wrap:balance]"
+            className="mt-4 sm:mt-5 text-2xl sm:text-5xl font-bold tracking-tight font-display text-white [text-wrap:balance]"
           >
             Welcome to ASETRA
           </motion.h1>
@@ -93,7 +93,7 @@ export const SignInView: React.FC<SignInViewProps> = ({
           {/* 3. Motto */}
           <motion.p
             {...reveal(0.16)}
-            className="mt-2.5 text-sm sm:text-base font-medium text-teal-300 tracking-wide"
+            className="mt-2 sm:mt-2.5 text-sm sm:text-base font-medium text-teal-300 tracking-wide"
           >
             Every Asset. Every Location. Every Responsibility.
           </motion.p>
@@ -101,7 +101,7 @@ export const SignInView: React.FC<SignInViewProps> = ({
           {/* 4. Value Statement */}
           <motion.p
             {...reveal(0.24)}
-            className="mt-4 text-sm sm:text-base text-slate-300 leading-relaxed max-w-lg"
+            className="mt-3 sm:mt-4 text-sm sm:text-base text-slate-200 leading-relaxed max-w-lg"
           >
             Role-governed asset tracking, preventive maintenance, custody audits, and financial
             intelligence isolated for your institution.
@@ -121,7 +121,7 @@ export const SignInView: React.FC<SignInViewProps> = ({
             <motion.div
               {...reveal(0.28)}
               role="alert"
-              className="mt-4 w-full max-w-md px-3.5 py-2.5 bg-rose-500/15 border border-rose-400/40 rounded-md text-xs text-rose-200"
+              className="mt-4 w-full max-w-md px-3.5 py-2.5 bg-rose-500/15 border border-rose-400/40 rounded-md text-xs text-rose-100"
             >
               {authError}
             </motion.div>
@@ -130,12 +130,12 @@ export const SignInView: React.FC<SignInViewProps> = ({
           {/* 5. Primary & Secondary Actions */}
           <motion.div
             {...reveal(0.32)}
-            className="mt-7 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 w-full sm:w-auto"
+            className="mt-6 sm:mt-7 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 w-full sm:w-auto"
           >
             <button
               type="button"
               onClick={onSignIn}
-              className="inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-md bg-teal-500 hover:bg-teal-400 text-[#060D1A] text-sm font-semibold shadow-lg shadow-teal-950/40 transition-all duration-150 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#081221] cursor-pointer"
+              className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-md bg-teal-500 hover:bg-teal-400 text-[#060D1A] text-sm font-semibold shadow-lg shadow-teal-950/40 transition-all duration-150 sm:hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#081221] cursor-pointer"
             >
               <svg aria-hidden="true" className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
                 <path
@@ -150,7 +150,7 @@ export const SignInView: React.FC<SignInViewProps> = ({
             <button
               type="button"
               onClick={onRegisterOrganisation ?? onSignIn}
-              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-md bg-[#0F1E36]/80 hover:bg-[#172b4d] text-slate-100 border border-slate-600/80 hover:border-teal-400/60 text-sm font-medium transition-all duration-150 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#081221] cursor-pointer"
+              className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-md bg-[#0F1E36]/90 hover:bg-[#172b4d] text-slate-100 border border-slate-500 hover:border-teal-400/60 text-sm font-medium transition-all duration-150 sm:hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#081221] cursor-pointer"
             >
               <Building2 className="w-4 h-4 text-teal-300 shrink-0" />
               <span>Register your organisation</span>
@@ -160,11 +160,11 @@ export const SignInView: React.FC<SignInViewProps> = ({
       </main>
 
       {/* Compact Footer */}
-      <footer className="relative z-10 border-t border-white/10 px-6 py-3.5">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-400">
+      <footer className="relative z-10 border-t border-white/10 px-4 sm:px-6 py-3.5 pb-safe">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-300">
           <a
             href="mailto:support@asetra.app"
-            className="inline-flex items-center gap-1.5 font-mono text-slate-300 hover:text-teal-300 transition-colors focus-visible:outline-none focus-visible:underline"
+            className="inline-flex items-center gap-1.5 font-mono text-slate-200 hover:text-teal-300 transition-colors focus-visible:outline-none focus-visible:underline"
           >
             <Mail className="w-3.5 h-3.5 text-teal-400" />
             <span>support@asetra.app</span>

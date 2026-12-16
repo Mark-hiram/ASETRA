@@ -298,10 +298,7 @@ export const AccessRestrictedDark: React.FC = () => (
   <div className="min-h-screen bg-[#060D1A] text-slate-100 flex items-center justify-center p-6">
     <div className="bg-[#0C182B] border border-rose-500/30 rounded-lg p-7 max-w-md w-full text-center space-y-3">
       <ShieldAlert className="w-9 h-9 text-rose-400 mx-auto" />
-      <h2 className="text-base font-bold text-white font-display">Platform Access Restricted</h2>
-      <p className="text-xs text-slate-400 leading-relaxed">
-        Platform Super Administrator privileges are required to operate the ASETRA control plane.
-      </p>
+      <h2 className="text-base font-bold text-white font-display">Access denied</h2>
     </div>
   </div>
 );

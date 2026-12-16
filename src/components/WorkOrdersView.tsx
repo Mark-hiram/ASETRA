@@ -3,6 +3,7 @@ import { CheckCircle2, ClipboardCheck, Plus, Search, Wrench, X } from 'lucide-re
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { BackButton } from './BackButton';
+import { MobileFilterSheet, MobileRecordCard } from './MobilePrimitives';
 import {
   ASSET_CONDITIONS,
   TECHNICIAN_ALLOWED_WORK_ORDER_STATUSES,
@@ -350,7 +351,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
               if (!assetId && assetsList[0]) setAssetId(String(assetsList[0].asset.id));
               setShowCreateModal(true);
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Work Order</span>
@@ -359,41 +360,50 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
       </div>
 
       {/* Filters */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <div className="sm:col-span-2 relative">
+      <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4 flex flex-col md:flex-row md:items-center gap-3">
+        <div className="flex-1 relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
-            type="text"
+            type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search WO ID, title, asset, or technician…"
-            className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+            className="w-full min-h-[44px] sm:min-h-0 pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
           />
         </div>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+        <MobileFilterSheet
+          activeFilterCount={[statusFilter, priorityFilter].filter(Boolean).length}
+          onReset={() => {
+            setStatusFilter('');
+            setPriorityFilter('');
+          }}
+          title="Filter Work Orders"
         >
-          <option value="">All Statuses</option>
-          {WORK_ORDER_STATUSES.map((s) => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
-          ))}
-        </select>
-        <select
-          value={priorityFilter}
-          onChange={(e) => setPriorityFilter(e.target.value)}
-          className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
-        >
-          <option value="">All Priorities</option>
-          {WORK_ORDER_PRIORITIES.map((p) => (
-            <option key={p.value} value={p.value}>
-              {p.label}
-            </option>
-          ))}
-        </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+          >
+            <option value="">All Statuses</option>
+            {WORK_ORDER_STATUSES.map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <select
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+          >
+            <option value="">All Priorities</option>
+            {WORK_ORDER_PRIORITIES.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </MobileFilterSheet>
       </div>
 
       {error && (
@@ -419,91 +429,152 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-4 whitespace-nowrap">WO ID</th>
-                  <th className="py-2.5 px-4">Repair Task & Asset</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Priority</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Due Date</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Technician</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Total ({currency})</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {workOrders.map((row) => (
-                  <tr
-                    key={row.workOrder.id}
-                    onClick={() => openDetail(row.workOrder.id)}
-                    className="hover:bg-slate-50/90 cursor-pointer"
-                  >
-                    <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
-                      {row.workOrder.workOrderCode}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900">{row.workOrder.title}</div>
-                      <div className="text-[11px] text-slate-500">
-                        {row.assetCode} · {row.assetName}
-                        {row.faultCode ? ` · From ${row.faultCode}` : ''}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 capitalize whitespace-nowrap font-medium text-slate-700">
-                      {row.workOrder.priority}
-                    </td>
-                    <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
-                      <span className={row.isOverdue ? 'text-red-700 font-semibold' : 'text-slate-700'}>
-                        {row.workOrder.dueDate}
-                      </span>
-                      {row.isOverdue && (
-                        <div className="text-[11px] text-red-600 font-sans">Overdue</div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
-                      {row.workOrder.assignedTechnicianName || 'Unassigned'}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                      {Number(row.workOrder.totalCost).toLocaleString('en-US', {
-                        minimumFractionDigits: 2,
-                      })}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap capitalize">
-                      <span className={getWoStatusClass(row.workOrder.status, row.isOverdue)}>
-                        {row.workOrder.status.replace('_', ' ')}
-                      </span>
-                    </td>
-                    <td
-                      className="py-3 px-4 text-right whitespace-nowrap"
-                      onClick={(e) => e.stopPropagation()}
+          <>
+            {/* Mobile stacked cards */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {workOrders.map((row) => (
+                <MobileRecordCard
+                  key={row.workOrder.id}
+                  code={`${row.workOrder.workOrderCode} · ${row.assetCode}`}
+                  title={row.workOrder.title}
+                  subtitle={row.assetName}
+                  onTitleClick={() => openDetail(row.workOrder.id)}
+                  badge={
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded bg-slate-100 text-[11px] capitalize ${getWoStatusClass(
+                        row.workOrder.status,
+                        row.isOverdue
+                      )}`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => openDetail(row.workOrder.id)}
-                        className="px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
-                      >
-                        Manage
-                      </button>
-                    </td>
+                      {row.workOrder.status.replace('_', ' ')}
+                    </span>
+                  }
+                  summaryFields={[
+                    {
+                      label: 'Due Date',
+                      value: (
+                        <span className={row.isOverdue ? 'text-red-700 font-semibold' : ''}>
+                          {row.workOrder.dueDate}
+                          {row.isOverdue ? ' (Overdue)' : ''}
+                        </span>
+                      ),
+                    },
+                    {
+                      label: 'Technician',
+                      value: row.workOrder.assignedTechnicianName || 'Unassigned',
+                    },
+                  ]}
+                  detailFields={[
+                    { label: 'Priority', value: row.workOrder.priority },
+                    {
+                      label: `Total (${currency})`,
+                      value: Number(row.workOrder.totalCost).toLocaleString('en-US', {
+                        minimumFractionDigits: 2,
+                      }),
+                    },
+                    { label: 'Linked Fault', value: row.faultCode || 'None' },
+                  ]}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => openDetail(row.workOrder.id)}
+                      className="min-h-[44px] inline-flex items-center px-3 py-1.5 text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 rounded-md cursor-pointer"
+                    >
+                      Manage
+                    </button>
+                  }
+                />
+              ))}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-4 whitespace-nowrap">WO ID</th>
+                    <th className="py-2.5 px-4">Repair Task & Asset</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Priority</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Due Date</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Technician</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Total ({currency})</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {workOrders.map((row) => (
+                    <tr
+                      key={row.workOrder.id}
+                      onClick={() => openDetail(row.workOrder.id)}
+                      className="hover:bg-slate-50/90 cursor-pointer"
+                    >
+                      <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
+                        {row.workOrder.workOrderCode}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-900">{row.workOrder.title}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {row.assetCode} · {row.assetName}
+                          {row.faultCode ? ` · From ${row.faultCode}` : ''}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 capitalize whitespace-nowrap font-medium text-slate-700">
+                        {row.workOrder.priority}
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
+                        <span className={row.isOverdue ? 'text-red-700 font-semibold' : 'text-slate-700'}>
+                          {row.workOrder.dueDate}
+                        </span>
+                        {row.isOverdue && (
+                          <div className="text-[11px] text-red-600 font-sans">Overdue</div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                        {row.workOrder.assignedTechnicianName || 'Unassigned'}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                        {Number(row.workOrder.totalCost).toLocaleString('en-US', {
+                          minimumFractionDigits: 2,
+                        })}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap capitalize">
+                        <span className={getWoStatusClass(row.workOrder.status, row.isOverdue)}>
+                          {row.workOrder.status.replace('_', ' ')}
+                        </span>
+                      </td>
+                      <td
+                        className="py-3 px-4 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openDetail(row.workOrder.id)}
+                          className="px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                        >
+                          Manage
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
       {/* Create Work Order Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white border border-slate-200 rounded-lg max-w-xl w-full p-6 my-8">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-stretch sm:items-center justify-center sm:p-4 overflow-y-auto">
+          <div className="bg-white border border-slate-200 sm:rounded-lg max-w-xl w-full min-h-[100dvh] sm:min-h-0 sm:max-h-[92dvh] p-4 sm:p-6 pt-safe pb-safe overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
               <h2 className="text-base font-bold text-[#0F1E36]">Create Work Order</h2>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+                aria-label="Close modal"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -633,18 +704,18 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                 <span>Place asset status into "In Maintenance"</span>
               </label>
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-slate-200">
+              <div className="sticky bottom-0 bg-white flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 pb-safe border-t border-slate-200">
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
                 >
                   {submitting ? 'Creating…' : 'Create Work Order'}
                 </button>

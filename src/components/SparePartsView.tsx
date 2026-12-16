@@ -3,6 +3,7 @@ import { AlertTriangle, Boxes, History, Plus, Search, SlidersHorizontal, X } fro
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { BackButton } from './BackButton';
+import { MobileRecordCard, ResponsiveModal } from './MobilePrimitives';
 import { SPARE_PART_TX_TYPES, hasPermission } from '../shared/asetra';
 import type { SparePartRecord, SparePartTransactionRecord } from '../types/client';
 
@@ -234,7 +235,7 @@ export const SparePartsView: React.FC = () => {
               resetForm();
               setShowCreateModal(true);
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Spare Part</span>
@@ -320,62 +321,47 @@ export const SparePartsView: React.FC = () => {
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-4 whitespace-nowrap">Part Code</th>
-                  <th className="py-2.5 px-4">Part Name & Location</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Category / Supplier</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">On Hand</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Min Level</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Unit Cost ({currency})</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {parts.map((part) => {
-                  const isLow = part.quantityOnHand <= part.minimumStockLevel;
-                  return (
-                    <tr key={part.id} className="hover:bg-slate-50/80">
-                      <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
-                        {part.partCode}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900">{part.name}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {part.storageLocation || 'No bin assigned'}
-                          {part.description ? ` · ${part.description}` : ''}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
-                        <div>{part.category}</div>
-                        <div className="text-[11px] text-slate-500">{part.supplierName || '—'}</div>
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                        <span className={isLow ? 'text-red-700 font-bold' : 'text-slate-900 font-semibold'}>
-                          {part.quantityOnHand} {part.unit}
-                        </span>
-                        {isLow && (
-                          <div className="text-[10px] font-sans text-red-600 font-semibold">
-                            Low Stock
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                        {part.minimumStockLevel} {part.unit}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                        {Number(part.unitCost).toLocaleString('en-US', {
+          <>
+            <div className="md:hidden divide-y divide-slate-200">
+              {parts.map((part) => {
+                const isLow = part.quantityOnHand <= part.minimumStockLevel;
+                return (
+                  <MobileRecordCard
+                    key={part.id}
+                    code={part.partCode}
+                    title={part.name}
+                    subtitle={part.category}
+                    badge={
+                      <span
+                        className={`text-xs font-mono font-semibold ${
+                          isLow ? 'text-red-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {part.quantityOnHand} {part.unit}
+                        {isLow ? ' (Low)' : ''}
+                      </span>
+                    }
+                    summaryFields={[
+                      {
+                        label: `Unit Cost (${currency})`,
+                        value: Number(part.unitCost).toLocaleString('en-US', {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
-                        })}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                        }),
+                      },
+                      { label: 'Bin / Room', value: part.storageLocation || 'Unassigned' },
+                    ]}
+                    detailFields={[
+                      { label: 'Min Level', value: `${part.minimumStockLevel} ${part.unit}` },
+                      { label: 'Supplier', value: part.supplierName || '—' },
+                      { label: 'Notes', value: part.description || '—' },
+                    ]}
+                    actions={
+                      <>
                         <button
                           type="button"
                           onClick={() => openLedger(part)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded cursor-pointer"
+                          className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md cursor-pointer"
                         >
                           <History className="w-3.5 h-3.5" />
                           <span>Ledger</span>
@@ -390,9 +376,9 @@ export const SparePartsView: React.FC = () => {
                                 setTxQty('1');
                                 setTxNote('');
                               }}
-                              className="px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                              className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 rounded-md cursor-pointer"
                             >
-                              Adjust Stock
+                              Adjust
                             </button>
                             <button
                               type="button"
@@ -407,47 +393,138 @@ export const SparePartsView: React.FC = () => {
                                 setStorageLocation(part.storageLocation);
                                 setDescription(part.description);
                               }}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                              className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md cursor-pointer"
                             >
                               <SlidersHorizontal className="w-3 h-3" />
                               <span>Edit</span>
                             </button>
                           </>
                         )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </>
+                    }
+                  />
+                );
+              })}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-4 whitespace-nowrap">Part Code</th>
+                    <th className="py-2.5 px-4">Part Name & Location</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Category / Supplier</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">On Hand</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Min Level</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Unit Cost ({currency})</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {parts.map((part) => {
+                    const isLow = part.quantityOnHand <= part.minimumStockLevel;
+                    return (
+                      <tr key={part.id} className="hover:bg-slate-50/80">
+                        <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
+                          {part.partCode}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-slate-900">{part.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {part.storageLocation || 'No bin assigned'}
+                            {part.description ? ` · ${part.description}` : ''}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                          <div>{part.category}</div>
+                          <div className="text-[11px] text-slate-500">{part.supplierName || '—'}</div>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                          <span className={isLow ? 'text-red-700 font-bold' : 'text-slate-900 font-semibold'}>
+                            {part.quantityOnHand} {part.unit}
+                          </span>
+                          {isLow && (
+                            <div className="text-[10px] font-sans text-red-600 font-semibold">
+                              Low Stock
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                          {part.minimumStockLevel} {part.unit}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                          {Number(part.unitCost).toLocaleString('en-US', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openLedger(part)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded cursor-pointer"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                            <span>Ledger</span>
+                          </button>
+                          {canManageParts && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStockPart(part);
+                                  setTxType('received');
+                                  setTxQty('1');
+                                  setTxNote('');
+                                }}
+                                className="px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                              >
+                                Adjust Stock
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingPart(part);
+                                  setName(part.name);
+                                  setCategory(part.category);
+                                  setSupplierName(part.supplierName);
+                                  setUnit(part.unit);
+                                  setUnitCost(part.unitCost);
+                                  setMinimumStockLevel(String(part.minimumStockLevel));
+                                  setStorageLocation(part.storageLocation);
+                                  setDescription(part.description);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
       {/* Create / Edit Part Modal */}
       {(showCreateModal || editingPart) && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white border border-slate-200 rounded-lg max-w-xl w-full p-6 my-8">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-              <h2 className="text-base font-bold text-[#0F1E36]">
-                {editingPart ? `Edit Spare Part ${editingPart.partCode}` : 'Add Spare Part'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCreateModal(false);
-                  setEditingPart(null);
-                }}
-                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={editingPart ? handleEditMetadata : handleCreatePart}
-              className="mt-4 space-y-4"
-            >
+        <ResponsiveModal
+          onClose={() => {
+            setShowCreateModal(false);
+            setEditingPart(null);
+          }}
+          title={editingPart ? `Edit Spare Part ${editingPart.partCode}` : 'Add Spare Part'}
+          maxWidthClass="sm:max-w-xl"
+        >
+          <form
+            onSubmit={editingPart ? handleEditMetadata : handleCreatePart}
+            className="space-y-4"
+          >
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className={editingPart ? 'sm:col-span-3' : 'sm:col-span-2'}>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -581,51 +658,38 @@ export const SparePartsView: React.FC = () => {
                 </p>
               )}
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-slate-200">
+              <div className="sticky bottom-0 bg-white flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-slate-200 pb-safe">
                 <button
                   type="button"
                   onClick={() => {
                     setShowCreateModal(false);
                     setEditingPart(null);
                   }}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
                 >
                   {submitting ? 'Saving…' : editingPart ? 'Save Metadata' : 'Create Spare Part'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </ResponsiveModal>
       )}
 
       {/* Stock Adjustment Modal */}
       {stockPart && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-6">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <div>
-                <div className="text-xs font-mono text-teal-700 font-semibold">
-                  {stockPart.partCode}
-                </div>
-                <h2 className="text-base font-bold text-[#0F1E36]">Post Stock Movement</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setStockPart(null)}
-                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAdjustStock} className="mt-4 space-y-4">
+        <ResponsiveModal
+          onClose={() => setStockPart(null)}
+          title="Post Stock Movement"
+          subtitle={stockPart.partCode}
+          maxWidthClass="sm:max-w-md"
+        >
+          <form onSubmit={handleAdjustStock} className="space-y-4">
               <div className="bg-slate-50 border border-slate-200 rounded p-3 text-xs flex justify-between">
                 <span className="text-slate-600">{stockPart.name}</span>
                 <span className="font-mono font-semibold text-[#0F1E36]">
@@ -677,39 +741,38 @@ export const SparePartsView: React.FC = () => {
                 />
               </div>
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-slate-200">
+              <div className="sticky bottom-0 bg-white flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-slate-200 pb-safe">
                 <button
                   type="button"
                   onClick={() => setStockPart(null)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
                 >
                   {submitting ? 'Posting…' : 'Record Movement'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </ResponsiveModal>
       )}
 
       {/* Transaction Ledger Drawer */}
       {ledgerPart && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 flex justify-end">
-          <div className="bg-white w-full max-w-xl h-full overflow-y-auto border-l border-slate-200 p-6 space-y-5">
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-              <div className="flex items-start gap-3">
+          <div className="bg-white w-full max-w-xl h-full overflow-y-auto border-l border-slate-200 p-4 sm:p-6 pt-safe pb-safe space-y-5">
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
+              <div className="flex items-start gap-2.5 min-w-0">
                 <BackButton onClick={() => setLedgerPart(null)} label="Back" destinationHint="Spare Parts" />
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs font-mono font-semibold text-teal-700">
                     {ledgerPart.partCode}
                   </div>
-                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">{ledgerPart.name}</h2>
+                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5 break-words">{ledgerPart.name}</h2>
                   <p className="text-xs text-slate-500 mt-0.5 font-mono">
                     Current Stock: {ledgerPart.quantityOnHand} {ledgerPart.unit} · Min:{' '}
                     {ledgerPart.minimumStockLevel} {ledgerPart.unit}
@@ -719,7 +782,8 @@ export const SparePartsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setLedgerPart(null)}
-                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                aria-label="Close ledger drawer"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 shrink-0 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>

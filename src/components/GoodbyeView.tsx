@@ -21,12 +21,12 @@ export const GoodbyeView: React.FC<GoodbyeViewProps> = ({
       <IctBackground variant="hero" />
 
       {/* Header */}
-      <header className="relative z-10 border-b border-white/10">
-        <div className="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+      <header className="relative z-10 border-b border-white/10 pt-safe">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={onReturnToOverview}
-            className="text-lg font-bold tracking-tight text-white font-display cursor-pointer"
+            className="min-h-[44px] inline-flex items-center text-lg font-bold tracking-tight text-white font-display cursor-pointer"
           >
             ASETRA
           </button>
@@ -34,7 +34,7 @@ export const GoodbyeView: React.FC<GoodbyeViewProps> = ({
           <button
             type="button"
             onClick={onSignInAgain}
-            className="px-4 py-2 text-xs font-semibold text-[#060D1A] bg-teal-500 hover:bg-teal-400 rounded-md transition-colors cursor-pointer"
+            className="min-h-[44px] px-4 py-2 text-xs font-semibold text-[#060D1A] bg-teal-500 hover:bg-teal-400 rounded-md transition-colors cursor-pointer"
           >
             Sign in again
           </button>
@@ -42,24 +42,24 @@ export const GoodbyeView: React.FC<GoodbyeViewProps> = ({
       </header>
 
       {/* Main Goodbye Canvas — zero user or organisation data */}
-      <main className="relative z-10 flex-1 flex items-center justify-center px-6 py-10">
+      <main className="relative z-10 flex-1 flex items-center justify-center px-4 sm:px-6 py-6 sm:py-10">
         <motion.div
           initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.35 }}
           className="max-w-lg w-full bg-[#0C182B]/95 border border-slate-700/80 rounded-lg shadow-2xl overflow-hidden backdrop-blur-xs"
         >
-          <div className="bg-[#0F1E36] border-b border-slate-800 px-8 py-6">
+          <div className="bg-[#0F1E36] border-b border-slate-800 px-5 py-5 sm:px-8 sm:py-6">
             <div className="flex items-center gap-2 text-teal-300 text-xs font-medium">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>Session Closed Securely</span>
             </div>
-            <h1 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight font-display text-white">
+            <h1 className="mt-2 text-xl sm:text-3xl font-bold tracking-tight font-display text-white">
               Thank You for Using ASETRA
             </h1>
           </div>
 
-          <div className="p-8 space-y-6">
+          <div className="p-5 sm:p-8 space-y-5 sm:space-y-6">
             {sessionExpiredNotice && (
               <div
                 role="status"
@@ -69,7 +69,7 @@ export const GoodbyeView: React.FC<GoodbyeViewProps> = ({
               </div>
             )}
 
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+            <p className="text-sm sm:text-base text-slate-200 leading-relaxed">
               Your session has ended. Thank you for making asset accountability a priority. We look
               forward to welcoming you back.
             </p>
@@ -78,8 +78,8 @@ export const GoodbyeView: React.FC<GoodbyeViewProps> = ({
               <p className="text-xs font-semibold tracking-wide text-teal-300">
                 Every Asset. Every Location. Every Responsibility.
               </p>
-              <div className="mt-2 flex items-center gap-2 text-xs text-slate-400">
-                <Lock className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+              <div className="mt-2 flex items-start gap-2 text-xs text-slate-300">
+                <Lock className="w-3.5 h-3.5 text-teal-400 shrink-0 mt-0.5" />
                 <span>Authentication tokens and cached workspace records have been cleared.</span>
               </div>
             </div>
@@ -88,7 +88,7 @@ export const GoodbyeView: React.FC<GoodbyeViewProps> = ({
               <button
                 type="button"
                 onClick={onSignInAgain}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-teal-500 hover:bg-teal-400 text-[#060D1A] text-sm font-semibold rounded-md transition-colors cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-teal-500 hover:bg-teal-400 text-[#060D1A] text-sm font-semibold rounded-md transition-colors cursor-pointer"
               >
                 <span>Sign in again</span>
                 <ArrowRight className="w-4 h-4" />
@@ -96,7 +96,7 @@ export const GoodbyeView: React.FC<GoodbyeViewProps> = ({
               <button
                 type="button"
                 onClick={onReturnToOverview}
-                className="inline-flex items-center justify-center px-4 py-2.5 border border-slate-700 text-slate-200 hover:bg-white/5 text-sm font-medium rounded-md transition-colors cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center px-4 py-2.5 border border-slate-600 text-slate-100 hover:bg-white/5 text-sm font-medium rounded-md transition-colors cursor-pointer"
               >
                 Return to Welcome
               </button>
@@ -105,8 +105,8 @@ export const GoodbyeView: React.FC<GoodbyeViewProps> = ({
         </motion.div>
       </main>
 
-      <footer className="relative z-10 border-t border-white/10 py-4">
-        <div className="max-w-5xl mx-auto px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-400">
+      <footer className="relative z-10 border-t border-white/10 py-4 pb-safe">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-300 text-center sm:text-left">
           <span>ASETRA · Smart Asset Management, Maintenance & Accountability System</span>
           <span>Every Asset. Every Location. Every Responsibility.</span>
         </div>

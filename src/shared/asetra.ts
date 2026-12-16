@@ -1053,3 +1053,216 @@ export function evaluateAssetHealth(input: {
   };
 }
 
+export const MAX_INLINE_PHOTO_DATA_URL_LENGTH = 450_000;
+
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
+
+export function isInlineImageDataUrl(val: string): boolean {
+  const trimmed = (val || '').trim();
+  if (!trimmed || trimmed.length > MAX_INLINE_PHOTO_DATA_URL_LENGTH) return false;
+  return SAFE_RASTER_DATA_URL_RE.test(trimmed);
+}
+
+export function isSafeHttpUrl(val: string): boolean {
+  const trimmed = (val || '').trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeAssetPhotoValue(val: string): boolean {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return true;
+  return isInlineImageDataUrl(trimmed) || isSafeHttpUrl(trimmed);
+}
+
+export function extractQrVerifyToken(rawInput: string): string {
+  const trimmed = (rawInput || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      const parsed = new URL(trimmed);
+      const token = parsed.searchParams.get('verify');
+      if (token && token.trim()) {
+        return token.trim();
+      }
+    } catch {
+      // treat as raw code/token
+    }
+  }
+  return trimmed;
+}
+
+export const SUBSCRIPTION_STATUSES = [
+  { value: 'trial', label: 'Free Trial' },
+  { value: 'active', label: 'Active' },
+  { value: 'grace', label: 'Grace Period' },
+  { value: 'suspended', label: 'Suspended' },
+] as const;
+
+export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number]['value'];
+
+export const BILLING_CYCLES = [
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'annual', label: 'Annual' },
+] as const;
+
+export type BillingCycle = (typeof BILLING_CYCLES)[number]['value'];
+
+export const INVOICE_STATUSES = [
+  { value: 'pending', label: 'Pending' },
+  { value: 'recorded_paid', label: 'Recorded Paid (Manual)' },
+  { value: 'void', label: 'Void' },
+] as const;
+
+export type InvoiceStatus = (typeof INVOICE_STATUSES)[number]['value'];
+
+export const UPGRADE_REQUEST_STATUSES = [
+  { value: 'pending', label: 'Pending Review' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'declined', label: 'Declined' },
+  { value: 'cancelled', label: 'Cancelled' },
+] as const;
+
+export type UpgradeRequestStatus = (typeof UPGRADE_REQUEST_STATUSES)[number]['value'];
+
+export interface SubscriptionPlanFeatures {
+  offlineSync: boolean;
+  financialReports: boolean;
+  assetIntelligence: boolean;
+  customExports: boolean;
+  prioritySupport: boolean;
+}
+
+export interface SubscriptionPlanDefinition {
+  code: SubscriptionPlan;
+  label: string;
+  audience: string;
+  description: string;
+  monthlyPriceCents: number;
+  annualPriceCents: number;
+  currency: string;
+  maxUsers: number | null;
+  maxAssets: number | null;
+  maxBranches: number | null;
+  maxStorageBytes: number | null;
+  trialDays: number;
+  graceDays: number;
+  features: SubscriptionPlanFeatures;
+}
+
+export const SUBSCRIPTION_PLAN_CATALOG: Record<SubscriptionPlan, SubscriptionPlanDefinition> = {
+  starter: {
+    code: 'starter',
+    label: 'Starter',
+    audience: 'For single-site teams',
+    description: 'Core asset register, QR tagging, and role-based access for small organisations.',
+    monthlyPriceCents: 4900,
+    annualPriceCents: 49000,
+    currency: 'USD',
+    maxUsers: 10,
+    maxAssets: 500,
+    maxBranches: 1,
+    maxStorageBytes: 50 * 1024 * 1024, // 50 MB
+    trialDays: 14,
+    graceDays: 7,
+    features: {
+      offlineSync: true,
+      financialReports: false,
+      assetIntelligence: false,
+      customExports: true,
+      prioritySupport: false,
+    },
+  },
+  professional: {
+    code: 'professional',
+    label: 'Professional',
+    audience: 'For multi-branch operations',
+    description: 'Multi-branch structure, maintenance workflows, financial tracking, and audit campaigns.',
+    monthlyPriceCents: 14900,
+    annualPriceCents: 149000,
+    currency: 'USD',
+    maxUsers: 100,
+    maxAssets: 10000,
+    maxBranches: 15,
+    maxStorageBytes: 500 * 1024 * 1024, // 500 MB
+    trialDays: 14,
+    graceDays: 7,
+    features: {
+      offlineSync: true,
+      financialReports: true,
+      assetIntelligence: true,
+      customExports: true,
+      prioritySupport: false,
+    },
+  },
+  enterprise: {
+    code: 'enterprise',
+    label: 'Enterprise',
+    audience: 'For institutions & national networks',
+    description: 'Unlimited branches, assets, and users with institutional reporting and SLA governance.',
+    monthlyPriceCents: 39900,
+    annualPriceCents: 399000,
+    currency: 'USD',
+    maxUsers: null,
+    maxAssets: null,
+    maxBranches: null,
+    maxStorageBytes: 5 * 1024 * 1024 * 1024, // 5 GB
+    trialDays: 14,
+    graceDays: 7,
+    features: {
+      offlineSync: true,
+      financialReports: true,
+      assetIntelligence: true,
+      customExports: true,
+      prioritySupport: true,
+    },
+  },
+};
+
+export function getSubscriptionPlanDefinition(planCode?: string | null): SubscriptionPlanDefinition {
+  if (planCode === 'professional') return SUBSCRIPTION_PLAN_CATALOG.professional;
+  if (planCode === 'enterprise') return SUBSCRIPTION_PLAN_CATALOG.enterprise;
+  return SUBSCRIPTION_PLAN_CATALOG.starter;
+}
+
+export function estimateAttachmentBytes(value?: string | null): number {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return 0;
+  if (trimmed.startsWith('data:')) {
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx !== -1) {
+      const base64 = trimmed.slice(commaIdx + 1);
+      // Base64 encodes 3 bytes per 4 chars
+      const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+      return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+    }
+  }
+  return Buffer.byteLength ? Buffer.byteLength(trimmed, 'utf8') : trimmed.length;
+}
+
+export function formatStorageBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return 'Unlimited';
+  if (bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatCentsUsd(cents: number, currency = 'USD'): string {
+  const amount = (Number(cents) || 0) / 100;
+  return `${currency} ${amount.toLocaleString('en-US', {
+    minimumFractionDigits: amount % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+

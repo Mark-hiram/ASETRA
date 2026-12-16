@@ -12,10 +12,12 @@ import {
   departments,
   insurancePolicies,
   organisationMemberships,
+  organisationSubscriptions,
   organisations,
   platformAuditLogs,
   platformSettings,
   serviceContracts,
+  subscriptionHistory,
   suppliers,
   users,
   warranties,
@@ -492,12 +494,7 @@ export function getDesignatedBootstrapOwnerEmail(): string | null {
     .split(',')
     .map((e) => e.trim().toLowerCase())
     .find((e) => e.includes('@'));
-  if (primaryFromList) return primaryFromList;
-
-  const recoveryEmail = String(process.env.PLATFORM_RECOVERY_EMAIL || '')
-    .trim()
-    .toLowerCase();
-  return recoveryEmail.includes('@') ? recoveryEmail : null;
+  return primaryFromList || null;
 }
 
 export function getRecoveryConfigurationStatus() {
@@ -893,6 +890,7 @@ export async function upsertUserByUid(
   avatarUrl: string,
   options: {
     emailVerified?: boolean;
+    signInProvider?: string;
     organisationId?: number;
     skipInvitationLinking?: boolean;
   } = {}
@@ -904,8 +902,10 @@ export async function upsertUserByUid(
     }
 
     const bootstrapOwnerEmail = getDesignatedBootstrapOwnerEmail();
+    const isGoogleVerified =
+      options.emailVerified === true && options.signInProvider === 'google.com';
     const matchesBootstrapEmail =
-      options.emailVerified === true &&
+      isGoogleVerified &&
       bootstrapOwnerEmail !== null &&
       normalizedEmail === bootstrapOwnerEmail;
 
@@ -913,12 +913,15 @@ export async function upsertUserByUid(
     let newlyBootstrappedOwner = false;
     if (matchesBootstrapEmail) {
       const [existingSoleOwner] = await db
-        .select({ id: users.id, uid: users.uid })
+        .select({ id: users.id, uid: users.uid, email: users.email })
         .from(users)
         .where(eq(users.isPlatformSuperAdmin, true))
         .limit(1);
       // Only bootstrap if no sole Platform Super Administrator exists yet (never overwrite or duplicate an existing owner)
-      grantSoleOwner = !existingSoleOwner || existingSoleOwner.uid === uid;
+      grantSoleOwner =
+        !existingSoleOwner ||
+        (existingSoleOwner.uid === uid &&
+          existingSoleOwner.email.trim().toLowerCase() === normalizedEmail);
       newlyBootstrappedOwner = !existingSoleOwner;
     }
 
@@ -1242,6 +1245,31 @@ export async function createOrganisationWithAdmin(input: {
           },
         ]);
       }
+
+      const planCode = input.subscriptionPlan || 'starter';
+      const now = new Date();
+      const trialEndsAt = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+      await tx.insert(organisationSubscriptions).values({
+        organisationId: org.id,
+        planCode,
+        status: 'trial',
+        billingCycle: 'monthly',
+        trialEndsAt,
+        currentPeriodStart: now,
+        currentPeriodEnd: trialEndsAt,
+      });
+
+      await tx.insert(subscriptionHistory).values({
+        organisationId: org.id,
+        eventType: 'trial_started',
+        previousPlanCode: '',
+        newPlanCode: planCode,
+        previousStatus: '',
+        newStatus: 'trial',
+        reason: '14-day trial started upon organisation registration',
+        actorUserId: input.creatorUserId,
+        actorEmail: input.creatorEmail,
+      });
 
       await tx.insert(auditLogs).values({
         organisationId: org.id,

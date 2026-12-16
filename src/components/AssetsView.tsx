@@ -4,6 +4,8 @@ import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { ASSET_CONDITIONS, ASSET_STATUSES, hasPermission } from '../shared/asetra';
 import { BackButton } from './BackButton';
+import { MobileFilterSheet, MobileRecordCard } from './MobilePrimitives';
+import { PhotoCaptureField, PhotoEvidencePreview } from './PhotoCaptureField';
 import type {
   AssetAccountabilityHistoryPayload,
   AssetCategory,
@@ -234,7 +236,7 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
               setEditingAsset(null);
               setShowFormModal(true);
             }}
-            className="px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             + Register Asset
           </button>
@@ -242,56 +244,66 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
       </div>
 
       {/* Filter Bar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 no-print">
-        <div className="lg:col-span-2 relative">
+      <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4 flex flex-col md:flex-row md:items-center gap-3 no-print">
+        <div className="flex-1 relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
-            type="text"
+            type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search Asset ID, name, serial, manufacturer, custodian…"
-            className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+            placeholder="Search Asset ID, name, serial, custodian…"
+            className="w-full min-h-[44px] sm:min-h-0 pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
           />
         </div>
 
-        <select
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+        <MobileFilterSheet
+          activeFilterCount={[categoryFilter, branchFilter, statusFilter].filter(Boolean).length}
+          onReset={() => {
+            setCategoryFilter('');
+            setBranchFilter('');
+            setStatusFilter('');
+          }}
+          title="Filter Assets"
         >
-          <option value="">All Categories</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+          >
+            <option value="">All Categories</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
 
-        <select
-          value={branchFilter}
-          onChange={(e) => setBranchFilter(e.target.value)}
-          className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
-        >
-          <option value="">All Branches</option>
-          {branches.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
-          ))}
-        </select>
+          <select
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+          >
+            <option value="">All Branches</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
 
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
-        >
-          <option value="">All Statuses</option>
-          {ASSET_STATUSES.map((s) => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
-          ))}
-        </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+          >
+            <option value="">All Statuses</option>
+            {ASSET_STATUSES.map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </MobileFilterSheet>
       </div>
 
       {error && (
@@ -330,85 +342,150 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-4 whitespace-nowrap">Asset ID</th>
-                  <th className="py-2.5 px-4">Asset Name & Model</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Category</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Location</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Custodian</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Status / Condition</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Cost ({currency})</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {rows.map((row) => (
-                  <tr
-                    key={row.asset.id}
-                    onClick={() => openAssetDetail(row.asset.id)}
-                    className="hover:bg-slate-50/90 transition-colors cursor-pointer"
-                  >
-                    <td className="py-2.5 px-4 font-mono font-semibold text-[#0F1E36] tabular-nums whitespace-nowrap">
-                      {row.asset.assetCode}
-                    </td>
-                    <td className="py-2.5 px-4">
-                      <div className="font-medium text-slate-900">{row.asset.name}</div>
-                      <div className="text-[11px] text-slate-500">
-                        {[row.asset.manufacturer, row.asset.model, row.asset.serialNumber && `SN: ${row.asset.serialNumber}`]
-                          .filter(Boolean)
-                          .join(' · ') || 'No model / serial'}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
-                      {row.categoryName || '—'}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-700">
-                      <div className="whitespace-nowrap">{row.branchName || 'Unassigned'}</div>
-                      <div className="text-[11px] text-slate-500 truncate max-w-[180px]">
-                        {[row.buildingName, row.departmentName, row.asset.room]
-                          .filter(Boolean)
-                          .join(' / ') || '—'}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
-                      {row.asset.custodianName || 'Unassigned'}
-                    </td>
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      <span className={`font-semibold ${getStatusColorClass(row.asset.status)}`}>
-                        {formatLabel(row.asset.status, ASSET_STATUSES)}
-                      </span>
-                      <span className="text-slate-400 mx-1">·</span>
-                      <span className="text-slate-600">
-                        {formatLabel(row.asset.condition, ASSET_CONDITIONS)}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                      {Number(row.asset.purchaseCost).toLocaleString('en-US', {
+          <>
+            {/* Mobile stacked cards */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {rows.map((row) => (
+                <MobileRecordCard
+                  key={row.asset.id}
+                  code={row.asset.assetCode}
+                  title={row.asset.name}
+                  subtitle={
+                    [row.asset.manufacturer, row.asset.model].filter(Boolean).join(' · ') ||
+                    row.categoryName ||
+                    undefined
+                  }
+                  onTitleClick={() => openAssetDetail(row.asset.id)}
+                  badge={
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded bg-slate-100 text-[11px] font-semibold ${getStatusColorClass(
+                        row.asset.status
+                      )}`}
+                    >
+                      {formatLabel(row.asset.status, ASSET_STATUSES)}
+                    </span>
+                  }
+                  summaryFields={[
+                    { label: 'Location', value: row.branchName || 'Unassigned' },
+                    { label: 'Custodian', value: row.asset.custodianName || 'Unassigned' },
+                  ]}
+                  detailFields={[
+                    { label: 'Category', value: row.categoryName || '—' },
+                    {
+                      label: 'Condition',
+                      value: formatLabel(row.asset.condition, ASSET_CONDITIONS),
+                    },
+                    { label: 'Serial', value: row.asset.serialNumber || '—' },
+                    {
+                      label: `Cost (${currency})`,
+                      value: Number(row.asset.purchaseCost).toLocaleString('en-US', {
                         minimumFractionDigits: 2,
                         maximumFractionDigits: 2,
-                      })}
-                    </td>
-                    <td
-                      className="py-2.5 px-4 text-right whitespace-nowrap"
-                      onClick={(e) => e.stopPropagation()}
+                      }),
+                    },
+                    {
+                      label: 'Sub-location',
+                      value:
+                        [row.buildingName, row.departmentName, row.asset.room]
+                          .filter(Boolean)
+                          .join(' / ') || '—',
+                    },
+                  ]}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => openAssetDetail(row.asset.id)}
+                      className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 rounded-md cursor-pointer"
                     >
-                      <button
-                        type="button"
-                        onClick={() => openAssetDetail(row.asset.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
-                      >
-                        <QrCode className="w-3.5 h-3.5" />
-                        <span>Details & QR</span>
-                      </button>
-                    </td>
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>Details & QR</span>
+                    </button>
+                  }
+                />
+              ))}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-4 whitespace-nowrap">Asset ID</th>
+                    <th className="py-2.5 px-4">Asset Name & Model</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Category</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Location</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Custodian</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Status / Condition</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Cost ({currency})</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {rows.map((row) => (
+                    <tr
+                      key={row.asset.id}
+                      onClick={() => openAssetDetail(row.asset.id)}
+                      className="hover:bg-slate-50/90 transition-colors cursor-pointer"
+                    >
+                      <td className="py-2.5 px-4 font-mono font-semibold text-[#0F1E36] tabular-nums whitespace-nowrap">
+                        {row.asset.assetCode}
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <div className="font-medium text-slate-900">{row.asset.name}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {[row.asset.manufacturer, row.asset.model, row.asset.serialNumber && `SN: ${row.asset.serialNumber}`]
+                            .filter(Boolean)
+                            .join(' · ') || 'No model / serial'}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
+                        {row.categoryName || '—'}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-700">
+                        <div className="whitespace-nowrap">{row.branchName || 'Unassigned'}</div>
+                        <div className="text-[11px] text-slate-500 truncate max-w-[180px]">
+                          {[row.buildingName, row.departmentName, row.asset.room]
+                            .filter(Boolean)
+                            .join(' / ') || '—'}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">
+                        {row.asset.custodianName || 'Unassigned'}
+                      </td>
+                      <td className="py-2.5 px-4 whitespace-nowrap">
+                        <span className={`font-semibold ${getStatusColorClass(row.asset.status)}`}>
+                          {formatLabel(row.asset.status, ASSET_STATUSES)}
+                        </span>
+                        <span className="text-slate-400 mx-1">·</span>
+                        <span className="text-slate-600">
+                          {formatLabel(row.asset.condition, ASSET_CONDITIONS)}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                        {Number(row.asset.purchaseCost).toLocaleString('en-US', {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </td>
+                      <td
+                        className="py-2.5 px-4 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openAssetDetail(row.asset.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          <span>Details & QR</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
@@ -664,17 +741,12 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
                   )}
 
                   {(detailRow.asset.photoUrl || detailRow.asset.documentUrl) && (
-                    <div className="border-t border-slate-200 pt-4 flex flex-wrap gap-4 text-xs">
+                    <div className="border-t border-slate-200 pt-4 flex flex-wrap items-start gap-5 text-xs">
                       {detailRow.asset.photoUrl && (
-                        <a
-                          href={detailRow.asset.photoUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-teal-700 hover:underline font-medium"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>View Asset Photograph</span>
-                        </a>
+                        <PhotoEvidencePreview
+                          photoUrl={detailRow.asset.photoUrl}
+                          label="Asset Photograph"
+                        />
                       )}
                       {detailRow.asset.documentUrl && (
                         <a
@@ -1070,10 +1142,10 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-lg max-w-3xl w-full p-6 my-8 max-h-[92vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-stretch sm:items-center justify-center sm:p-4 overflow-y-auto">
+      <div className="bg-white border border-slate-200 sm:rounded-lg max-w-3xl w-full min-h-[100dvh] sm:min-h-0 sm:max-h-[92dvh] p-4 sm:p-6 pt-safe pb-safe overflow-y-auto flex flex-col">
         <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
-          <div className="flex items-start gap-3">
+          <div className="flex items-start gap-3 min-w-0">
             {!isTechnicianEdit && step === 2 ? (
               <BackButton
                 onClick={() => {
@@ -1086,13 +1158,13 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
             ) : (
               <BackButton onClick={onClose} label="Back" destinationHint="Asset Register" />
             )}
-            <div>
-              <h2 className="text-lg font-bold text-[#0F1E36]">
+            <div className="min-w-0">
+              <h2 className="text-lg font-bold text-[#0F1E36] truncate">
                 {editingAsset ? `Edit Asset ${editingAsset.assetCode}` : 'Register New Asset'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {isTechnicianEdit
-                  ? 'Technician access: only Status, Condition, Photo URL, and Description notes may be updated.'
+                  ? 'Technician access: only Condition, Photo URL, and Description notes may be updated.'
                   : step === 1
                   ? 'Step 1 of 2 · Asset Identity, Category & Specifications'
                   : 'Step 2 of 2 · Location, Custody & Financial Metadata'}
@@ -1103,7 +1175,7 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -1337,6 +1409,7 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 min="0"
                 step="0.01"
                 disabled={isTechnicianEdit}
@@ -1396,20 +1469,15 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Photo URL (https://)
-              </label>
-              <input
-                type="url"
+            <div className="sm:col-span-2">
+              <PhotoCaptureField
+                label="Asset Photo (Optional)"
                 value={photoUrl}
-                onChange={(e) => setPhotoUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                onChange={setPhotoUrl}
               />
             </div>
 
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Document URL (https://)
               </label>
@@ -1439,7 +1507,7 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
           </>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+          <div className="sticky bottom-0 bg-white flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 pt-3 pb-safe border-t border-slate-200">
             <div className="flex items-center gap-2">
               {!isTechnicianEdit && step === 2 && (
                 <BackButton
@@ -1454,13 +1522,13 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               {!isTechnicianEdit && step === 1 ? (
                 <>
                   {editingAsset && (
@@ -1468,7 +1536,7 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
                       type="button"
                       disabled={submitting}
                       onClick={submitAsset}
-                      className="min-h-[40px] px-4 py-2 text-sm font-medium text-[#0F1E36] border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                      className="min-h-[44px] px-4 py-2 text-sm font-medium text-[#0F1E36] border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
                     >
                       {submitting ? 'Saving…' : 'Save Changes'}
                     </button>
@@ -1476,7 +1544,7 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
                   <button
                     type="button"
                     onClick={handleNextStep}
-                    className="min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
+                    className="min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
                   >
                     Next: Location &amp; Finance
                   </button>
@@ -1485,7 +1553,7 @@ const AssetFormModal: React.FC<AssetFormModalProps> = ({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
+                  className="min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
                 >
                   {submitting ? 'Saving…' : editingAsset ? 'Save Changes' : 'Register Asset'}
                 </button>

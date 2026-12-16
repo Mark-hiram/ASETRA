@@ -131,7 +131,7 @@ export const AssetIntelligenceView: React.FC = () => {
             <select
               value={bandFilter}
               onChange={(e) => setBandFilter(e.target.value)}
-              className="px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs border border-slate-300 rounded-md"
             >
               <option value="all">All Assets</option>
               <option value="replacement">Replacement Review Candidates</option>
@@ -179,10 +179,10 @@ export const AssetIntelligenceView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-4 shrink-0">
-                    <div className="text-right text-xs">
+                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 sm:gap-4 shrink-0">
+                    <div className="text-left sm:text-right text-xs">
                       <div className="text-slate-500">Repair / Purchase</div>
-                      <div className="font-mono font-semibold text-[#0F1E36]">
+                      <div className="font-mono font-semibold text-[#0F1E36] break-words">
                         {fmt(item.totalMaintenanceCost)} / {fmt(item.purchaseCost)}
                         {item.health.repairToCostPercent !== null && (
                           <span className="ml-1 text-slate-500">

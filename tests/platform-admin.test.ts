@@ -1,12 +1,50 @@
+import 'dotenv/config';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import express from 'express';
 import type { NextFunction, Response } from 'express';
-import { createRequireOrgContext, requirePlatformSuperAdmin } from '../src/middleware/auth.ts';
+import { and, count, eq, gte, inArray } from 'drizzle-orm';
+import { db } from '../src/db/index.ts';
+import {
+  assetCategories,
+  assets,
+  branches,
+  organisationMemberships,
+  organisations,
+  platformAuditLogs,
+  platformSupportSessions,
+  users,
+} from '../src/db/schema.ts';
+import {
+  getPlatformPathForSection,
+  getPlatformSectionFromPath,
+  isPlatformConsolePath,
+  resolvePostAuthShell,
+} from '../src/lib/platformRouting.ts';
+import {
+  getPlatformShortcutHint,
+  PLATFORM_SECTION_SHORTCUTS,
+  resolvePlatformShortcut,
+} from '../src/lib/platformShortcuts.ts';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { PlatformLoginScreen } from '../src/components/PlatformConsoleApp.tsx';
+import { toFriendlyAuthError } from '../src/context/AuthContext.tsx';
+import { upsertUserByUid } from '../src/db/queries.ts';
+import {
+  createRequireAuth,
+  createRequireOrgContext,
+  isFirebaseRevocationCheckEnabled,
+  requirePlatformSuperAdmin,
+} from '../src/middleware/auth.ts';
 import type { AuthRequest } from '../src/middleware/auth.ts';
 import { createApiRouter } from '../src/server/routes/api.ts';
-import { createPlatformRouter, isSafePublicWebhookUrl } from '../src/server/routes/platform.ts';
+import {
+  auditProductionRevocationStartup,
+  createPlatformRouter,
+  isSafePublicWebhookUrl,
+} from '../src/server/routes/platform.ts';
 import { ORG_ASSIGNABLE_ROLES } from '../src/shared/asetra.ts';
 
 function createPlatformAndQuotaHarness() {
@@ -587,26 +625,28 @@ describe('ASETRA Phase 6: Platform Super Admin, SSRF Guards & Quotas', () => {
   });
 
   it('rejects non-super-admins on all /api/platform/* routes with 403', async () => {
-    const res1 = await callJson(baseUrl, '/api/platform/overview', { userId: 10 });
-    assert.equal(res1.status, 403);
-    const res2 = await callJson(baseUrl, '/api/platform/organisations', { userId: 10 });
-    assert.equal(res2.status, 403);
+    const summaryEndpoints = [
+      '/api/platform/overview',
+      '/api/platform/organisations',
+      '/api/platform/users',
+      '/api/platform/security',
+      '/api/platform/infrastructure',
+      '/api/platform/integrations',
+      '/api/platform/notifications',
+      '/api/platform/audit-logs',
+      '/api/platform/audit-logs?limit=20',
+      '/api/platform/support-access',
+    ];
+    for (const endpoint of summaryEndpoints) {
+      const denied = await callJson(baseUrl, endpoint, { userId: 10 });
+      assert.equal(denied.status, 403, `Expected 403 for non-admin on ${endpoint}`);
+    }
     const res3 = await callJson(baseUrl, '/api/platform/organisations/1', {
       method: 'PATCH',
       userId: 10,
       body: { status: 'suspended' },
     });
     assert.equal(res3.status, 403);
-    const res4 = await callJson(baseUrl, '/api/platform/users', { userId: 10 });
-    assert.equal(res4.status, 403);
-    const res5 = await callJson(baseUrl, '/api/platform/security', { userId: 10 });
-    assert.equal(res5.status, 403);
-    const res6 = await callJson(baseUrl, '/api/platform/infrastructure', { userId: 10 });
-    assert.equal(res6.status, 403);
-    const res7 = await callJson(baseUrl, '/api/platform/integrations', { userId: 10 });
-    assert.equal(res7.status, 403);
-    const res8 = await callJson(baseUrl, '/api/platform/notifications', { userId: 10 });
-    assert.equal(res8.status, 403);
     const res9 = await callJson(baseUrl, '/api/platform/notifications/broadcast', {
       method: 'POST',
       userId: 10,
@@ -1047,3 +1087,930 @@ describe('ASETRA Phase 6: Platform Super Admin, SSRF Guards & Quotas', () => {
     }
   });
 });
+
+describe('ASETRA Separate Platform Console Routing & Live Database Aggregates', () => {
+  after(async () => {
+    if (process.env.SQL_HOST && global._postgresPool) {
+      await global._postgresPool.end();
+      global._postgresPool = undefined;
+    }
+  });
+
+  it('routes Platform Super Admin straight to /platform after sign-in and keeps console URLs on refresh', () => {
+    // While auth is resolving, keep shell in loading state so org users never load PlatformConsoleApp
+    assert.deepEqual(
+      resolvePostAuthShell({
+        pathname: '/',
+        loading: true,
+        isAuthenticated: false,
+        isPlatformSuperAdmin: false,
+      }),
+      { shell: 'loading', redirectPath: null }
+    );
+
+    // Super admin signing in on org root / redirects immediately to /platform
+    assert.deepEqual(
+      resolvePostAuthShell({
+        pathname: '/',
+        loading: false,
+        isAuthenticated: true,
+        isPlatformSuperAdmin: true,
+      }),
+      { shell: 'platform_console', redirectPath: '/platform' }
+    );
+
+    // Super admin opening /platform or nested console routes stays inside Platform Console
+    for (const path of ['/platform', '/platform/organisations', '/platform/audit-logs', '/platform/settings']) {
+      assert.equal(isPlatformConsolePath(path), true);
+      assert.deepEqual(
+        resolvePostAuthShell({
+          pathname: path,
+          loading: false,
+          isAuthenticated: true,
+          isPlatformSuperAdmin: true,
+        }),
+        { shell: 'platform_console', redirectPath: null }
+      );
+    }
+
+    assert.equal(getPlatformSectionFromPath('/platform'), 'overview');
+    assert.equal(getPlatformSectionFromPath('/platform/organisations'), 'organisations');
+    assert.equal(getPlatformSectionFromPath('/platform/audit-logs'), 'audit_logs');
+    assert.equal(getPlatformPathForSection('overview'), '/platform');
+    assert.equal(getPlatformPathForSection('audit_logs'), '/platform/audit-logs');
+  });
+
+  it('routes non-admin users to organisation dashboard and blocks access to /platform URLs', () => {
+    assert.deepEqual(
+      resolvePostAuthShell({
+        pathname: '/',
+        loading: false,
+        isAuthenticated: true,
+        isPlatformSuperAdmin: false,
+      }),
+      { shell: 'organisation_workspace', redirectPath: null }
+    );
+
+    for (const restrictedPath of ['/platform', '/platform/organisations', '/platform/audit-logs', '/admin']) {
+      assert.deepEqual(
+        resolvePostAuthShell({
+          pathname: restrictedPath,
+          loading: false,
+          isAuthenticated: true,
+          isPlatformSuperAdmin: false,
+        }),
+        { shell: 'organisation_workspace', redirectPath: '/' }
+      );
+    }
+  });
+
+  it('computes platform overview, organisations, audit logs, and support access figures directly from PostgreSQL', async (t) => {
+    if (!process.env.SQL_HOST) {
+      t.skip('SQL_HOST not configured in environment');
+      return;
+    }
+
+    // Reuse existing sole super admin if present, otherwise temporarily seed one for the test
+    const existingSuperAdmins = await db
+      .select()
+      .from(users)
+      .where(eq(users.isPlatformSuperAdmin, true))
+      .limit(1);
+
+    let createdTempSuperAdminId: number | null = null;
+    let superAdminUser = existingSuperAdmins[0];
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+
+    if (!superAdminUser) {
+      const [insertedSuper] = await db
+        .insert(users)
+        .values({
+          uid: `test-super-uid-${suffix}`,
+          email: `test-super-${suffix}@asetra.local`,
+          fullName: 'Test Platform Root',
+          isPlatformSuperAdmin: true,
+        })
+        .returning();
+      superAdminUser = insertedSuper;
+      createdTempSuperAdminId = insertedSuper.id;
+    }
+
+    const [nonAdminUser] = await db
+      .insert(users)
+      .values({
+        uid: `test-nonadmin-uid-${suffix}`,
+        email: `test-nonadmin-${suffix}@asetra.local`,
+        fullName: 'Test Non Admin',
+        isPlatformSuperAdmin: false,
+      })
+      .returning();
+
+    const router = createPlatformRouter({
+      requireAuthMiddleware: async (req: AuthRequest, res: Response, next: NextFunction) => {
+        const actorMode = req.headers['x-test-actor'];
+        if (actorMode === 'super') {
+          req.authUser = {
+            id: superAdminUser.id,
+            uid: superAdminUser.uid,
+            email: superAdminUser.email,
+            fullName: superAdminUser.fullName,
+            avatarUrl: superAdminUser.avatarUrl,
+            isPlatformSuperAdmin: true,
+            authTime: Math.floor(Date.now() / 1000),
+          };
+          next();
+          return;
+        }
+        if (actorMode === 'nonadmin') {
+          req.authUser = {
+            id: nonAdminUser.id,
+            uid: nonAdminUser.uid,
+            email: nonAdminUser.email,
+            fullName: nonAdminUser.fullName,
+            avatarUrl: nonAdminUser.avatarUrl,
+            isPlatformSuperAdmin: false,
+            authTime: Math.floor(Date.now() / 1000),
+          };
+          next();
+          return;
+        }
+        res.status(401).json({ error: 'Authentication required.' });
+      },
+      requirePlatformSuperAdminMiddleware: requirePlatformSuperAdmin,
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/platform', router);
+
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    const createdOrgIds: number[] = [];
+    const createdBranchIds: number[] = [];
+    const createdCategoryIds: number[] = [];
+    const createdMembershipIds: number[] = [];
+    const createdAssetIds: number[] = [];
+    const createdAuditLogIds: number[] = [];
+    const createdSupportSessionIds: number[] = [];
+    const createdUserIds: number[] = [nonAdminUser.id];
+    if (createdTempSuperAdminId) createdUserIds.push(createdTempSuperAdminId);
+
+    try {
+      const port = (server.address() as { port: number }).port;
+      const url = `http://127.0.0.1:${port}`;
+      const callAs = async (path: string, actor: 'super' | 'nonadmin') => {
+        const res = await fetch(`${url}${path}`, {
+          headers: { 'x-test-actor': actor },
+        });
+        return { status: res.status, data: await res.json() };
+      };
+
+      // Confirm non-admin receives 403 on every read summary endpoint against real DB router
+      for (const path of [
+        '/api/platform/overview',
+        '/api/platform/organisations',
+        '/api/platform/users',
+        '/api/platform/security',
+        '/api/platform/infrastructure',
+        '/api/platform/integrations',
+        '/api/platform/notifications',
+        '/api/platform/audit-logs?limit=20',
+        '/api/platform/support-access',
+      ]) {
+        const denied = await callAs(path, 'nonadmin');
+        assert.equal(denied.status, 403, `Expected 403 for non-admin on ${path}`);
+      }
+
+      // 1. Capture live baseline counts
+      const baselineRes = await callAs('/api/platform/overview', 'super');
+      assert.equal(baselineRes.status, 200);
+      const baselineStats = baselineRes.data.stats;
+
+      // 2. Insert a second user, known organisations, member, branch, category, assets (1 current month, 1 prior month), audit log & support session
+      const [insertedMemberUser] = await db
+        .insert(users)
+        .values({
+          uid: `test-member-uid-${suffix}`,
+          email: `test-member-${suffix}@asetra.local`,
+          fullName: 'Test Org Member',
+          isPlatformSuperAdmin: false,
+        })
+        .returning();
+      createdUserIds.push(insertedMemberUser.id);
+
+      const [activeOrg] = await db
+        .insert(organisations)
+        .values({
+          name: `Test Active Org ${suffix}`,
+          slug: `test-active-org-${suffix}`,
+          type: 'company',
+          currency: 'USD',
+          assetIdPrefix: 'TAO',
+          subscriptionPlan: 'professional',
+          status: 'active',
+          createdByUserId: insertedMemberUser.id,
+        })
+        .returning();
+      createdOrgIds.push(activeOrg.id);
+
+      const [suspendedOrg] = await db
+        .insert(organisations)
+        .values({
+          name: `Test Suspended Org ${suffix}`,
+          slug: `test-suspended-org-${suffix}`,
+          type: 'ngo',
+          currency: 'USD',
+          assetIdPrefix: 'TSO',
+          subscriptionPlan: 'starter',
+          status: 'suspended',
+          suspensionReason: 'Test suspension verification',
+          createdByUserId: insertedMemberUser.id,
+        })
+        .returning();
+      createdOrgIds.push(suspendedOrg.id);
+
+      const [member] = await db
+        .insert(organisationMemberships)
+        .values({
+          organisationId: activeOrg.id,
+          userId: insertedMemberUser.id,
+          invitedEmail: insertedMemberUser.email,
+          fullName: insertedMemberUser.fullName,
+          role: 'organisation_admin',
+          status: 'active',
+        })
+        .returning();
+      createdMembershipIds.push(member.id);
+
+      const [branch] = await db
+        .insert(branches)
+        .values({
+          organisationId: activeOrg.id,
+          name: 'Test HQ',
+          code: `HQ-${suffix}`,
+        })
+        .returning();
+      createdBranchIds.push(branch.id);
+
+      const [category] = await db
+        .insert(assetCategories)
+        .values({
+          organisationId: activeOrg.id,
+          name: 'Test Equipment',
+          code: `TEQ-${suffix}`,
+        })
+        .returning();
+      createdCategoryIds.push(category.id);
+
+      const now = new Date();
+      const prevMonthDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15, 12, 0, 0));
+
+      const [currentMonthAsset] = await db
+        .insert(assets)
+        .values({
+          organisationId: activeOrg.id,
+          assetCode: `TAO-001-${suffix}`,
+          qrToken: `qr-curr-${suffix}`,
+          name: 'Current Month Microscope',
+          categoryId: category.id,
+          branchId: branch.id,
+          purchaseCost: '2000.00',
+          status: 'active',
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      createdAssetIds.push(currentMonthAsset.id);
+
+      const [priorMonthAsset] = await db
+        .insert(assets)
+        .values({
+          organisationId: activeOrg.id,
+          assetCode: `TAO-002-${suffix}`,
+          qrToken: `qr-prev-${suffix}`,
+          name: 'Previous Month Centrifuge',
+          categoryId: category.id,
+          branchId: branch.id,
+          purchaseCost: '1500.00',
+          status: 'active',
+          createdAt: prevMonthDate,
+          updatedAt: prevMonthDate,
+        })
+        .returning();
+      createdAssetIds.push(priorMonthAsset.id);
+
+      const [insertedAudit] = await db
+        .insert(platformAuditLogs)
+        .values({
+          actorUserId: superAdminUser.id,
+          actorEmail: superAdminUser.email,
+          action: 'platform.db_aggregate_test',
+          targetOrganisationId: activeOrg.id,
+          targetEntityType: 'organisation',
+          targetEntityId: String(activeOrg.id),
+          reason: 'Automated PostgreSQL dashboard aggregate verification',
+          summary: `Verified DB audit log ${suffix}`,
+          metadataJson: '{}',
+        })
+        .returning();
+      createdAuditLogIds.push(insertedAudit.id);
+
+      const expiresAt = new Date(Date.now() + 30 * 60_000);
+      const [insertedSupport] = await db
+        .insert(platformSupportSessions)
+        .values({
+          organisationId: activeOrg.id,
+          adminUserId: superAdminUser.id,
+          adminEmail: superAdminUser.email,
+          reason: `Support ticket DB verification ${suffix}`,
+          status: 'active',
+          expiresAt,
+        })
+        .returning();
+      createdSupportSessionIds.push(insertedSupport.id);
+
+      // 3. Re-query summary endpoints and verify against both deltas and live PostgreSQL counts
+      const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
+      const readDbCounts = async () => {
+        const [[orgRow], [activeRow], [suspRow], [usrRow], [assetRow], [monthRow]] = await Promise.all([
+          db.select({ value: count() }).from(organisations),
+          db.select({ value: count() }).from(organisations).where(eq(organisations.status, 'active')),
+          db.select({ value: count() }).from(organisations).where(eq(organisations.status, 'suspended')),
+          db.select({ value: count() }).from(users),
+          db.select({ value: count() }).from(assets),
+          db.select({ value: count() }).from(assets).where(gte(assets.createdAt, monthStart)),
+        ]);
+        return {
+          totalOrganisations: Number(orgRow?.value ?? 0),
+          activeOrganisations: Number(activeRow?.value ?? 0),
+          suspendedOrganisations: Number(suspRow?.value ?? 0),
+          totalUsers: Number(usrRow?.value ?? 0),
+          totalAssets: Number(assetRow?.value ?? 0),
+          assetsAddedThisMonth: Number(monthRow?.value ?? 0),
+        };
+      };
+
+      const countsBefore = await readDbCounts();
+      const updatedOverview = await callAs('/api/platform/overview', 'super');
+      const countsAfter = await readDbCounts();
+      assert.equal(updatedOverview.status, 200);
+
+      const assertWithinWindow = (actual: number, before: number, after: number, label: string) => {
+        const min = Math.min(before, after);
+        const max = Math.max(before, after);
+        assert.ok(actual >= min && actual <= max, `${label}: expected ${actual} between ${min} and ${max}`);
+      };
+
+      assertWithinWindow(
+        updatedOverview.data.stats.totalOrganisations,
+        countsBefore.totalOrganisations,
+        countsAfter.totalOrganisations,
+        'totalOrganisations'
+      );
+      assertWithinWindow(
+        updatedOverview.data.stats.activeOrganisations,
+        countsBefore.activeOrganisations,
+        countsAfter.activeOrganisations,
+        'activeOrganisations'
+      );
+      assertWithinWindow(
+        updatedOverview.data.stats.suspendedOrganisations,
+        countsBefore.suspendedOrganisations,
+        countsAfter.suspendedOrganisations,
+        'suspendedOrganisations'
+      );
+      assertWithinWindow(
+        updatedOverview.data.stats.totalUsers,
+        countsBefore.totalUsers,
+        countsAfter.totalUsers,
+        'totalUsers'
+      );
+      assertWithinWindow(
+        updatedOverview.data.stats.totalAssets,
+        countsBefore.totalAssets,
+        countsAfter.totalAssets,
+        'totalAssets'
+      );
+      assertWithinWindow(
+        updatedOverview.data.stats.assetsAddedThisMonth,
+        countsBefore.assetsAddedThisMonth,
+        countsAfter.assetsAddedThisMonth,
+        'assetsAddedThisMonth'
+      );
+
+      // Assert inserted rows increased counts relative to baseline when DB was otherwise idle
+      assert.ok(updatedOverview.data.stats.totalOrganisations >= Math.min(baselineStats.totalOrganisations + 2, countsAfter.totalOrganisations));
+      assert.ok(updatedOverview.data.stats.totalUsers >= Math.min(baselineStats.totalUsers + 1, countsAfter.totalUsers));
+      assert.ok(updatedOverview.data.stats.totalAssets >= Math.min(baselineStats.totalAssets + 2, countsAfter.totalAssets));
+      assert.ok(updatedOverview.data.stats.assetsAddedThisMonth >= Math.min(baselineStats.assetsAddedThisMonth + 1, countsAfter.assetsAddedThisMonth));
+      assert.equal(
+        updatedOverview.data.health.firebaseTokenRevocationChecked,
+        isFirebaseRevocationCheckEnabled()
+      );
+      assert.equal(
+        updatedOverview.data.health.backups.statusLabel,
+        process.env.CLOUDSQL_BACKUP_API ? 'Configured' : 'Not configured'
+      );
+
+      const orgsRes = await callAs('/api/platform/organisations', 'super');
+      assert.equal(orgsRes.status, 200);
+      const activeOrgSummary = orgsRes.data.organisations.find(
+        (row: any) => row.organisation.id === activeOrg.id
+      );
+      assert.ok(activeOrgSummary, 'Inserted active organisation must appear in /api/platform/organisations');
+      assert.equal(activeOrgSummary.assetsCount, 2);
+      assert.equal(activeOrgSummary.membersCount, 1);
+      assert.equal(activeOrgSummary.branchesCount, 1);
+      assert.equal(activeOrgSummary.totalAssetValue, 3500);
+
+      const auditRes = await callAs('/api/platform/audit-logs?limit=20', 'super');
+      assert.equal(auditRes.status, 200);
+      assert.ok(auditRes.data.auditLogs.length <= 20);
+      assert.ok(
+        auditRes.data.auditLogs.some((row: any) => row.id === insertedAudit.id),
+        'Inserted audit log must appear in recent 20 audit logs'
+      );
+
+      const supportRes = await callAs('/api/platform/support-access', 'super');
+      assert.equal(supportRes.status, 200);
+      const activeSessionRow = supportRes.data.sessions.find(
+        (s: any) => s.id === insertedSupport.id
+      );
+      assert.ok(activeSessionRow, 'Inserted support session must appear in /api/platform/support-access');
+      assert.equal(activeSessionRow.status, 'active');
+      assert.equal(activeSessionRow.reason, `Support ticket DB verification ${suffix}`);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+
+      // FK-safe cleanup in reverse dependency order
+      if (createdAssetIds.length > 0) {
+        await db.delete(assets).where(inArray(assets.id, createdAssetIds));
+      }
+      if (createdCategoryIds.length > 0) {
+        await db.delete(assetCategories).where(inArray(assetCategories.id, createdCategoryIds));
+      }
+      if (createdMembershipIds.length > 0) {
+        await db
+          .delete(organisationMemberships)
+          .where(inArray(organisationMemberships.id, createdMembershipIds));
+      }
+      if (createdBranchIds.length > 0) {
+        await db.delete(branches).where(inArray(branches.id, createdBranchIds));
+      }
+      if (createdSupportSessionIds.length > 0) {
+        await db
+          .delete(platformSupportSessions)
+          .where(inArray(platformSupportSessions.id, createdSupportSessionIds));
+      }
+      if (createdAuditLogIds.length > 0) {
+        await db
+          .delete(platformAuditLogs)
+          .where(inArray(platformAuditLogs.id, createdAuditLogIds));
+      }
+      if (createdOrgIds.length > 0) {
+        await db.delete(organisations).where(inArray(organisations.id, createdOrgIds));
+      }
+      if (createdUserIds.length > 0) {
+        await db.delete(users).where(inArray(users.id, createdUserIds));
+      }
+    }
+  });
+
+  it('enforces Google-only, verified-email, single-UID Platform Console login, audits denied attempts without tokens, and renders login screen without password or org links', async () => {
+    const auditLogsWritten: Array<{
+      actorEmail: string;
+      action: string;
+      reason: string;
+      summary: string;
+      metadataJson: string;
+    }> = [];
+    const observedCheckRevoked: Array<boolean | undefined> = [];
+
+    const soleOwnerDbRecord = {
+      id: 901,
+      uid: 'uid-sole-owner-google',
+      email: 'sole.owner@asetra.app',
+      fullName: 'Sole Platform Owner',
+      avatarUrl: '',
+      isPlatformSuperAdmin: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    const strictAuthGuard = createRequireAuth({
+      checkRevoked: true,
+      requireGoogleProvider: true,
+      async verifyIdToken(token, checkRevoked) {
+        observedCheckRevoked.push(checkRevoked);
+        if (token === 'secret-non-admin-google-token') {
+          return {
+            uid: 'uid-org-google-user',
+            email: 'user@tenant.org',
+            email_verified: true,
+            name: 'Org Google User',
+            auth_time: Math.floor(Date.now() / 1000),
+            firebase: { sign_in_provider: 'google.com' },
+          } as any;
+        }
+        if (token === 'secret-password-admin-token') {
+          return {
+            uid: soleOwnerDbRecord.uid,
+            email: soleOwnerDbRecord.email,
+            email_verified: true,
+            name: 'Password Login Attempt',
+            auth_time: Math.floor(Date.now() / 1000),
+            firebase: { sign_in_provider: 'password' },
+          } as any;
+        }
+        if (token === 'secret-unverified-google-token') {
+          return {
+            uid: soleOwnerDbRecord.uid,
+            email: soleOwnerDbRecord.email,
+            email_verified: false,
+            name: 'Unverified Email Attempt',
+            auth_time: Math.floor(Date.now() / 1000),
+            firebase: { sign_in_provider: 'google.com' },
+          } as any;
+        }
+        if (token === 'secret-wrong-uid-google-token') {
+          return {
+            uid: 'uid-impostor-different-firebase-user',
+            email: soleOwnerDbRecord.email,
+            email_verified: true,
+            name: 'Different UID Same Email',
+            auth_time: Math.floor(Date.now() / 1000),
+            firebase: { sign_in_provider: 'google.com' },
+          } as any;
+        }
+        if (token === 'secret-valid-owner-google-token') {
+          return {
+            uid: soleOwnerDbRecord.uid,
+            email: soleOwnerDbRecord.email,
+            email_verified: true,
+            name: soleOwnerDbRecord.fullName,
+            auth_time: Math.floor(Date.now() / 1000),
+            firebase: { sign_in_provider: 'google.com' },
+          } as any;
+        }
+        throw new Error('Invalid token');
+      },
+      async upsertUserByUid(uid, email) {
+        if (uid === soleOwnerDbRecord.uid && email === soleOwnerDbRecord.email) {
+          return soleOwnerDbRecord;
+        }
+        return {
+          id: 902,
+          uid,
+          email,
+          fullName: 'Non Owner',
+          avatarUrl: '',
+          isPlatformSuperAdmin: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+      },
+      onAuthRejected: async (event) => {
+        auditLogsWritten.push({
+          actorEmail: event.actorEmail || 'anonymous',
+          action: 'platform.login_denied',
+          reason: event.reasonCode,
+          summary: `Denied (${event.reasonCode})`,
+          metadataJson: JSON.stringify({ reasonCode: event.reasonCode }),
+        });
+      },
+    });
+
+    const platformRouter = createPlatformRouter({
+      requireAuthMiddleware: strictAuthGuard,
+      requirePlatformSuperAdminMiddleware: requirePlatformSuperAdmin,
+      verifyPlatformOwnerIdentity: async (uid, email) => {
+        if (uid !== soleOwnerDbRecord.uid) return { ok: false, reasonCode: 'uid_mismatch' };
+        if (email.toLowerCase() !== soleOwnerDbRecord.email) return { ok: false, reasonCode: 'email_mismatch' };
+        return { ok: true };
+      },
+      recordAuditLog: async () => {},
+      recordPlatformAuditLog: async (entry) => {
+        auditLogsWritten.push({
+          actorEmail: entry.actorEmail,
+          action: entry.action,
+          reason: entry.reason ?? '',
+          summary: entry.summary,
+          metadataJson: JSON.stringify(entry.metadata ?? {}),
+        });
+      },
+      getPlatformOverviewData: async () => ({
+        allOrgs: [],
+        totalUsers: 1,
+        totalAssets: 0,
+        assetsAddedThisMonth: 0,
+        totalWorkOrders: 0,
+        totalOfflineSyncOps: 0,
+        databaseLatencyMs: 2,
+        databaseStatus: 'healthy',
+        settings: {
+          id: 1,
+          settingKey: 'default',
+          maintenanceMode: false,
+          allowPublicOrgRegistration: true,
+          defaultSubscriptionPlan: 'starter',
+          supportEmail: 'support@asetra.app',
+          platformNotice: '',
+          webhookUrl: '',
+          updatedByUserId: null,
+          updatedAt: new Date(),
+        },
+        recentJobs: [],
+      }),
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/platform', platformRouter);
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevRevoked = process.env.FIREBASE_CHECK_REVOKED;
+
+    try {
+      const addr = server.address() as { port: number };
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      // 1. Non-admin Google user refused with generic Access denied
+      const nonAdminRes = await fetch(`${baseUrl}/api/platform/auth/login`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer secret-non-admin-google-token' },
+      });
+      assert.equal(nonAdminRes.status, 403);
+      const nonAdminBody = (await nonAdminRes.json()) as { error: string };
+      assert.equal(nonAdminBody.error, 'Access denied');
+
+      // 2. Email/password provider token with admin email is refused
+      const passwordRes = await fetch(`${baseUrl}/api/platform/auth/login`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer secret-password-admin-token' },
+      });
+      assert.equal(passwordRes.status, 403);
+      const passwordBody = (await passwordRes.json()) as { error: string };
+      assert.equal(passwordBody.error, 'Access denied');
+
+      // 3. Unverified email token is refused
+      const unverifiedRes = await fetch(`${baseUrl}/api/platform/auth/login`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer secret-unverified-google-token' },
+      });
+      assert.equal(unverifiedRes.status, 403);
+      const unverifiedBody = (await unverifiedRes.json()) as { error: string };
+      assert.equal(unverifiedBody.error, 'Access denied');
+
+      // 4. Different Firebase UID with same admin email is refused (even bypassing upsert to simulate stolen/colliding identity)
+      const diffUidRes = await fetch(`${baseUrl}/api/platform/overview`, {
+        headers: { Authorization: 'Bearer secret-wrong-uid-google-token' },
+      });
+      assert.equal(diffUidRes.status, 403);
+      const diffUidBody = (await diffUidRes.json()) as { error: string };
+      assert.equal(diffUidBody.error, 'Access denied');
+
+      // Also verify direct UID-mismatch check rejects even if a synthetic authUser object sets isPlatformSuperAdmin: true
+      const uidMismatchApp = express();
+      uidMismatchApp.use(
+        '/api/platform',
+        createPlatformRouter({
+          requireAuthMiddleware: async (req: AuthRequest, _res: Response, next: NextFunction) => {
+            req.authUser = {
+              id: 999,
+              uid: 'uid-forged-different-uid',
+              email: soleOwnerDbRecord.email,
+              fullName: 'Forged Admin',
+              avatarUrl: '',
+              isPlatformSuperAdmin: true,
+              signInProvider: 'google.com',
+              emailVerified: true,
+              authTime: Math.floor(Date.now() / 1000),
+            };
+            next();
+          },
+          requirePlatformSuperAdminMiddleware: requirePlatformSuperAdmin,
+          verifyPlatformOwnerIdentity: async (uid) =>
+            uid === soleOwnerDbRecord.uid ? { ok: true } : { ok: false, reasonCode: 'uid_mismatch' },
+          recordAuditLog: async () => {},
+          recordPlatformAuditLog: async (entry) => {
+            auditLogsWritten.push({
+              actorEmail: entry.actorEmail,
+              action: entry.action,
+              reason: entry.reason ?? '',
+              summary: entry.summary,
+              metadataJson: JSON.stringify(entry.metadata ?? {}),
+            });
+          },
+        })
+      );
+      const uidSrv = http.createServer(uidMismatchApp);
+      await new Promise<void>((resolve) => uidSrv.listen(0, '127.0.0.1', () => resolve()));
+      try {
+        const uidAddr = uidSrv.address() as { port: number };
+        const mismatchRes = await fetch(`http://127.0.0.1:${uidAddr.port}/api/platform/auth/login`, {
+          method: 'POST',
+        });
+        assert.equal(mismatchRes.status, 403);
+        const mismatchJson = (await mismatchRes.json()) as { error: string };
+        assert.equal(mismatchJson.error, 'Access denied');
+      } finally {
+        await new Promise<void>((resolve) => uidSrv.close(() => resolve()));
+      }
+
+      // 5. Legitimate Google sole Super Admin succeeds
+      const okRes = await fetch(`${baseUrl}/api/platform/auth/login`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer secret-valid-owner-google-token' },
+      });
+      assert.equal(okRes.status, 200);
+      assert.ok(observedCheckRevoked.every((flag) => flag === true));
+
+      // Verify audit logs contain reason codes for every failure & success and ZERO raw bearer tokens
+      assert.ok(auditLogsWritten.some((l) => l.action === 'platform.login_denied' && l.reason === 'not_super_admin'));
+      assert.ok(auditLogsWritten.some((l) => l.action === 'platform.login_denied' && l.reason === 'non_google_provider'));
+      assert.ok(auditLogsWritten.some((l) => l.action === 'platform.login_denied' && l.reason === 'unverified_email'));
+      assert.ok(auditLogsWritten.some((l) => l.action === 'platform.login_denied' && l.reason === 'uid_mismatch'));
+      assert.ok(auditLogsWritten.some((l) => l.action === 'platform.login_succeeded' && l.reason === 'google_super_admin_verified'));
+      const serializedLogs = JSON.stringify(auditLogsWritten);
+      assert.equal(serializedLogs.includes('secret-'), false, 'Audit logs must never persist tokens');
+
+      // 6. Production warning when FIREBASE_CHECK_REVOKED !== "true"
+      process.env.NODE_ENV = 'production';
+      delete process.env.FIREBASE_CHECK_REVOKED;
+      const overviewWarnRes = await fetch(`${baseUrl}/api/platform/overview`, {
+        headers: { Authorization: 'Bearer secret-valid-owner-google-token' },
+      });
+      assert.equal(overviewWarnRes.status, 200);
+      const overviewWarnBody = (await overviewWarnRes.json()) as any;
+      assert.equal(overviewWarnBody.health.revocationCheckWarningInProduction, true);
+
+      const startupWarnings: any[] = [];
+      const loggedStartupWarning = await auditProductionRevocationStartup(async (entry) => {
+        startupWarnings.push(entry);
+      });
+      assert.equal(loggedStartupWarning, true);
+      assert.equal(startupWarnings.length, 1);
+      assert.equal(startupWarnings[0].action, 'platform.revocation_check_warning');
+      assert.equal(startupWarnings[0].reason, 'production_revocation_check_disabled');
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevRevoked === undefined) delete process.env.FIREBASE_CHECK_REVOKED;
+      else process.env.FIREBASE_CHECK_REVOKED = prevRevoked;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // 7. Live PostgreSQL check: a second Google account CANNOT claim Super Admin even if PLATFORM_ADMIN_EMAILS matches
+    if (process.env.SQL_HOST) {
+      const existingOwners = await db
+        .select({ id: users.id, email: users.email })
+        .from(users)
+        .where(eq(users.isPlatformSuperAdmin, true));
+      if (existingOwners.length === 1) {
+        const prevAdmins = process.env.PLATFORM_ADMIN_EMAILS;
+        const secondGoogleEmail = `second-google-${Date.now()}@asetra.app`;
+        process.env.PLATFORM_ADMIN_EMAILS = `${secondGoogleEmail},${existingOwners[0].email}`;
+        let createdSecondUserId: number | null = null;
+        try {
+          const secondUser = await upsertUserByUid(
+            `uid-second-google-${Date.now()}`,
+            secondGoogleEmail,
+            'Second Google User',
+            '',
+            {
+              emailVerified: true,
+              signInProvider: 'google.com',
+              skipInvitationLinking: true,
+            }
+          );
+          createdSecondUserId = secondUser.id;
+          assert.equal(
+            secondUser.isPlatformSuperAdmin,
+            false,
+            'A second Google account must never become Super Admin when a sole owner already exists'
+          );
+        } finally {
+          if (createdSecondUserId !== null) {
+            await db.delete(users).where(eq(users.id, createdSecondUserId));
+          }
+          if (prevAdmins === undefined) delete process.env.PLATFORM_ADMIN_EMAILS;
+          else process.env.PLATFORM_ADMIN_EMAILS = prevAdmins;
+        }
+      }
+    }
+
+    // 8. /platform/login UI renders ONLY "Continue with Google" with zero password, Register, Forgot password, or org links
+    const loginHtml = renderToStaticMarkup(
+      React.createElement(PlatformLoginScreen, {
+        onGoogleSignIn: () => {},
+        authError: toFriendlyAuthError({ code: 'auth/cancelled-popup-request' }, 'signin'),
+      })
+    );
+    assert.ok(loginHtml.includes('Continue with Google'));
+    assert.equal(loginHtml.includes('type="password"'), false);
+    assert.equal(loginHtml.includes('Forgot password'), false);
+    assert.equal(loginHtml.includes('Register'), false);
+    assert.equal(loginHtml.includes('Organisation Sign-In'), false);
+    assert.equal(loginHtml.includes('href="/"'), false);
+    assert.equal(loginHtml.includes('auth/'), false, 'Login screen must never display raw Firebase codes');
+    assert.equal(
+      toFriendlyAuthError({ code: 'auth/internal-error', message: 'Firebase: Error (auth/internal-error).' }),
+      'Authentication verification service is temporarily unavailable. Please try again shortly.'
+    );
+  });
+
+  it('resolves global Platform Console keyboard shortcuts and ignores editable inputs', () => {
+    // Alt+1 -> Overview, Alt+2 -> Organisations, Alt+3 -> Audit Logs
+    assert.deepEqual(
+      resolvePlatformShortcut({ key: '1', code: 'Digit1', altKey: true }),
+      { type: 'navigate', section: 'overview' }
+    );
+    assert.deepEqual(
+      resolvePlatformShortcut({ key: '2', code: 'Digit2', altKey: true }),
+      { type: 'navigate', section: 'organisations' }
+    );
+    assert.deepEqual(
+      resolvePlatformShortcut({ key: '3', code: 'Digit3', altKey: true }),
+      { type: 'navigate', section: 'audit_logs' }
+    );
+
+    // Works on macOS Option+<digit> where event.key is a composed glyph while event.code is DigitN
+    assert.deepEqual(
+      resolvePlatformShortcut({ key: '™', code: 'Digit2', altKey: true }),
+      { type: 'navigate', section: 'organisations' }
+    );
+
+    // Every platform section has a unique shortcut hint
+    const hints = new Set(PLATFORM_SECTION_SHORTCUTS.map((s) => s.keyDisplay));
+    assert.equal(hints.size, PLATFORM_SECTION_SHORTCUTS.length);
+    assert.equal(getPlatformShortcutHint('overview'), 'Alt+1');
+    assert.equal(getPlatformShortcutHint('organisations'), 'Alt+2');
+    assert.equal(getPlatformShortcutHint('audit_logs'), 'Alt+3');
+
+    // Actions: Alt+R refreshes, ? toggles help, Escape closes open help
+    assert.deepEqual(
+      resolvePlatformShortcut({ key: 'r', code: 'KeyR', altKey: true }),
+      { type: 'refresh' }
+    );
+    assert.deepEqual(
+      resolvePlatformShortcut({ key: '?' }),
+      { type: 'toggle_help' }
+    );
+    assert.deepEqual(
+      resolvePlatformShortcut({ key: 'Escape' }, { helpOpen: true }),
+      { type: 'close_help' }
+    );
+    assert.equal(resolvePlatformShortcut({ key: 'Escape' }, { helpOpen: false }), null);
+
+    // Ignores shortcuts inside form inputs, textareas, selects, contentEditable, or when disabled
+    assert.equal(
+      resolvePlatformShortcut({
+        key: '1',
+        code: 'Digit1',
+        altKey: true,
+        target: { tagName: 'INPUT' },
+      }),
+      null
+    );
+    assert.equal(
+      resolvePlatformShortcut({
+        key: '?',
+        target: { tagName: 'TEXTAREA' },
+      }),
+      null
+    );
+    assert.equal(
+      resolvePlatformShortcut({
+        key: '3',
+        code: 'Digit3',
+        altKey: true,
+        target: { isContentEditable: true },
+      }),
+      null
+    );
+    assert.equal(
+      resolvePlatformShortcut(
+        { key: '1', code: 'Digit1', altKey: true },
+        { disabled: true }
+      ),
+      null
+    );
+
+    // Ignores AltGr / Ctrl+Alt / Meta+Alt conflicts
+    assert.equal(
+      resolvePlatformShortcut({
+        key: '1',
+        code: 'Digit1',
+        altKey: true,
+        ctrlKey: true,
+      }),
+      null
+    );
+  });
+});
+
+

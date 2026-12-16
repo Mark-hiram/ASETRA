@@ -3,6 +3,8 @@ import { AlertTriangle, ArrowRightLeft, Plus, Search, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { BackButton } from './BackButton';
+import { MobileFilterSheet, MobileRecordCard } from './MobilePrimitives';
+import { PhotoCaptureField, PhotoEvidencePreview } from './PhotoCaptureField';
 import {
   FAULT_SEVERITIES,
   FAULT_STATUSES,
@@ -19,6 +21,8 @@ import type {
 
 interface FaultReportsViewProps {
   prefillAssetId?: number | null;
+  openReportOnMount?: boolean;
+  onReportModalHandled?: () => void;
   onPrefillHandled?: () => void;
   onWorkOrderCreated?: (workOrderId: number) => void;
 }
@@ -54,6 +58,8 @@ function getFaultStatusClass(status: string): string {
 
 export const FaultReportsView: React.FC<FaultReportsViewProps> = ({
   prefillAssetId,
+  openReportOnMount,
+  onReportModalHandled,
   onPrefillHandled,
   onWorkOrderCreated,
 }) => {
@@ -149,6 +155,13 @@ export const FaultReportsView: React.FC<FaultReportsViewProps> = ({
       onPrefillHandled?.();
     }
   }, [prefillAssetId, onPrefillHandled]);
+
+  useEffect(() => {
+    if (openReportOnMount && canCreateFault) {
+      setShowReportModal(true);
+      onReportModalHandled?.();
+    }
+  }, [openReportOnMount, canCreateFault, onReportModalHandled]);
 
   const openDetail = (row: FaultReportRow) => {
     setSelectedFault(row);
@@ -279,7 +292,7 @@ export const FaultReportsView: React.FC<FaultReportsViewProps> = ({
               if (!assetId && assetsList[0]) setAssetId(String(assetsList[0].asset.id));
               setShowReportModal(true);
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Report Fault</span>
@@ -288,41 +301,50 @@ export const FaultReportsView: React.FC<FaultReportsViewProps> = ({
       </div>
 
       {/* Filters */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <div className="sm:col-span-2 relative">
+      <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4 flex flex-col md:flex-row md:items-center gap-3">
+        <div className="flex-1 relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
-            type="text"
+            type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search fault ID, title, Asset ID, or asset name…"
-            className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+            className="w-full min-h-[44px] sm:min-h-0 pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
           />
         </div>
-        <select
-          value={severityFilter}
-          onChange={(e) => setSeverityFilter(e.target.value)}
-          className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+        <MobileFilterSheet
+          activeFilterCount={[severityFilter, statusFilter].filter(Boolean).length}
+          onReset={() => {
+            setSeverityFilter('');
+            setStatusFilter('');
+          }}
+          title="Filter Fault Reports"
         >
-          <option value="">All Severities</option>
-          {FAULT_SEVERITIES.map((s) => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
-          ))}
-        </select>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
-        >
-          <option value="">All Statuses</option>
-          {FAULT_STATUSES.map((s) => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
-          ))}
-        </select>
+          <select
+            value={severityFilter}
+            onChange={(e) => setSeverityFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+          >
+            <option value="">All Severities</option>
+            {FAULT_SEVERITIES.map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-teal-600"
+          >
+            <option value="">All Statuses</option>
+            {FAULT_STATUSES.map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </MobileFilterSheet>
       </div>
 
       {error && (
@@ -350,84 +372,138 @@ export const FaultReportsView: React.FC<FaultReportsViewProps> = ({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-4 whitespace-nowrap">Fault ID</th>
-                  <th className="py-2.5 px-4">Title & Asset</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Severity</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Reported</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Assigned To</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {faults.map((row) => (
-                  <tr
-                    key={row.fault.id}
-                    onClick={() => openDetail(row)}
-                    className="hover:bg-slate-50/90 cursor-pointer"
-                  >
-                    <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
-                      {row.fault.faultCode}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900">{row.fault.title}</div>
-                      <div className="text-[11px] text-slate-500">
-                        {row.assetCode} · {row.assetName} · {row.fault.locationSummary || 'Location N/A'}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap capitalize">
-                      <span className={getSeverityTextClass(row.fault.severity)}>
-                        {row.fault.severity}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <div className="font-mono tabular-nums text-slate-800">
-                        {row.fault.reportedDate}
-                      </div>
-                      <div className="text-[11px] text-slate-500">{row.fault.reportedByName}</div>
-                    </td>
-                    <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
-                      {row.fault.assignedTechnicianName || 'Unassigned'}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap capitalize">
-                      <span className={getFaultStatusClass(row.fault.status)}>
-                        {row.fault.status.replace('_', ' ')}
-                      </span>
-                    </td>
-                    <td
-                      className="py-3 px-4 text-right whitespace-nowrap"
-                      onClick={(e) => e.stopPropagation()}
+          <>
+            {/* Mobile stacked cards */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {faults.map((row) => (
+                <MobileRecordCard
+                  key={row.fault.id}
+                  code={`${row.fault.faultCode} · ${row.assetCode}`}
+                  title={row.fault.title}
+                  subtitle={row.assetName}
+                  onTitleClick={() => openDetail(row)}
+                  badge={
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded bg-slate-100 text-[11px] capitalize ${getFaultStatusClass(
+                        row.fault.status
+                      )}`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => openDetail(row)}
-                        className="px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
-                      >
-                        Review
-                      </button>
-                    </td>
+                      {row.fault.status.replace('_', ' ')}
+                    </span>
+                  }
+                  summaryFields={[
+                    {
+                      label: 'Severity',
+                      value: (
+                        <span className={`capitalize ${getSeverityTextClass(row.fault.severity)}`}>
+                          {row.fault.severity}
+                        </span>
+                      ),
+                    },
+                    { label: 'Reported', value: row.fault.reportedDate },
+                  ]}
+                  detailFields={[
+                    { label: 'Reported By', value: row.fault.reportedByName },
+                    {
+                      label: 'Technician',
+                      value: row.fault.assignedTechnicianName || 'Unassigned',
+                    },
+                    { label: 'Location', value: row.fault.locationSummary || 'N/A' },
+                  ]}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => openDetail(row)}
+                      className="min-h-[44px] inline-flex items-center px-3 py-1.5 text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 rounded-md cursor-pointer"
+                    >
+                      Review
+                    </button>
+                  }
+                />
+              ))}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-4 whitespace-nowrap">Fault ID</th>
+                    <th className="py-2.5 px-4">Title & Asset</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Severity</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Reported</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Assigned To</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {faults.map((row) => (
+                    <tr
+                      key={row.fault.id}
+                      onClick={() => openDetail(row)}
+                      className="hover:bg-slate-50/90 cursor-pointer"
+                    >
+                      <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
+                        {row.fault.faultCode}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-900">{row.fault.title}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {row.assetCode} · {row.assetName} · {row.fault.locationSummary || 'Location N/A'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap capitalize">
+                        <span className={getSeverityTextClass(row.fault.severity)}>
+                          {row.fault.severity}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono tabular-nums text-slate-800">
+                          {row.fault.reportedDate}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{row.fault.reportedByName}</div>
+                      </td>
+                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                        {row.fault.assignedTechnicianName || 'Unassigned'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap capitalize">
+                        <span className={getFaultStatusClass(row.fault.status)}>
+                          {row.fault.status.replace('_', ' ')}
+                        </span>
+                      </td>
+                      <td
+                        className="py-3 px-4 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openDetail(row)}
+                          className="px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                        >
+                          Review
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
       {/* Report Fault Modal */}
       {showReportModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white border border-slate-200 rounded-lg max-w-xl w-full p-6 my-8">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-stretch sm:items-center justify-center sm:p-4 overflow-y-auto">
+          <div className="bg-white border border-slate-200 sm:rounded-lg max-w-xl w-full min-h-[100dvh] sm:min-h-0 sm:max-h-[92dvh] p-4 sm:p-6 pt-safe pb-safe overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200">
               <h2 className="text-base font-bold text-[#0F1E36]">Submit Asset Fault Report</h2>
               <button
                 type="button"
                 onClick={() => setShowReportModal(false)}
-                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+                aria-label="Close modal"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -525,32 +601,28 @@ export const FaultReportsView: React.FC<FaultReportsViewProps> = ({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Evidence Photo URL (Optional)
-                  </label>
-                  <input
-                    type="url"
+                <div className="sm:col-span-2">
+                  <PhotoCaptureField
+                    label="Evidence Photo (Optional)"
                     value={photoUrl}
-                    onChange={(e) => setPhotoUrl(e.target.value)}
-                    placeholder="https://…"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                    onChange={setPhotoUrl}
+                    hint="Capture a photo of the fault directly on mobile or attach an existing image."
                   />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-slate-200">
+              <div className="sticky bottom-0 bg-white flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 pb-safe border-t border-slate-200">
                 <button
                   type="button"
                   onClick={() => setShowReportModal(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
                 >
                   {submitting ? 'Submitting…' : 'Submit Fault Report'}
                 </button>
@@ -621,14 +693,12 @@ export const FaultReportsView: React.FC<FaultReportsViewProps> = ({
                 {selectedFault.fault.description}
               </p>
               {selectedFault.fault.photoUrl && (
-                <a
-                  href={selectedFault.fault.photoUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-block mt-2 text-xs font-medium text-teal-700 hover:underline"
-                >
-                  View Attached Photo
-                </a>
+                <div className="mt-3">
+                  <PhotoEvidencePreview
+                    photoUrl={selectedFault.fault.photoUrl}
+                    label="Fault Evidence Photo"
+                  />
+                </div>
               )}
             </div>
 

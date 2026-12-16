@@ -1,11 +1,28 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Camera, CheckCircle2, QrCode, Search, XCircle } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  CloudOff,
+  QrCode,
+  Search,
+  XCircle,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useOfflineSync } from '../context/OfflineSyncContext';
 import { apiRequest } from '../lib/api';
-import { ASSET_CONDITIONS, ASSET_STATUSES, getRoleLabel, hasPermission } from '../shared/asetra';
+import {
+  ASSET_CONDITIONS,
+  ASSET_STATUSES,
+  extractQrVerifyToken,
+  getRoleLabel,
+  hasPermission,
+} from '../shared/asetra';
+import { QrCameraScanner } from './QrCameraScanner';
 import type { AssetRecord } from '../types/client';
 
 interface VerificationResult {
+  isOfflineCached?: boolean;
   verification: {
     asset: AssetRecord;
     organisationName: string;
@@ -20,6 +37,7 @@ interface VerificationResult {
 
 interface QrVerifyViewProps {
   initialToken?: string | null;
+  autoStartScanNonce?: number;
   onClearInitialToken?: () => void;
   onOpenAssetInOrg: (organisationId: number, assetId: number) => void;
   onReportFault?: (organisationId: number, assetId: number) => void;
@@ -28,56 +46,54 @@ interface QrVerifyViewProps {
 
 export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
   initialToken,
+  autoStartScanNonce,
   onClearInitialToken,
   onOpenAssetInOrg,
   onReportFault,
   onOpenOfflineSync,
 }) => {
-  const { getToken } = useAuth();
+  const { activeOrg, getToken } = useAuth();
+  const { isOnline, bundle, enqueueAction } = useOfflineSync();
   const [query, setQuery] = useState(initialToken || '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offlineDraftNotice, setOfflineDraftNotice] = useState<string | null>(null);
   const [result, setResult] = useState<VerificationResult | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
-  const [cameraSupported] = useState(() => typeof window !== 'undefined' && 'BarcodeDetector' in window);
-
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-
-  const stopCamera = useCallback(() => {
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        track.stop();
-      }
-      streamRef.current = null;
-    }
-    setCameraActive(false);
-  }, []);
-
-  useEffect(() => {
-    return () => stopCamera();
-  }, [stopCamera]);
 
   const verifyCode = useCallback(
     async (rawInput: string) => {
-      let cleaned = rawInput.trim();
+      const cleaned = extractQrVerifyToken(rawInput);
       if (!cleaned) return;
-      // Extract ?verify= token if a full URL was pasted or scanned
-      try {
-        if (cleaned.startsWith('http://') || cleaned.startsWith('https://')) {
-          const parsed = new URL(cleaned);
-          const v = parsed.searchParams.get('verify');
-          if (v) cleaned = v;
-        }
-      } catch {
-        // treat as literal token/code
-      }
+      setOfflineDraftNotice(null);
 
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        setResult(null);
-        setError('You are currently offline. Use the Offline & Sync Center to verify against your locally cached register.');
-        if (onOpenOfflineSync) {
-          onOpenOfflineSync();
+      if (!isOnline) {
+        const lower = cleaned.toLowerCase();
+        const cachedMatch = (bundle?.assets ?? []).find(
+          (row) =>
+            row.asset.qrToken.toLowerCase() === lower ||
+            row.asset.assetCode.toLowerCase() === lower
+        );
+        if (cachedMatch && bundle) {
+          setError(null);
+          setResult({
+            isOfflineCached: true,
+            verification: {
+              asset: cachedMatch.asset,
+              organisationName: bundle.organisationName,
+              organisationCurrency: bundle.currency,
+              categoryName: cachedMatch.categoryName,
+              branchName: cachedMatch.branchName,
+              buildingName: cachedMatch.buildingName,
+              departmentName: cachedMatch.departmentName,
+            },
+            role: activeOrg?.role || 'staff_member',
+          });
+        } else {
+          setResult(null);
+          setError(
+            'You are offline and this asset was not found in your cached IndexedDB register.'
+          );
         }
         return;
       }
@@ -98,7 +114,7 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
         setLoading(false);
       }
     },
-    [getToken, onOpenOfflineSync]
+    [activeOrg?.role, bundle, getToken, isOnline]
   );
 
   useEffect(() => {
@@ -109,52 +125,12 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
     }
   }, [initialToken, verifyCode, onClearInitialToken]);
 
-  const startCameraScan = async () => {
-    setError(null);
-    if (!navigator.mediaDevices?.getUserMedia || !('BarcodeDetector' in window)) {
-      setError('In-browser QR camera detection is unavailable on this browser. Scan using your phone camera or enter the Asset ID.');
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-      });
-      streamRef.current = stream;
+  useEffect(() => {
+    if (autoStartScanNonce && autoStartScanNonce > 0) {
+      setError(null);
       setCameraActive(true);
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-
-      const BarcodeDetectorCtor = (window as any).BarcodeDetector;
-      const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
-
-      const scanFrame = async () => {
-        if (!streamRef.current || !videoRef.current) return;
-        try {
-          const barcodes = await detector.detect(videoRef.current);
-          if (barcodes.length > 0 && barcodes[0].rawValue) {
-            const val = barcodes[0].rawValue as string;
-            stopCamera();
-            setQuery(val);
-            await verifyCode(val);
-            return;
-          }
-        } catch {
-          // continue scanning
-        }
-        if (streamRef.current) {
-          requestAnimationFrame(scanFrame);
-        }
-      };
-
-      requestAnimationFrame(scanFrame);
-    } catch {
-      stopCamera();
-      setError('Camera permission was denied or no camera is attached.');
     }
-  };
+  }, [autoStartScanNonce]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,7 +149,7 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
         </p>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-lg p-6">
+      <div className="bg-white border border-slate-200 rounded-lg p-4 sm:p-6">
         <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -182,34 +158,40 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Enter Asset ID (e.g. AST-HQ-2026-0001) or QR Token / URL"
-              className="w-full pl-9 pr-3 py-2.5 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+              className="w-full min-h-[44px] pl-9 pr-3 py-2.5 text-base sm:text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
             />
           </div>
           <button
             type="submit"
             disabled={loading || !query.trim()}
-            className="px-5 py-2.5 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] px-5 py-2.5 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md whitespace-nowrap cursor-pointer"
           >
             {loading ? 'Verifying…' : 'Verify Asset'}
           </button>
-          {cameraSupported && (
-            <button
-              type="button"
-              onClick={cameraActive ? stopCamera : startCameraScan}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-            >
-              <Camera className="w-4 h-4" />
-              <span>{cameraActive ? 'Stop Camera' : 'Scan QR'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              setCameraActive((prev) => !prev);
+            }}
+            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+          >
+            <Camera className="w-4 h-4" />
+            <span>{cameraActive ? 'Stop Camera' : 'Scan QR'}</span>
+          </button>
         </form>
 
         {cameraActive && (
-          <div className="mt-4 border border-slate-200 rounded-lg overflow-hidden bg-slate-950 max-w-md">
-            <video ref={videoRef} className="w-full aspect-video object-cover" muted playsInline />
-            <div className="px-3 py-2 text-xs text-slate-300 bg-[#0F1E36]">
-              Point camera at an ASETRA QR asset tag…
-            </div>
+          <div className="mt-4 max-w-md">
+            <QrCameraScanner
+              onScan={(val) => {
+                setCameraActive(false);
+                setQuery(val);
+                verifyCode(val);
+              }}
+              onClose={() => setCameraActive(false)}
+              hint="Point camera at an ASETRA QR asset tag…"
+            />
           </div>
         )}
 
@@ -224,14 +206,42 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
         )}
       </div>
 
+      {offlineDraftNotice && (
+        <div
+          role="status"
+          className="bg-amber-50 border border-amber-200 text-amber-900 rounded-md px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>{offlineDraftNotice}</span>
+          {onOpenOfflineSync && (
+            <button
+              type="button"
+              onClick={onOpenOfflineSync}
+              className="font-semibold underline cursor-pointer"
+            >
+              View Sync Queue
+            </button>
+          )}
+        </div>
+      )}
+
       {result && (
         <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
             <div className="flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              {result.isOfflineCached ? (
+                <CloudOff className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              )}
               <div>
-                <div className="text-xs font-semibold text-emerald-700">
-                  Authorised Verification Recorded
+                <div
+                  className={`text-xs font-semibold ${
+                    result.isOfflineCached ? 'text-amber-800' : 'text-emerald-700'
+                  }`}
+                >
+                  {result.isOfflineCached
+                    ? 'Offline Cache Match — Draft until synced'
+                    : 'Authorised Verification Recorded'}
                 </div>
                 <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">
                   {result.verification.asset.name}
@@ -242,6 +252,34 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {result.isOfflineCached &&
+                (hasPermission(result.role, 'assets:verify') ||
+                  hasPermission(result.role, 'audits:verify')) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await enqueueAction({
+                        operationType: 'qr_verification',
+                        payload: {
+                          assetId: result.verification.asset.id,
+                          verificationOutcome: 'verified',
+                          observedCondition: result.verification.asset.condition,
+                          observedRoom: result.verification.asset.room,
+                          findingsNotes: 'Quick offline QR scan match',
+                          photoUrl: '',
+                          verifiedDate: new Date().toISOString().slice(0, 10),
+                        },
+                      });
+                      setOfflineDraftNotice(
+                        `Draft — not official until synced: queued verification for ${result.verification.asset.assetCode}.`
+                      );
+                    }}
+                    className="min-h-[44px] sm:min-h-0 flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Queue Verification Draft</span>
+                  </button>
+                )}
               {onReportFault && hasPermission(result.role, 'faults:create') && (
                 <button
                   type="button"
@@ -251,7 +289,7 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
                       result.verification.asset.id
                     )
                   }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap cursor-pointer"
                 >
                   <AlertTriangle className="w-3.5 h-3.5" />
                   <span>Report Fault</span>
@@ -265,7 +303,7 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
                     result.verification.asset.id
                   )
                 }
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F1E36] hover:bg-[#172b4d] rounded-md whitespace-nowrap cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F1E36] hover:bg-[#172b4d] rounded-md whitespace-nowrap cursor-pointer"
               >
                 <QrCode className="w-3.5 h-3.5" />
                 <span>Open Full Record</span>

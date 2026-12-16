@@ -1068,6 +1068,20 @@ export interface OfflineSyncResultItem {
   serverRecord?: Record<string, unknown>;
 }
 
+export interface OfflineBundleAuditCampaign {
+  campaign: AuditCampaignRecord;
+  items: Array<{
+    id: number;
+    campaignId: number;
+    assetId: number;
+    verificationStatus: string;
+    notes: string;
+    assetCode: string;
+    assetName: string;
+    room: string;
+  }>;
+}
+
 export interface OfflineBundlePayload {
   organisationId: number;
   organisationName: string;
@@ -1075,6 +1089,10 @@ export interface OfflineBundlePayload {
   syncedAt: string;
   assets: AssetListRow[];
   workOrders: WorkOrderRow[];
+  faults?: FaultReportRow[];
+  assignments?: AssetAssignmentRow[];
+  spareParts?: SparePartRecord[];
+  auditCampaigns?: OfflineBundleAuditCampaign[];
   structure: {
     branches: Branch[];
     buildings: Building[];
@@ -1201,6 +1219,7 @@ export interface PlatformOverviewPayload {
     onboardingOrganisations: number;
     totalUsers: number;
     totalAssets: number;
+    assetsAddedThisMonth?: number;
     totalWorkOrders: number;
     totalOfflineSyncOps: number;
     planBreakdown: Record<string, number>;
@@ -1209,6 +1228,14 @@ export interface PlatformOverviewPayload {
     databaseStatus: 'healthy' | 'degraded';
     databaseLatencyMs: number;
     firebaseAdminConfigured: boolean;
+    firebaseTokenRevocationChecked?: boolean;
+    revocationCheckWarningInProduction?: boolean;
+    environment?: string;
+    backups?: {
+      configured: boolean;
+      statusLabel: string;
+      lastBackupAt: string | null;
+    };
     serverTimestamp: string;
     nodeVersion: string;
   };
@@ -1360,6 +1387,7 @@ export interface PlatformSecurityPayload {
     platformAdminEmailsConfigured: boolean;
     singleOwnerEnforced?: boolean;
     soleOwnerCount?: number;
+    revocationCheckWarningInProduction?: boolean;
   };
 }
 
@@ -1389,6 +1417,11 @@ export interface PlatformInfrastructurePayload {
     provider: string;
     statusLabel: string;
     note: string;
+  };
+  security?: {
+    environment: string;
+    firebaseTokenRevocationChecked: boolean;
+    revocationCheckWarningInProduction: boolean;
   };
   recentJobs: BackgroundJobRecord[];
 }
@@ -1450,6 +1483,184 @@ export interface PlatformNotificationsPayload {
     byCategory: Record<string, number>;
   };
 }
+
+// ========================
+// Subscriptions & Manual Billing
+// ========================
+export type SubscriptionStatusType = 'trial' | 'active' | 'grace' | 'suspended';
+export type BillingCycleType = 'monthly' | 'annual';
+export type InvoiceStatusType = 'pending' | 'recorded_paid' | 'void';
+export type UpgradeRequestStatusType = 'pending' | 'approved' | 'declined' | 'cancelled';
+
+export interface SubscriptionPlanFeatures {
+  qrVerification: boolean;
+  offlineSync: boolean;
+  maintenanceWorkflow: boolean;
+  accountabilityAudits: boolean;
+  financialIntelligence: boolean;
+  customOverridesAllowed: boolean;
+}
+
+export interface SubscriptionPlanItem {
+  id: number;
+  code: 'starter' | 'professional' | 'enterprise';
+  name: string;
+  audience?: string;
+  description: string;
+  monthlyPriceCents: number;
+  annualPriceCents: number;
+  currency: string;
+  maxUsers: number | null;
+  maxAssets: number | null;
+  maxBranches: number | null;
+  maxStorageBytes: number | null;
+  features?: SubscriptionPlanFeatures;
+  isActive?: boolean;
+}
+
+export interface EvaluatedSubscriptionStatus {
+  planCode: 'starter' | 'professional' | 'enterprise';
+  planName: string;
+  status: SubscriptionStatusType;
+  billingCycle: BillingCycleType;
+  trialEndsAt: string | null;
+  currentPeriodStart: string;
+  currentPeriodEnd: string | null;
+  graceEndsAt: string | null;
+  daysUntilTrialEnds: number | null;
+  daysUntilGraceEnds: number | null;
+  isTrialExpired: boolean;
+  isGraceExpired: boolean;
+  isWriteLocked: boolean;
+  writeLockReason: string | null;
+  overLimitResources: Array<'users' | 'assets' | 'branches' | 'storage'>;
+  nearLimitResources: Array<'users' | 'assets' | 'branches' | 'storage'>;
+  limits: {
+    maxUsers: number | null;
+    maxAssets: number | null;
+    maxBranches: number | null;
+    maxStorageBytes: number | null;
+  };
+  customOverrides: {
+    maxUsers: number | null;
+    maxAssets: number | null;
+    maxBranches: number | null;
+    maxStorageBytes: number | null;
+  };
+  usage: {
+    usersCount: number;
+    activeUsersCount: number;
+    invitedUsersCount: number;
+    assetsCount: number;
+    branchesCount: number;
+    storageBytes: number;
+  };
+  percentages: {
+    users: number | null;
+    assets: number | null;
+    branches: number | null;
+    storage: number | null;
+  };
+  onlinePaymentsConnected: false;
+  paymentStatusLabel: string;
+}
+
+export interface SubscriptionHistoryItem {
+  id: number;
+  organisationId: number;
+  organisationName?: string;
+  eventType: string;
+  previousPlanCode: string;
+  newPlanCode: string;
+  previousStatus: string;
+  newStatus: string;
+  reason: string;
+  actorUserId: number | null;
+  actorEmail: string;
+  metadataJson: string;
+  createdAt: string;
+}
+
+export interface SubscriptionUpgradeRequestItem {
+  id: number;
+  organisationId: number;
+  organisationName?: string;
+  requestedByUserId: number | null;
+  requestedByEmail: string;
+  currentPlanCode: string;
+  requestedPlanCode: string;
+  billingCycle: BillingCycleType;
+  notes: string;
+  status: UpgradeRequestStatusType;
+  resolutionReason: string;
+  resolvedByUserId: number | null;
+  resolvedByEmail: string;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubscriptionInvoiceItem {
+  id: number;
+  organisationId: number;
+  organisationName?: string;
+  invoiceNumber: string;
+  planCode: string;
+  billingCycle: BillingCycleType;
+  amountCents: number;
+  currency: string;
+  periodStart: string;
+  periodEnd: string;
+  status: InvoiceStatusType;
+  recordedManually: boolean;
+  paymentMethodNote: string;
+  notes: string;
+  issuedDate: string;
+  paidDate: string;
+  recordedByUserId: number | null;
+  recordedByEmail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BillingSummaryResponse {
+  subscription: EvaluatedSubscriptionStatus;
+  plans: SubscriptionPlanItem[];
+  history: SubscriptionHistoryItem[];
+  upgradeRequests: SubscriptionUpgradeRequestItem[];
+  invoices: SubscriptionInvoiceItem[];
+}
+
+export interface PlatformBillingTenantRow {
+  organisationId: number;
+  organisationName: string;
+  organisationSlug: string;
+  organisationStatus: string;
+  subscription: EvaluatedSubscriptionStatus;
+}
+
+export interface PlatformBillingOverviewPayload {
+  summary: {
+    totalOrganisations: number;
+    activeSubscriptions: number;
+    trialSubscriptions: number;
+    graceSubscriptions: number;
+    suspendedSubscriptions: number;
+    nearLimitOrganisations: number;
+    overLimitOrganisations: number;
+    pendingUpgradeRequests: number;
+    estimatedManualMrrCents: number;
+    totalRecordedPaidInvoicesCents: number;
+    onlinePaymentsConnected: false;
+    billingModeLabel: string;
+  };
+  plans: SubscriptionPlanItem[];
+  tenants: PlatformBillingTenantRow[];
+  upgradeRequests: SubscriptionUpgradeRequestItem[];
+  invoices: SubscriptionInvoiceItem[];
+  history: SubscriptionHistoryItem[];
+}
+
 
 
 

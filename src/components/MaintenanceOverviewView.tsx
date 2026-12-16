@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Calendar, CheckCircle2, Plus, RefreshCw, Wrench, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { MobileFilterSheet, MobileRecordCard, ResponsiveModal } from './MobilePrimitives';
 import {
   MAINTENANCE_FREQUENCIES,
   SCHEDULE_STATUSES,
@@ -222,7 +223,7 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
           <button
             type="button"
             onClick={loadData}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Refresh</span>
@@ -230,14 +231,14 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
           <button
             type="button"
             onClick={onOpenFaults}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
           >
             Fault Queue
           </button>
           <button
             type="button"
             onClick={onOpenWorkOrders}
-            className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap cursor-pointer"
           >
             Work Orders
           </button>
@@ -249,7 +250,7 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
                 if (!categoryId && categories[0]) setCategoryId(String(categories[0].id));
                 setShowCreateModal(true);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap cursor-pointer"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>New Schedule</span>
@@ -310,12 +311,12 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
       )}
 
       {/* Controls & Tabs */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
+      <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-full sm:w-fit">
           <button
             type="button"
             onClick={() => setTab('schedules')}
-            className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
+            className={`flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
               tab === 'schedules'
                 ? 'bg-white text-[#0F1E36] shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -326,7 +327,7 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
           <button
             type="button"
             onClick={() => setTab('calendar')}
-            className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
+            className={`flex-1 sm:flex-initial min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
               tab === 'calendar'
                 ? 'bg-white text-[#0F1E36] shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -337,7 +338,14 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
         </div>
 
         {tab === 'schedules' && (
-          <div className="flex flex-wrap items-center gap-2.5">
+          <MobileFilterSheet
+            activeFilterCount={[frequencyFilter, statusFilter].filter(Boolean).length}
+            onReset={() => {
+              setFrequencyFilter('');
+              setStatusFilter('');
+            }}
+            title="Filter Schedules"
+          >
             <select
               value={frequencyFilter}
               onChange={(e) => setFrequencyFilter(e.target.value)}
@@ -362,7 +370,7 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
                 </option>
               ))}
             </select>
-          </div>
+          </MobileFilterSheet>
         )}
       </div>
 
@@ -393,81 +401,66 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
               )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2.5 px-4 whitespace-nowrap">Schedule ID</th>
-                    <th className="py-2.5 px-4">Title & Instructions</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">Scope</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">Interval</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">Next Due</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">Technician</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
-                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
-                  {schedules.map((row) => (
-                    <tr key={row.schedule.id} className="hover:bg-slate-50/80">
-                      <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
-                        {row.schedule.scheduleCode}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900">{row.schedule.title}</div>
-                        <div className="text-[11px] text-slate-500 truncate max-w-xs">
-                          {row.schedule.instructions || 'Standard inspection checklist'}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
-                        {row.assetCode
-                          ? `${row.assetCode} · ${row.assetName}`
-                          : row.categoryName
-                          ? `Category: ${row.categoryName}`
-                          : 'Organisation-wide'}
-                      </td>
-                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap capitalize">
-                        {row.schedule.frequency === 'custom'
-                          ? `Every ${row.schedule.intervalDays} days`
-                          : row.schedule.frequency}
-                      </td>
-                      <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
-                        <div
-                          className={
-                            row.isOverdue
-                              ? 'text-red-700 font-semibold'
-                              : row.isUpcoming
-                              ? 'text-amber-700 font-semibold'
-                              : 'text-slate-800'
-                          }
-                        >
-                          {row.schedule.nextDueDate}
-                        </div>
-                        <div className="text-[11px] text-slate-400 font-sans">
-                          {row.isOverdue
-                            ? 'Overdue'
-                            : row.isUpcoming
-                            ? 'Due within 14 days'
-                            : row.schedule.lastCompletedDate
-                            ? `Last: ${row.schedule.lastCompletedDate}`
-                            : 'Scheduled'}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
-                        {row.schedule.assignedTechnicianName || 'Unassigned'}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap capitalize">
-                        <span
-                          className={
-                            row.schedule.status === 'active'
-                              ? 'font-semibold text-emerald-700'
-                              : 'font-medium text-slate-500'
-                          }
-                        >
-                          {row.schedule.status}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+            <>
+              <div className="md:hidden divide-y divide-slate-200">
+                {schedules.map((row) => (
+                  <MobileRecordCard
+                    key={row.schedule.id}
+                    code={row.schedule.scheduleCode}
+                    title={row.schedule.title}
+                    subtitle={
+                      row.assetCode
+                        ? `${row.assetCode} · ${row.assetName}`
+                        : row.categoryName
+                        ? `Category: ${row.categoryName}`
+                        : 'Organisation-wide'
+                    }
+                    badge={
+                      <span
+                        className={`text-xs capitalize ${
+                          row.schedule.status === 'active'
+                            ? 'font-semibold text-emerald-700'
+                            : 'font-medium text-slate-500'
+                        }`}
+                      >
+                        {row.schedule.status}
+                      </span>
+                    }
+                    summaryFields={[
+                      {
+                        label: 'Next Due',
+                        value: (
+                          <span
+                            className={
+                              row.isOverdue
+                                ? 'text-red-700 font-semibold'
+                                : row.isUpcoming
+                                ? 'text-amber-700 font-semibold'
+                                : ''
+                            }
+                          >
+                            {row.schedule.nextDueDate}
+                          </span>
+                        ),
+                      },
+                      {
+                        label: 'Interval',
+                        value:
+                          row.schedule.frequency === 'custom'
+                            ? `Every ${row.schedule.intervalDays}d`
+                            : row.schedule.frequency,
+                      },
+                    ]}
+                    detailFields={[
+                      { label: 'Technician', value: row.schedule.assignedTechnicianName || 'Unassigned' },
+                      { label: 'Last Completed', value: row.schedule.lastCompletedDate || 'Never' },
+                      {
+                        label: 'Instructions',
+                        value: row.schedule.instructions || 'Standard inspection checklist',
+                      },
+                    ]}
+                    actions={
+                      <>
                         {canExecute && row.schedule.status === 'active' && (
                           <button
                             type="button"
@@ -478,7 +471,7 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
                               setCompleteDowntime('0');
                               setCompleteCost('0');
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                            className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 rounded-md cursor-pointer"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>Complete</span>
@@ -488,17 +481,123 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
                           <button
                             type="button"
                             onClick={() => handleToggleScheduleStatus(row)}
-                            className="px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                            className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md cursor-pointer"
                           >
                             {row.schedule.status === 'active' ? 'Pause' : 'Resume'}
                           </button>
                         )}
-                      </td>
+                      </>
+                    }
+                  />
+                ))}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                      <th className="py-2.5 px-4 whitespace-nowrap">Schedule ID</th>
+                      <th className="py-2.5 px-4">Title & Instructions</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Scope</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Interval</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Next Due</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Technician</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Actions</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {schedules.map((row) => (
+                      <tr key={row.schedule.id} className="hover:bg-slate-50/80">
+                        <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
+                          {row.schedule.scheduleCode}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-slate-900">{row.schedule.title}</div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-xs">
+                            {row.schedule.instructions || 'Standard inspection checklist'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                          {row.assetCode
+                            ? `${row.assetCode} · ${row.assetName}`
+                            : row.categoryName
+                            ? `Category: ${row.categoryName}`
+                            : 'Organisation-wide'}
+                        </td>
+                        <td className="py-3 px-4 text-slate-700 whitespace-nowrap capitalize">
+                          {row.schedule.frequency === 'custom'
+                            ? `Every ${row.schedule.intervalDays} days`
+                            : row.schedule.frequency}
+                        </td>
+                        <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
+                          <div
+                            className={
+                              row.isOverdue
+                                ? 'text-red-700 font-semibold'
+                                : row.isUpcoming
+                                ? 'text-amber-700 font-semibold'
+                                : 'text-slate-800'
+                            }
+                          >
+                            {row.schedule.nextDueDate}
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-sans">
+                            {row.isOverdue
+                              ? 'Overdue'
+                              : row.isUpcoming
+                              ? 'Due within 14 days'
+                              : row.schedule.lastCompletedDate
+                              ? `Last: ${row.schedule.lastCompletedDate}`
+                              : 'Scheduled'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                          {row.schedule.assignedTechnicianName || 'Unassigned'}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap capitalize">
+                          <span
+                            className={
+                              row.schedule.status === 'active'
+                                ? 'font-semibold text-emerald-700'
+                                : 'font-medium text-slate-500'
+                            }
+                          >
+                            {row.schedule.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                          {canExecute && row.schedule.status === 'active' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCompletingRow(row);
+                                setCompletedDate(getTodayIsoDate());
+                                setCompleteNotes('');
+                                setCompleteDowntime('0');
+                                setCompleteCost('0');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Complete</span>
+                            </button>
+                          )}
+                          {canManage && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleScheduleStatus(row)}
+                              className="px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                            >
+                              {row.schedule.status === 'active' ? 'Pause' : 'Resume'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       ) : (
@@ -563,20 +662,12 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
 
       {/* Create Schedule Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white border border-slate-200 rounded-lg max-w-xl w-full p-6 my-8">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-              <h2 className="text-base font-bold text-[#0F1E36]">Create Preventive Schedule</h2>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateSchedule} className="mt-4 space-y-4">
+        <ResponsiveModal
+          onClose={() => setShowCreateModal(false)}
+          title="Create Preventive Schedule"
+          maxWidthClass="sm:max-w-xl"
+        >
+          <form onSubmit={handleCreateSchedule} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Maintenance Plan Title *
@@ -753,48 +844,35 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
                 />
               </div>
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-slate-200">
+              <div className="sticky bottom-0 bg-white flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-slate-200 pb-safe">
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
                 >
                   {submitting ? 'Saving…' : 'Create Schedule'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </ResponsiveModal>
       )}
 
       {/* Complete Cycle Modal */}
       {completingRow && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-6">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <div>
-                <div className="text-xs font-mono text-teal-700 font-semibold">
-                  {completingRow.schedule.scheduleCode}
-                </div>
-                <h2 className="text-base font-bold text-[#0F1E36]">Record Preventive Completion</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCompletingRow(null)}
-                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCompleteCycle} className="mt-4 space-y-4">
+        <ResponsiveModal
+          onClose={() => setCompletingRow(null)}
+          title="Record Preventive Completion"
+          subtitle={completingRow.schedule.scheduleCode}
+          maxWidthClass="sm:max-w-md"
+        >
+          <form onSubmit={handleCompleteCycle} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Completion Date *
@@ -811,13 +889,14 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Downtime (Hours)
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     min="0"
                     step="0.25"
                     value={completeDowntime}
@@ -831,6 +910,7 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     min="0"
                     step="0.01"
                     value={completeCost}
@@ -853,25 +933,24 @@ export const MaintenanceOverviewView: React.FC<MaintenanceOverviewViewProps> = (
                 />
               </div>
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-slate-200">
+              <div className="sticky bottom-0 bg-white flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-slate-200 pb-safe">
                 <button
                   type="button"
                   onClick={() => setCompletingRow(null)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
+                  className="min-h-[44px] sm:min-h-0 px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md cursor-pointer"
                 >
                   {submitting ? 'Recording…' : 'Complete Cycle'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </ResponsiveModal>
       )}
     </div>
   );

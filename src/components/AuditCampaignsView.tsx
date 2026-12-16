@@ -10,6 +10,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { BackButton } from './BackButton';
+import { MobileRecordCard, ResponsiveModal } from './MobilePrimitives';
 import {
   AUDIT_CAMPAIGN_SCOPES,
   AUDIT_CAMPAIGN_STATUSES,
@@ -189,7 +190,7 @@ export const AuditCampaignsView: React.FC<AuditCampaignsViewProps> = ({
           <button
             type="button"
             onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Audit Campaign</span>
@@ -219,94 +220,147 @@ export const AuditCampaignsView: React.FC<AuditCampaignsViewProps> = ({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-4 whitespace-nowrap">Code</th>
-                  <th className="py-2.5 px-4">Campaign & Scope</th>
-                  <th className="py-2.5 px-4">Auditor</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Schedule</th>
-                  <th className="py-2.5 px-4">Verification Progress</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Checklist</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {campaigns.map((row) => {
-                  const c = row.campaign;
-                  const pct =
-                    c.totalTargetAssets > 0
-                      ? Math.round((c.verifiedAssetsCount / c.totalTargetAssets) * 100)
-                      : 0;
-                  const scopeLabel =
-                    row.branchName ||
-                    row.departmentName ||
-                    row.categoryName ||
-                    AUDIT_CAMPAIGN_SCOPES.find((s) => s.value === c.scopeType)?.label ||
-                    c.scopeType;
-
-                  return (
-                    <tr
-                      key={c.id}
-                      onClick={() => openDetail(c.id)}
-                      className="hover:bg-slate-50/90 transition-colors cursor-pointer"
-                    >
-                      <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
-                        {c.campaignCode}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900">{c.title}</div>
-                        <div className="text-[11px] text-slate-500">Scope: {scopeLabel}</div>
-                      </td>
-                      <td className="py-3 px-4 text-slate-700">
-                        {c.assignedAuditorName || 'Unassigned'}
-                      </td>
-                      <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
-                        <div>{c.startDate}</div>
-                        <div className="text-[11px] text-slate-500">Due {c.dueDate}</div>
-                      </td>
-                      <td className="py-3 px-4 min-w-[160px]">
-                        <div className="flex items-center justify-between text-[11px] font-mono mb-1">
-                          <span>
-                            {c.verifiedAssetsCount} / {c.totalTargetAssets} verified
-                          </span>
-                          <span className="font-semibold text-[#0F1E36]">{pct}%</span>
-                        </div>
-                        <div className="h-1.5 w-full bg-slate-100 rounded overflow-hidden">
-                          <div className="h-full bg-teal-600" style={{ width: `${pct}%` }} />
-                        </div>
-                        {c.discrepancyCount > 0 && (
-                          <div className="text-[11px] text-red-700 font-medium mt-0.5">
-                            {c.discrepancyCount} discrepanc{c.discrepancyCount === 1 ? 'y' : 'ies'}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span className={`font-semibold ${getStatusClass(c.status)}`}>
-                          {AUDIT_CAMPAIGN_STATUSES.find((s) => s.value === c.status)?.label ??
-                            c.status}
-                        </span>
-                      </td>
-                      <td
-                        className="py-3 px-4 text-right whitespace-nowrap"
-                        onClick={(e) => e.stopPropagation()}
+          <>
+            <div className="md:hidden divide-y divide-slate-200">
+              {campaigns.map((row) => {
+                const c = row.campaign;
+                const pct =
+                  c.totalTargetAssets > 0
+                    ? Math.round((c.verifiedAssetsCount / c.totalTargetAssets) * 100)
+                    : 0;
+                const scopeLabel =
+                  row.branchName ||
+                  row.departmentName ||
+                  row.categoryName ||
+                  AUDIT_CAMPAIGN_SCOPES.find((s) => s.value === c.scopeType)?.label ||
+                  c.scopeType;
+                return (
+                  <MobileRecordCard
+                    key={c.id}
+                    code={c.campaignCode}
+                    title={c.title}
+                    onTitleClick={() => openDetail(c.id)}
+                    subtitle={`Scope: ${scopeLabel}`}
+                    badge={
+                      <span className={`text-xs font-semibold ${getStatusClass(c.status)}`}>
+                        {AUDIT_CAMPAIGN_STATUSES.find((s) => s.value === c.status)?.label ?? c.status}
+                      </span>
+                    }
+                    summaryFields={[
+                      { label: 'Progress', value: `${c.verifiedAssetsCount} / ${c.totalTargetAssets} (${pct}%)` },
+                      { label: 'Due Date', value: c.dueDate },
+                    ]}
+                    detailFields={[
+                      { label: 'Auditor', value: c.assignedAuditorName || 'Unassigned' },
+                      { label: 'Start Date', value: c.startDate },
+                      {
+                        label: 'Discrepancies',
+                        value: c.discrepancyCount > 0 ? `${c.discrepancyCount}` : 'None',
+                      },
+                    ]}
+                    actions={
+                      <button
+                        type="button"
+                        onClick={() => openDetail(c.id)}
+                        className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 rounded-md cursor-pointer"
                       >
-                        <button
-                          type="button"
-                          onClick={() => openDetail(c.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                        <ClipboardList className="w-3.5 h-3.5" />
+                        <span>Inspect</span>
+                      </button>
+                    }
+                  />
+                );
+              })}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-4 whitespace-nowrap">Code</th>
+                    <th className="py-2.5 px-4">Campaign & Scope</th>
+                    <th className="py-2.5 px-4">Auditor</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Schedule</th>
+                    <th className="py-2.5 px-4">Verification Progress</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Checklist</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {campaigns.map((row) => {
+                    const c = row.campaign;
+                    const pct =
+                      c.totalTargetAssets > 0
+                        ? Math.round((c.verifiedAssetsCount / c.totalTargetAssets) * 100)
+                        : 0;
+                    const scopeLabel =
+                      row.branchName ||
+                      row.departmentName ||
+                      row.categoryName ||
+                      AUDIT_CAMPAIGN_SCOPES.find((s) => s.value === c.scopeType)?.label ||
+                      c.scopeType;
+
+                    return (
+                      <tr
+                        key={c.id}
+                        onClick={() => openDetail(c.id)}
+                        className="hover:bg-slate-50/90 transition-colors cursor-pointer"
+                      >
+                        <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36] whitespace-nowrap">
+                          {c.campaignCode}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-slate-900">{c.title}</div>
+                          <div className="text-[11px] text-slate-500">Scope: {scopeLabel}</div>
+                        </td>
+                        <td className="py-3 px-4 text-slate-700">
+                          {c.assignedAuditorName || 'Unassigned'}
+                        </td>
+                        <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap">
+                          <div>{c.startDate}</div>
+                          <div className="text-[11px] text-slate-500">Due {c.dueDate}</div>
+                        </td>
+                        <td className="py-3 px-4 min-w-[160px]">
+                          <div className="flex items-center justify-between text-[11px] font-mono mb-1">
+                            <span>
+                              {c.verifiedAssetsCount} / {c.totalTargetAssets} verified
+                            </span>
+                            <span className="font-semibold text-[#0F1E36]">{pct}%</span>
+                          </div>
+                          <div className="h-1.5 w-full bg-slate-100 rounded overflow-hidden">
+                            <div className="h-full bg-teal-600" style={{ width: `${pct}%` }} />
+                          </div>
+                          {c.discrepancyCount > 0 && (
+                            <div className="text-[11px] text-red-700 font-medium mt-0.5">
+                              {c.discrepancyCount} discrepanc{c.discrepancyCount === 1 ? 'y' : 'ies'}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span className={`font-semibold ${getStatusClass(c.status)}`}>
+                            {AUDIT_CAMPAIGN_STATUSES.find((s) => s.value === c.status)?.label ??
+                              c.status}
+                          </span>
+                        </td>
+                        <td
+                          className="py-3 px-4 text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <ClipboardList className="w-3.5 h-3.5" />
-                          <span>Inspect</span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                          <button
+                            type="button"
+                            onClick={() => openDetail(c.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                          >
+                            <ClipboardList className="w-3.5 h-3.5" />
+                            <span>Inspect</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
@@ -329,15 +383,15 @@ export const AuditCampaignsView: React.FC<AuditCampaignsViewProps> = ({
       {/* Campaign Detail & Checklist Drawer */}
       {(detail || detailLoading) && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 flex justify-end">
-          <div className="bg-white w-full max-w-3xl h-full overflow-y-auto border-l border-slate-200 p-6">
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-              <div className="flex items-start gap-3">
+          <div className="bg-white w-full max-w-3xl h-full overflow-y-auto border-l border-slate-200 p-4 sm:p-6 pt-safe pb-safe">
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
+              <div className="flex items-start gap-2.5 min-w-0">
                 <BackButton onClick={() => setDetail(null)} label="Back" destinationHint="Audit Campaigns" />
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs font-mono font-semibold text-teal-700">
                     {detail?.campaign.campaignCode || 'Loading…'}
                   </div>
-                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">
+                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5 break-words">
                     {detail?.campaign.title || 'Loading audit checklist'}
                   </h2>
                   {detail && (
@@ -354,7 +408,7 @@ export const AuditCampaignsView: React.FC<AuditCampaignsViewProps> = ({
                 type="button"
                 onClick={() => setDetail(null)}
                 aria-label="Close campaign drawer"
-                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 cursor-pointer"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 shrink-0 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -460,7 +514,56 @@ export const AuditCampaignsView: React.FC<AuditCampaignsViewProps> = ({
                   <h3 className="text-sm font-semibold text-[#0F1E36] mb-3">
                     Target Assets Checklist ({detail.items.length})
                   </h3>
-                  <div className="border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="md:hidden border border-slate-200 rounded-lg divide-y divide-slate-200 overflow-hidden">
+                    {detail.items.map((entry) => (
+                      <MobileRecordCard
+                        key={entry.item.id}
+                        code={entry.assetCode}
+                        title={entry.assetName}
+                        badge={
+                          <span
+                            className={`text-xs capitalize font-semibold ${
+                              entry.item.verificationStatus === 'verified'
+                                ? 'text-emerald-700'
+                                : entry.item.verificationStatus === 'pending'
+                                  ? 'text-slate-500'
+                                  : 'text-red-700'
+                            }`}
+                          >
+                            {entry.item.verificationStatus}
+                          </span>
+                        }
+                        summaryFields={[
+                          {
+                            label: 'Location',
+                            value:
+                              [entry.branchName, entry.departmentName, entry.room]
+                                .filter(Boolean)
+                                .join(' / ') || 'Unassigned',
+                          },
+                          { label: 'Custodian', value: entry.custodianName || 'Unassigned' },
+                        ]}
+                        actions={
+                          canVerify &&
+                          !['approved', 'closed'].includes(detail.campaign.status) ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cid = detail.campaign.id;
+                                const aid = entry.item.assetId;
+                                setDetail(null);
+                                onVerifyInCampaign(cid, aid);
+                              }}
+                              className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 rounded-md cursor-pointer"
+                            >
+                              Verify
+                            </button>
+                          ) : undefined
+                        }
+                      />
+                    ))}
+                  </div>
+                  <div className="hidden md:block border border-slate-200 rounded-lg overflow-hidden">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
@@ -597,25 +700,13 @@ const CreateCampaignModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-lg max-w-2xl w-full p-6 my-8 max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-          <div>
-            <h2 className="text-lg font-bold text-[#0F1E36]">Create Physical Audit Campaign</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Generates a trackable verification checklist across the chosen scope.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+    <ResponsiveModal
+      onClose={onClose}
+      title="Create Physical Audit Campaign"
+      subtitle="Generates a trackable verification checklist across the chosen scope."
+      maxWidthClass="sm:max-w-2xl"
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
             <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-md text-sm text-red-800">
               {error}
@@ -788,24 +879,23 @@ const CreateCampaignModal: React.FC<{
             </div>
           </div>
 
-          <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
+          <div className="sticky bottom-0 bg-white pt-4 border-t border-slate-200 flex flex-col-reverse sm:flex-row justify-end gap-2.5 pb-safe">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
             >
               {submitting ? 'Creating…' : 'Launch Campaign'}
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </ResponsiveModal>
   );
 };

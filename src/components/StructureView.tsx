@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { hasPermission } from '../shared/asetra';
 import type { Branch, Building, Department } from '../types/client';
+import { MobileRecordCard } from './MobilePrimitives';
 
 type Tab = 'branches' | 'buildings' | 'departments';
 
@@ -190,7 +191,7 @@ export const StructureView: React.FC = () => {
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start overflow-x-auto max-w-full">
           {(
             [
               { id: 'branches', label: `Branches (${branches.length})` },
@@ -202,7 +203,7 @@ export const StructureView: React.FC = () => {
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 tab === item.id
                   ? 'bg-white text-[#0F1E36] shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -229,158 +230,264 @@ export const StructureView: React.FC = () => {
           {/* List Table */}
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-lg overflow-hidden">
             {tab === 'branches' && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                      <th className="py-2.5 px-4">Code</th>
-                      <th className="py-2.5 px-4">Branch Name</th>
-                      <th className="py-2.5 px-4">City / Address</th>
-                      <th className="py-2.5 px-4">Phone</th>
-                      {canManage && <th className="py-2.5 px-4 text-right">Remove</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
-                    {branches.map((b) => (
-                      <tr key={b.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36]">
-                          {b.code}
-                        </td>
-                        <td className="py-3 px-4 font-medium text-slate-900">
-                          {b.name}
-                          {b.isHeadquarters && (
-                            <span className="text-teal-700 font-normal ml-1.5">· Headquarters</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-slate-600">
-                          {[b.city, b.address].filter(Boolean).join(', ') || '—'}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-slate-600">{b.phone || '—'}</td>
-                        {canManage && (
-                          <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(`/api/branches/${b.id}`)}
-                              className="p-1.5 text-slate-400 hover:text-red-700 rounded hover:bg-red-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+              <>
+                <div className="md:hidden divide-y divide-slate-100">
+                  {branches.map((b) => (
+                    <MobileRecordCard
+                      key={b.id}
+                      code={b.code}
+                      title={b.name}
+                      subtitle={[b.city, b.address].filter(Boolean).join(', ') || undefined}
+                      badge={
+                        b.isHeadquarters ? (
+                          <span className="text-xs font-medium text-teal-700">Headquarters</span>
+                        ) : undefined
+                      }
+                      summaryFields={[{ label: 'Phone', value: b.phone || '—' }]}
+                      actions={
+                        canManage ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(`/api/branches/${b.id}`)}
+                            aria-label={`Delete ${b.name}`}
+                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-3 text-xs text-red-700 border border-slate-200 rounded hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4 mr-1" />
+                            Remove
+                          </button>
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                  {branches.length === 0 && (
+                    <div className="py-8 text-center text-xs text-slate-500">
+                      No branches added yet.
+                    </div>
+                  )}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                        <th className="py-2.5 px-4">Code</th>
+                        <th className="py-2.5 px-4">Branch Name</th>
+                        <th className="py-2.5 px-4">City / Address</th>
+                        <th className="py-2.5 px-4">Phone</th>
+                        {canManage && <th className="py-2.5 px-4 text-right">Remove</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {branches.map((b) => (
+                        <tr key={b.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36]">
+                            {b.code}
                           </td>
-                        )}
-                      </tr>
-                    ))}
-                    {branches.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="py-8 text-center text-slate-500">
-                          No branches added yet.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                          <td className="py-3 px-4 font-medium text-slate-900">
+                            {b.name}
+                            {b.isHeadquarters && (
+                              <span className="text-teal-700 font-normal ml-1.5">· Headquarters</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600">
+                            {[b.city, b.address].filter(Boolean).join(', ') || '—'}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-600">{b.phone || '—'}</td>
+                          {canManage && (
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(`/api/branches/${b.id}`)}
+                                className="p-1.5 text-slate-400 hover:text-red-700 rounded hover:bg-red-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                      {branches.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="py-8 text-center text-slate-500">
+                            No branches added yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
 
             {tab === 'buildings' && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                      <th className="py-2.5 px-4">Code</th>
-                      <th className="py-2.5 px-4">Building / Facility</th>
-                      <th className="py-2.5 px-4">Branch</th>
-                      <th className="py-2.5 px-4 text-right">Floors</th>
-                      {canManage && <th className="py-2.5 px-4 text-right">Remove</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
-                    {buildings.map((bld) => (
-                      <tr key={bld.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36]">
-                          {bld.code}
-                        </td>
-                        <td className="py-3 px-4 font-medium text-slate-900">{bld.name}</td>
-                        <td className="py-3 px-4 text-slate-600">
-                          {branchNameMap.get(bld.branchId) || '—'}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
-                          {bld.floorsCount}
-                        </td>
-                        {canManage && (
-                          <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(`/api/buildings/${bld.id}`)}
-                              className="p-1.5 text-slate-400 hover:text-red-700 rounded hover:bg-red-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+              <>
+                <div className="md:hidden divide-y divide-slate-100">
+                  {buildings.map((bld) => (
+                    <MobileRecordCard
+                      key={bld.id}
+                      code={bld.code}
+                      title={bld.name}
+                      summaryFields={[
+                        { label: 'Branch', value: branchNameMap.get(bld.branchId) || '—' },
+                        { label: 'Floors', value: bld.floorsCount },
+                      ]}
+                      actions={
+                        canManage ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(`/api/buildings/${bld.id}`)}
+                            aria-label={`Delete ${bld.name}`}
+                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-3 text-xs text-red-700 border border-slate-200 rounded hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4 mr-1" />
+                            Remove
+                          </button>
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                  {buildings.length === 0 && (
+                    <div className="py-8 text-center text-xs text-slate-500">
+                      No buildings registered yet.
+                    </div>
+                  )}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                        <th className="py-2.5 px-4">Code</th>
+                        <th className="py-2.5 px-4">Building / Facility</th>
+                        <th className="py-2.5 px-4">Branch</th>
+                        <th className="py-2.5 px-4 text-right">Floors</th>
+                        {canManage && <th className="py-2.5 px-4 text-right">Remove</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {buildings.map((bld) => (
+                        <tr key={bld.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36]">
+                            {bld.code}
                           </td>
-                        )}
-                      </tr>
-                    ))}
-                    {buildings.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="py-8 text-center text-slate-500">
-                          No buildings registered yet.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                          <td className="py-3 px-4 font-medium text-slate-900">{bld.name}</td>
+                          <td className="py-3 px-4 text-slate-600">
+                            {branchNameMap.get(bld.branchId) || '—'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {bld.floorsCount}
+                          </td>
+                          {canManage && (
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(`/api/buildings/${bld.id}`)}
+                                className="p-1.5 text-slate-400 hover:text-red-700 rounded hover:bg-red-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                      {buildings.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="py-8 text-center text-slate-500">
+                            No buildings registered yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
 
             {tab === 'departments' && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                      <th className="py-2.5 px-4">Code</th>
-                      <th className="py-2.5 px-4">Department</th>
-                      <th className="py-2.5 px-4">Branch</th>
-                      <th className="py-2.5 px-4">Cost Center</th>
-                      <th className="py-2.5 px-4">Department Head</th>
-                      {canManage && <th className="py-2.5 px-4 text-right">Remove</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
-                    {departments.map((d) => (
-                      <tr key={d.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36]">
-                          {d.code}
-                        </td>
-                        <td className="py-3 px-4 font-medium text-slate-900">{d.name}</td>
-                        <td className="py-3 px-4 text-slate-600">
-                          {d.branchId ? branchNameMap.get(d.branchId) || '—' : 'All Branches'}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-slate-600">
-                          {d.costCenter || '—'}
-                        </td>
-                        <td className="py-3 px-4 text-slate-700">{d.headName || '—'}</td>
-                        {canManage && (
-                          <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(`/api/departments/${d.id}`)}
-                              className="p-1.5 text-slate-400 hover:text-red-700 rounded hover:bg-red-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+              <>
+                <div className="md:hidden divide-y divide-slate-100">
+                  {departments.map((d) => (
+                    <MobileRecordCard
+                      key={d.id}
+                      code={d.code}
+                      title={d.name}
+                      summaryFields={[
+                        {
+                          label: 'Branch',
+                          value: d.branchId ? branchNameMap.get(d.branchId) || '—' : 'All Branches',
+                        },
+                        { label: 'Cost Center', value: d.costCenter || '—' },
+                      ]}
+                      detailFields={[{ label: 'Department Head', value: d.headName || '—' }]}
+                      actions={
+                        canManage ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(`/api/departments/${d.id}`)}
+                            aria-label={`Delete ${d.name}`}
+                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-3 text-xs text-red-700 border border-slate-200 rounded hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4 mr-1" />
+                            Remove
+                          </button>
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                  {departments.length === 0 && (
+                    <div className="py-8 text-center text-xs text-slate-500">
+                      No departments registered yet.
+                    </div>
+                  )}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                        <th className="py-2.5 px-4">Code</th>
+                        <th className="py-2.5 px-4">Department</th>
+                        <th className="py-2.5 px-4">Branch</th>
+                        <th className="py-2.5 px-4">Cost Center</th>
+                        <th className="py-2.5 px-4">Department Head</th>
+                        {canManage && <th className="py-2.5 px-4 text-right">Remove</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {departments.map((d) => (
+                        <tr key={d.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4 font-mono font-semibold text-[#0F1E36]">
+                            {d.code}
                           </td>
-                        )}
-                      </tr>
-                    ))}
-                    {departments.length === 0 && (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-500">
-                          No departments registered yet.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                          <td className="py-3 px-4 font-medium text-slate-900">{d.name}</td>
+                          <td className="py-3 px-4 text-slate-600">
+                            {d.branchId ? branchNameMap.get(d.branchId) || '—' : 'All Branches'}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-600">
+                            {d.costCenter || '—'}
+                          </td>
+                          <td className="py-3 px-4 text-slate-700">{d.headName || '—'}</td>
+                          {canManage && (
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(`/api/departments/${d.id}`)}
+                                className="p-1.5 text-slate-400 hover:text-red-700 rounded hover:bg-red-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                      {departments.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-slate-500">
+                            No departments registered yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
 
@@ -451,14 +558,15 @@ export const StructureView: React.FC = () => {
                         Phone
                       </label>
                       <input
-                        type="text"
+                        type="tel"
+                        inputMode="tel"
                         value={bPhone}
                         onChange={(e) => setBPhone(e.target.value)}
                         placeholder="Contact phone"
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
                       />
                     </div>
-                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <label className="flex items-center gap-2 min-h-[44px] text-xs text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={bHq}
@@ -470,7 +578,7 @@ export const StructureView: React.FC = () => {
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="w-full py-2.5 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
+                      className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
                     >
                       {submitting ? 'Saving…' : 'Add Branch'}
                     </button>
@@ -540,6 +648,7 @@ export const StructureView: React.FC = () => {
                           </label>
                           <input
                             type="number"
+                            inputMode="numeric"
                             min={1}
                             max={200}
                             value={bldFloors}
@@ -551,7 +660,7 @@ export const StructureView: React.FC = () => {
                       <button
                         type="submit"
                         disabled={submitting}
-                        className="w-full py-2.5 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
+                        className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
                       >
                         {submitting ? 'Saving…' : 'Add Building'}
                       </button>
@@ -639,7 +748,7 @@ export const StructureView: React.FC = () => {
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="w-full py-2.5 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
+                      className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
                     >
                       {submitting ? 'Saving…' : 'Add Department'}
                     </button>

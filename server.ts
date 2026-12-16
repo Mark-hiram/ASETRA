@@ -5,12 +5,45 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { apiRouter } from './src/server/routes/api.ts';
+import { runSubscriptionLifecycleJob } from './src/server/billing/subscriptions.ts';
+import { auditProductionRevocationStartup } from './src/server/routes/platform.ts';
 import { platformTelemetryMiddleware } from './src/server/platformTelemetry.ts';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+function scheduleSubscriptionLifecycleTimer() {
+  if (process.env.NODE_ENV === 'test') return;
+  if (!process.env.SQL_HOST && !process.env.DATABASE_URL) return;
+
+  let running = false;
+  const executeSafe = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runSubscriptionLifecycleJob({
+        triggeredByName: 'System Scheduler',
+        recordJobRow: true,
+      });
+    } catch (err) {
+      console.warn('Scheduled subscription lifecycle check skipped:', (err as Error)?.message || err);
+    } finally {
+      running = false;
+    }
+  };
+
+  const initialDelay = setTimeout(() => {
+    void executeSafe();
+  }, 45_000);
+  initialDelay.unref();
+
+  const periodicInterval = setInterval(() => {
+    void executeSafe();
+  }, 6 * 60 * 60 * 1000);
+  periodicInterval.unref();
+}
 
 async function startServer() {
   const app = express();
@@ -59,8 +92,11 @@ async function startServer() {
     });
   }
 
+  await auditProductionRevocationStartup();
+
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`ASETRA server listening on port ${port}`);
+    scheduleSubscriptionLifecycleTimer();
   });
 }
 

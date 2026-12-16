@@ -634,7 +634,7 @@ describe('ASETRA Phase 3.5 Security, Workflow & Database Hardening', () => {
       uOrgBId = u4.rows[0].id;
 
       const o1 = await client.query(
-        `INSERT INTO organisations (name, slug, type, asset_id_prefix, created_by_user_id) VALUES ($1, $2, 'company', 'P3A', $3) RETURNING id`,
+        `INSERT INTO organisations (name, slug, type, asset_id_prefix, subscription_plan, created_by_user_id) VALUES ($1, $2, 'company', 'P3A', 'professional', $3) RETURNING id`,
         [`P35 Org A ${uniq}`, `p35-a-${uniq}`, uMgrId]
       );
       orgAId = o1.rows[0].id;

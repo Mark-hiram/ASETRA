@@ -1,5 +1,6 @@
 import { relations, sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -1332,3 +1333,139 @@ export const platformSupportSessions = pgTable(
     index('platform_support_sessions_admin_status_idx').on(table.adminUserId, table.status),
   ]
 );
+
+// ========================
+// Phase 7: Subscriptions, Enforced Quotas & Manual Billing (No Online Payment Provider)
+// ========================
+export const subscriptionPlans = pgTable('subscription_plans', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(), // starter | professional | enterprise
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  monthlyPriceCents: integer('monthly_price_cents').notNull().default(0),
+  annualPriceCents: integer('annual_price_cents').notNull().default(0),
+  currency: text('currency').notNull().default('USD'),
+  maxUsers: integer('max_users'),
+  maxAssets: integer('max_assets'),
+  maxBranches: integer('max_branches'),
+  maxStorageBytes: bigint('max_storage_bytes', { mode: 'number' }),
+  featuresJson: text('features_json').notNull().default('{}'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const organisationSubscriptions = pgTable(
+  'organisation_subscriptions',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    planCode: text('plan_code').notNull().default('starter'),
+    status: text('status').notNull().default('trial'), // trial | active | grace | suspended
+    billingCycle: text('billing_cycle').notNull().default('monthly'), // monthly | annual
+    trialEndsAt: timestamp('trial_ends_at'),
+    currentPeriodStart: timestamp('current_period_start').defaultNow().notNull(),
+    currentPeriodEnd: timestamp('current_period_end'),
+    graceEndsAt: timestamp('grace_ends_at'),
+    customMaxUsers: integer('custom_max_users'),
+    customMaxAssets: integer('custom_max_assets'),
+    customMaxBranches: integer('custom_max_branches'),
+    customMaxStorageBytes: bigint('custom_max_storage_bytes', { mode: 'number' }),
+    notes: text('notes').notNull().default(''),
+    updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('org_subscriptions_org_idx').on(table.organisationId)]
+);
+
+export const subscriptionHistory = pgTable(
+  'subscription_history',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    eventType: text('event_type').notNull(), // trial_started | plan_changed | status_changed | limits_updated | upgrade_requested | upgrade_approved | upgrade_declined | invoice_recorded | lifecycle_transition
+    previousPlanCode: text('previous_plan_code').notNull().default(''),
+    newPlanCode: text('new_plan_code').notNull().default(''),
+    previousStatus: text('previous_status').notNull().default(''),
+    newStatus: text('new_status').notNull().default(''),
+    reason: text('reason').notNull().default(''),
+    actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorEmail: text('actor_email').notNull().default('System'),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('subscription_history_org_created_idx').on(table.organisationId, table.createdAt)]
+);
+
+export const subscriptionUpgradeRequests = pgTable(
+  'subscription_upgrade_requests',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    requestedByUserId: integer('requested_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    requestedByEmail: text('requested_by_email').notNull().default(''),
+    currentPlanCode: text('current_plan_code').notNull(),
+    requestedPlanCode: text('requested_plan_code').notNull(),
+    billingCycle: text('billing_cycle').notNull().default('monthly'), // monthly | annual
+    notes: text('notes').notNull().default(''),
+    status: text('status').notNull().default('pending'), // pending | approved | declined | cancelled
+    resolutionReason: text('resolution_reason').notNull().default(''),
+    resolvedByUserId: integer('resolved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    resolvedByEmail: text('resolved_by_email').notNull().default(''),
+    resolvedAt: timestamp('resolved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('subscription_upgrade_req_org_status_idx').on(table.organisationId, table.status),
+  ]
+);
+
+export const subscriptionInvoices = pgTable(
+  'subscription_invoices',
+  {
+    id: serial('id').primaryKey(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    invoiceNumber: text('invoice_number').notNull().unique(),
+    planCode: text('plan_code').notNull(),
+    billingCycle: text('billing_cycle').notNull().default('monthly'),
+    amountCents: integer('amount_cents').notNull().default(0),
+    currency: text('currency').notNull().default('USD'),
+    periodStart: text('period_start').notNull(), // YYYY-MM-DD
+    periodEnd: text('period_end').notNull(), // YYYY-MM-DD
+    status: text('status').notNull().default('pending'), // pending | recorded_paid | void
+    recordedManually: boolean('recorded_manually').notNull().default(true),
+    paymentMethodNote: text('payment_method_note')
+      .notNull()
+      .default('Manual / Offline Record — No Online Payment Provider'),
+    notes: text('notes').notNull().default(''),
+    issuedDate: text('issued_date').notNull(), // YYYY-MM-DD
+    paidDate: text('paid_date').notNull().default(''),
+    recordedByUserId: integer('recorded_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    recordedByEmail: text('recorded_by_email').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('subscription_invoices_org_created_idx').on(table.organisationId, table.createdAt),
+    check('subscription_invoices_amount_non_negative', sql`${table.amountCents} >= 0`),
+  ]
+);
+

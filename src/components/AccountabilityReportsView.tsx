@@ -3,6 +3,7 @@ import { Printer, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import type { AccountabilityDashboardPayload } from '../types/client';
+import { MobileRecordCard } from './MobilePrimitives';
 
 function formatMoney(amount: number, currency: string): string {
   try {
@@ -61,11 +62,11 @@ export const AccountabilityReportsView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={loadReport}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Refresh</span>
@@ -73,7 +74,7 @@ export const AccountabilityReportsView: React.FC = () => {
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F1E36] hover:bg-[#172b4d] rounded-md cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F1E36] hover:bg-[#172b4d] rounded-md cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Print Report</span>
@@ -96,7 +97,7 @@ export const AccountabilityReportsView: React.FC = () => {
       ) : (
         <>
           {/* 6 Executive KPIs */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
             <div className="bg-white border border-slate-200 rounded-lg p-4">
               <div className="text-xs font-medium text-slate-500">Assigned Assets</div>
               <div className="mt-1.5 text-2xl font-bold text-[#0F1E36] font-mono tabular-nums">
@@ -159,47 +160,66 @@ export const AccountabilityReportsView: React.FC = () => {
               {data.assetsByCustodian.length === 0 ? (
                 <p className="mt-4 text-xs text-slate-500">No asset custody records found.</p>
               ) : (
-                <div className="mt-4 overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-[11px] text-slate-500">
-                        <th className="py-2 pr-3">Custodian</th>
-                        <th className="py-2 px-2 text-right">Assets</th>
-                        <th className="py-2 px-2 text-right">Unsigned</th>
-                        <th className="py-2 px-2 text-right">Overdue</th>
-                        <th className="py-2 pl-2 text-right">Value</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {data.assetsByCustodian.map((c) => (
-                        <tr key={c.custodianName}>
-                          <td className="py-2.5 pr-3">
-                            <div className="font-medium text-slate-900">{c.custodianName}</div>
-                            {c.custodianEmail && (
-                              <div className="text-[11px] text-slate-500">{c.custodianEmail}</div>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-2 text-right font-mono tabular-nums font-semibold text-[#0F1E36]">
-                            {c.assetCount}
-                          </td>
-                          <td className="py-2.5 px-2 text-right font-mono tabular-nums text-amber-700">
-                            {c.unacknowledgedCount}
-                          </td>
-                          <td
-                            className={`py-2.5 px-2 text-right font-mono tabular-nums font-semibold ${
-                              c.overdueReturnsCount > 0 ? 'text-red-700' : 'text-slate-500'
-                            }`}
-                          >
-                            {c.overdueReturnsCount}
-                          </td>
-                          <td className="py-2.5 pl-2 text-right font-mono tabular-nums text-slate-800">
-                            {formatMoney(c.totalValue, currency)}
-                          </td>
+                <>
+                  <div className="mt-4 md:hidden divide-y divide-slate-100 border border-slate-100 rounded-md overflow-hidden">
+                    {data.assetsByCustodian.map((c) => (
+                      <MobileRecordCard
+                        key={c.custodianName}
+                        title={c.custodianName}
+                        subtitle={c.custodianEmail || undefined}
+                        summaryFields={[
+                          { label: 'Assets', value: c.assetCount },
+                          { label: 'Value', value: formatMoney(c.totalValue, currency) },
+                        ]}
+                        detailFields={[
+                          { label: 'Unsigned Handovers', value: c.unacknowledgedCount },
+                          { label: 'Overdue Returns', value: c.overdueReturnsCount },
+                        ]}
+                      />
+                    ))}
+                  </div>
+                  <div className="hidden md:block mt-4 overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-[11px] text-slate-500">
+                          <th className="py-2 pr-3">Custodian</th>
+                          <th className="py-2 px-2 text-right">Assets</th>
+                          <th className="py-2 px-2 text-right">Unsigned</th>
+                          <th className="py-2 px-2 text-right">Overdue</th>
+                          <th className="py-2 pl-2 text-right">Value</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {data.assetsByCustodian.map((c) => (
+                          <tr key={c.custodianName}>
+                            <td className="py-2.5 pr-3">
+                              <div className="font-medium text-slate-900">{c.custodianName}</div>
+                              {c.custodianEmail && (
+                                <div className="text-[11px] text-slate-500">{c.custodianEmail}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-mono tabular-nums font-semibold text-[#0F1E36]">
+                              {c.assetCount}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-mono tabular-nums text-amber-700">
+                              {c.unacknowledgedCount}
+                            </td>
+                            <td
+                              className={`py-2.5 px-2 text-right font-mono tabular-nums font-semibold ${
+                                c.overdueReturnsCount > 0 ? 'text-red-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {c.overdueReturnsCount}
+                            </td>
+                            <td className="py-2.5 pl-2 text-right font-mono tabular-nums text-slate-800">
+                              {formatMoney(c.totalValue, currency)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </section>
 

@@ -43,13 +43,17 @@ import {
   ASSIGNMENT_TYPES,
   AUDIT_CAMPAIGN_SCOPES,
   AUDIT_FINDING_TYPES,
+  MAX_INLINE_PHOTO_DATA_URL_LENGTH,
   VERIFICATION_OUTCOMES,
   canTransitionAuditCampaignStatus,
+  estimateAttachmentBytes,
   getTodayIsoDate,
   hasPermission,
   isAssignmentReturnOverdue,
+  isSafeAssetPhotoValue,
 } from '../../shared/asetra.ts';
 import type { Permission } from '../../shared/asetra.ts';
+import { enforceSubscriptionQuotaInTx } from '../billing/subscriptions.ts';
 
 const safeHttpUrlSchema = z
   .string()
@@ -67,6 +71,14 @@ const safeHttpUrlSchema = z
     },
     { message: 'URL must start with http:// or https://' }
   );
+
+const safePhotoUrlSchema = z
+  .string()
+  .trim()
+  .max(MAX_INLINE_PHOTO_DATA_URL_LENGTH)
+  .refine(isSafeAssetPhotoValue, {
+    message: 'Photo must be an http(s) URL or a compressed JPEG/PNG/WebP image capture.',
+  });
 
 const isoDateSchema = z
   .string()
@@ -100,7 +112,7 @@ const createAssignmentSchema = z
     expectedReturnDate: optionalIsoDateSchema.default(''),
     conditionOnIssue: z.enum(assetConditions).default('good'),
     handoverNotes: z.string().trim().max(1500).default(''),
-    handoverPhotoUrl: safeHttpUrlSchema.default(''),
+    handoverPhotoUrl: safePhotoUrlSchema.default(''),
   })
   .strict();
 
@@ -120,7 +132,7 @@ const returnAssignmentSchema = z
     returnedDate: isoDateSchema.optional(),
     conditionOnReturn: z.enum(assetConditions),
     returnNotes: z.string().trim().max(1500).default(''),
-    returnPhotoUrl: safeHttpUrlSchema.default(''),
+    returnPhotoUrl: safePhotoUrlSchema.default(''),
     assetStatusAfterReturn: z
       .enum(['active', 'in_maintenance', 'retired'])
       .default('active'),
@@ -177,7 +189,7 @@ const createVerificationSchema = z
     observedCondition: z.enum(assetConditions).or(z.literal('')).default(''),
     unregisteredAssetLabel: z.string().trim().max(200).default(''),
     findingsNotes: z.string().trim().max(1500).default(''),
-    photoUrl: safeHttpUrlSchema.default(''),
+    photoUrl: safePhotoUrlSchema.default(''),
     verifiedDate: isoDateSchema.optional(),
     createFindingOnIssue: z.boolean().default(true),
   })
@@ -224,7 +236,7 @@ const createFindingSchema = z
     title: z.string().trim().min(3, 'Finding title is required').max(160),
     description: z.string().trim().min(3, 'Finding description is required').max(2000),
     evidenceUrl: safeHttpUrlSchema.default(''),
-    photoUrl: safeHttpUrlSchema.default(''),
+    photoUrl: safePhotoUrlSchema.default(''),
     correctiveAction: z.string().trim().max(1500).default(''),
     assignedToMembershipId: z.number().int().positive().nullable().optional(),
     dueDate: optionalIsoDateSchema.default(''),
@@ -235,7 +247,7 @@ const updateFindingSchema = z
   .object({
     severity: z.enum(['low', 'medium', 'high', 'critical']).optional(),
     evidenceUrl: safeHttpUrlSchema.optional(),
-    photoUrl: safeHttpUrlSchema.optional(),
+    photoUrl: safePhotoUrlSchema.optional(),
     correctiveAction: z.string().trim().max(1500).optional(),
     assignedToMembershipId: z.number().int().positive().nullable().optional(),
     dueDate: optionalIsoDateSchema.optional(),
@@ -825,6 +837,14 @@ export const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           );
       }
 
+      const addedBytes = estimateAttachmentBytes(input.handoverPhotoUrl);
+      if (addedBytes > 0) {
+        await enforceSubscriptionQuotaInTx(tx, {
+          organisationId: input.organisationId,
+          addedStorageBytes: addedBytes,
+        });
+      }
+
       const year = new Date().getFullYear();
       const assignmentCode = await generateNextScopedCode(tx, {
         organisationId: input.organisationId,
@@ -1064,6 +1084,14 @@ export const defaultAccountabilityDeps: AccountabilityRouterDeps = {
           403,
           'Separation of duties: custodian cannot self-receive their own asset return.'
         );
+      }
+
+      const addedBytes = estimateAttachmentBytes(input.returnPhotoUrl);
+      if (addedBytes > 0) {
+        await enforceSubscriptionQuotaInTx(tx, {
+          organisationId: input.organisationId,
+          addedStorageBytes: addedBytes,
+        });
       }
 
       const [updated] = await tx
@@ -1635,6 +1663,13 @@ export const defaultAccountabilityDeps: AccountabilityRouterDeps = {
 
   async recordVerification(input) {
     return db.transaction(async (tx) => {
+      const addedBytes = estimateAttachmentBytes(input.photoUrl);
+      if (addedBytes > 0) {
+        await enforceSubscriptionQuotaInTx(tx, {
+          organisationId: input.organisationId,
+          addedStorageBytes: addedBytes,
+        });
+      }
       let asset: typeof assets.$inferSelect | null = null;
       let expectedLocationSummary = '';
       if (input.assetId) {
@@ -2281,6 +2316,14 @@ export const defaultAccountabilityDeps: AccountabilityRouterDeps = {
 
   async createFinding(input) {
     return db.transaction(async (tx) => {
+      const addedBytes =
+        estimateAttachmentBytes(input.photoUrl) + estimateAttachmentBytes(input.evidenceUrl);
+      if (addedBytes > 0) {
+        await enforceSubscriptionQuotaInTx(tx, {
+          organisationId: input.organisationId,
+          addedStorageBytes: addedBytes,
+        });
+      }
       const year = new Date().getFullYear();
       const findingCode = await generateNextScopedCode(tx, {
         organisationId: input.organisationId,
@@ -2361,6 +2404,26 @@ export const defaultAccountabilityDeps: AccountabilityRouterDeps = {
         .limit(1);
 
       if (!existing) return null;
+
+      const nextPhoto =
+        typeof input.updates.photoUrl === 'string' ? input.updates.photoUrl : existing.photoUrl;
+      const nextEv =
+        typeof input.updates.evidenceUrl === 'string'
+          ? input.updates.evidenceUrl
+          : existing.evidenceUrl;
+      const addedBytes = Math.max(
+        0,
+        estimateAttachmentBytes(nextPhoto) +
+          estimateAttachmentBytes(nextEv) -
+          (estimateAttachmentBytes(existing.photoUrl) +
+            estimateAttachmentBytes(existing.evidenceUrl))
+      );
+      if (addedBytes > 0) {
+        await enforceSubscriptionQuotaInTx(tx, {
+          organisationId: input.organisationId,
+          addedStorageBytes: addedBytes,
+        });
+      }
 
       const [updated] = await tx
         .update(auditFindings)

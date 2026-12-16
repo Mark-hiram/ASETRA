@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { exportToCsv, exportToPdf, exportToXlsx } from '../lib/exports';
 import type { ExportColumn } from '../lib/exports';
+import { MobileRecordCard } from './MobilePrimitives';
 
 type ReportTab =
   | 'valuation'
@@ -277,7 +278,7 @@ export const FinancialReportsView: React.FC = () => {
     } else if (format === 'xlsx') {
       exportToXlsx(baseName, activeConfig.title, activeConfig.columns, activeConfig.rows);
     } else {
-      exportToPdf(
+      await exportToPdf(
         baseName,
         activeConfig.title,
         `Organisation: ${activeOrg.organisation.name} · Currency: ${data?.currency || activeOrg.organisation.currency}`,
@@ -319,7 +320,7 @@ export const FinancialReportsView: React.FC = () => {
             type="button"
             disabled={!data}
             onClick={() => handleExport('csv')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>CSV</span>
@@ -328,7 +329,7 @@ export const FinancialReportsView: React.FC = () => {
             type="button"
             disabled={!data}
             onClick={() => handleExport('xlsx')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-emerald-600 text-emerald-700 bg-emerald-50 rounded-md hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-emerald-600 text-emerald-700 bg-emerald-50 rounded-md hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>Excel (.xlsx)</span>
@@ -337,7 +338,7 @@ export const FinancialReportsView: React.FC = () => {
             type="button"
             disabled={!data}
             onClick={() => handleExport('pdf')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F1E36] text-white rounded-md hover:bg-[#172b4d] disabled:opacity-50 cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F1E36] text-white rounded-md hover:bg-[#172b4d] disabled:opacity-50 cursor-pointer"
           >
             <FileText className="w-3.5 h-3.5" />
             <span>PDF</span>
@@ -351,13 +352,13 @@ export const FinancialReportsView: React.FC = () => {
         </div>
       )}
 
-      <div className="flex flex-wrap gap-1.5 bg-white border border-slate-200 rounded-lg p-2">
+      <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg p-2 overflow-x-auto max-w-full">
         {REPORT_TABS.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+            className={`min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               tab === t.id
                 ? 'bg-[#0F1E36] text-white'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -369,7 +370,7 @@ export const FinancialReportsView: React.FC = () => {
       </div>
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
           <h2 className="text-xs font-semibold text-[#0F1E36]">
             {activeConfig.title} ({activeConfig.rows.length} rows)
           </h2>
@@ -383,43 +384,73 @@ export const FinancialReportsView: React.FC = () => {
         {loading ? (
           <div className="p-8 text-center text-xs text-slate-500">Compiling financial report…</div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                <tr>
-                  {activeConfig.columns.map((c) => (
-                    <th key={c.header} className="text-left px-4 py-2.5 font-medium whitespace-nowrap">
-                      {c.header}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {activeConfig.rows.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-slate-50">
-                    {activeConfig.columns.map((c) => {
-                      const val = c.accessor(row);
-                      return (
-                        <td key={c.header} className="px-4 py-2 text-slate-700">
-                          {val === null || val === undefined || val === '' ? '—' : String(val)}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-                {activeConfig.rows.length === 0 && (
+          <>
+            <div className="md:hidden divide-y divide-slate-100">
+              {activeConfig.rows.map((row, rIdx) => {
+                const cols = activeConfig.columns;
+                const c0 = cols[0] ? cols[0].accessor(row) : '';
+                const c1 = cols[1] ? cols[1].accessor(row) : '';
+                const rest = cols.slice(2).map((c) => {
+                  const v = c.accessor(row);
+                  return {
+                    label: c.header,
+                    value: v === null || v === undefined || v === '' ? '—' : String(v),
+                  };
+                });
+                return (
+                  <MobileRecordCard
+                    key={rIdx}
+                    code={c0 === null || c0 === undefined || c0 === '' ? undefined : String(c0)}
+                    title={c1 === null || c1 === undefined || c1 === '' ? String(c0 || 'Record') : String(c1)}
+                    summaryFields={rest.slice(0, 2)}
+                    detailFields={rest.slice(2)}
+                  />
+                );
+              })}
+              {activeConfig.rows.length === 0 && (
+                <div className="px-4 py-8 text-center text-xs text-slate-500">
+                  No records available for this report.
+                </div>
+              )}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                   <tr>
-                    <td
-                      colSpan={Math.max(1, activeConfig.columns.length)}
-                      className="px-4 py-8 text-center text-slate-400"
-                    >
-                      No records available for this report.
-                    </td>
+                    {activeConfig.columns.map((c) => (
+                      <th key={c.header} className="text-left px-4 py-2.5 font-medium whitespace-nowrap">
+                        {c.header}
+                      </th>
+                    ))}
                   </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {activeConfig.rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-slate-50">
+                      {activeConfig.columns.map((c) => {
+                        const val = c.accessor(row);
+                        return (
+                          <td key={c.header} className="px-4 py-2 text-slate-700">
+                            {val === null || val === undefined || val === '' ? '—' : String(val)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                  {activeConfig.rows.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={Math.max(1, activeConfig.columns.length)}
+                        className="px-4 py-8 text-center text-slate-400"
+                      >
+                        No records available for this report.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>

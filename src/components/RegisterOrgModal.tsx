@@ -216,7 +216,8 @@ export const RegisterOrgModal: React.FC<RegisterOrgModalProps> = ({ isOnboarding
                 Phone Number
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+1 555 010 200"
@@ -284,8 +285,8 @@ export const RegisterOrgModal: React.FC<RegisterOrgModalProps> = ({ isOnboarding
         </>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
-        <div className="flex items-center gap-2">
+      <div className="sticky bottom-0 bg-white flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5 pt-3 pb-safe border-t border-slate-200">
+        <div className="flex flex-wrap items-center gap-2">
           {step === 2 && (
             <BackButton
               onClick={() => {
@@ -300,7 +301,7 @@ export const RegisterOrgModal: React.FC<RegisterOrgModalProps> = ({ isOnboarding
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+              className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
             >
               Cancel
             </button>
@@ -311,7 +312,7 @@ export const RegisterOrgModal: React.FC<RegisterOrgModalProps> = ({ isOnboarding
           <button
             type="button"
             onClick={handleAdvanceToStep2}
-            className="min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors cursor-pointer"
+            className="w-full sm:w-auto min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors cursor-pointer"
           >
             Continue to Step 2
           </button>
@@ -319,7 +320,7 @@ export const RegisterOrgModal: React.FC<RegisterOrgModalProps> = ({ isOnboarding
           <button
             type="submit"
             disabled={submitting}
-            className="min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+            className="w-full sm:w-auto min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
           >
             {submitting ? 'Provisioning Tenant…' : 'Register Organisation'}
           </button>
@@ -345,10 +346,10 @@ export const RegisterOrgModal: React.FC<RegisterOrgModalProps> = ({ isOnboarding
           </div>
         </header>
 
-        <main className="flex-1 max-w-2xl w-full mx-auto px-6 py-12">
-          <div className="bg-white border border-slate-200 rounded-lg p-6 sm:p-8">
+        <main className="flex-1 max-w-2xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-12">
+          <div className="bg-white border border-slate-200 rounded-lg p-5 sm:p-8">
             <p className="text-xs font-medium text-teal-700">Tenant Provisioning</p>
-            <h1 className="mt-1 text-2xl font-bold text-[#0F1E36]">
+            <h1 className="mt-1 text-xl sm:text-2xl font-bold text-[#0F1E36]">
               Register Your Organisation
             </h1>
             <p className="mt-2 text-sm text-slate-600">
@@ -364,13 +365,13 @@ export const RegisterOrgModal: React.FC<RegisterOrgModalProps> = ({ isOnboarding
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-lg max-w-2xl w-full p-6 my-8">
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-stretch sm:items-center justify-center sm:p-4 overflow-y-auto">
+      <div className="bg-white border border-slate-200 sm:rounded-lg max-w-2xl w-full min-h-[100dvh] sm:min-h-0 sm:max-h-[90dvh] flex flex-col p-4 sm:p-6 pt-safe pb-safe overflow-y-auto">
         <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
-          <div className="flex items-start gap-3">
+          <div className="flex items-start gap-3 min-w-0">
             {onClose && <BackButton onClick={onClose} label="Back" destinationHint="Workspace" />}
-            <div>
-              <h2 className="text-lg font-bold text-[#0F1E36]">Register New Organisation</h2>
+            <div className="min-w-0">
+              <h2 className="text-lg font-bold text-[#0F1E36] truncate">Register New Organisation</h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Creates a completely isolated tenant workspace in PostgreSQL.
               </p>
@@ -381,13 +382,13 @@ export const RegisterOrgModal: React.FC<RegisterOrgModalProps> = ({ isOnboarding
               type="button"
               onClick={onClose}
               aria-label="Close modal"
-              className="p-1.5 text-slate-500 hover:text-slate-800 rounded-md hover:bg-slate-100 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-800 rounded-md hover:bg-slate-100 cursor-pointer shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
           )}
         </div>
-        <div className="mt-5">{formContent}</div>
+        <div className="mt-5 flex-1">{formContent}</div>
       </div>
     </div>
   );

@@ -40,37 +40,32 @@ import {
   FAULT_SEVERITIES,
   FAULT_STATUSES,
   MAINTENANCE_FREQUENCIES,
+  MAX_INLINE_PHOTO_DATA_URL_LENGTH,
   SCHEDULE_STATUSES,
   TECHNICIAN_ALLOWED_WORK_ORDER_STATUSES,
   WORK_ORDER_PRIORITIES,
   WORK_ORDER_STATUSES,
   canTransitionWorkOrderStatus,
   computeNextDueDate,
+  estimateAttachmentBytes,
   getDisallowedWorkOrderFieldsForRole,
   getTodayIsoDate,
   hasPermission,
   isAssignmentReturnOverdue,
   isMaintenanceOverdue,
+  isSafeAssetPhotoValue,
   isUpcomingMaintenance,
 } from '../../shared/asetra.ts';
 import type { Permission } from '../../shared/asetra.ts';
+import { enforceSubscriptionQuotaInTx } from '../billing/subscriptions.ts';
 
-const safeHttpUrlSchema = z
+const safePhotoUrlSchema = z
   .string()
   .trim()
-  .max(500)
-  .refine(
-    (val) => {
-      if (!val) return true;
-      try {
-        const parsed = new URL(val);
-        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-      } catch {
-        return false;
-      }
-    },
-    { message: 'URL must start with http:// or https://' }
-  );
+  .max(MAX_INLINE_PHOTO_DATA_URL_LENGTH)
+  .refine(isSafeAssetPhotoValue, {
+    message: 'Photo must be an http(s) URL or a compressed JPEG/PNG/WebP image capture.',
+  });
 
 const isoDateSchema = z
   .string()
@@ -144,7 +139,7 @@ const createFaultSchema = z
     severity: z.enum(faultSeverityValues).default('medium'),
     reportedDate: isoDateSchema.optional(),
     locationSummary: z.string().trim().max(240).default(''),
-    photoUrl: safeHttpUrlSchema.default(''),
+    photoUrl: safePhotoUrlSchema.default(''),
   })
   .strict();
 
@@ -908,6 +903,13 @@ export const defaultMaintenanceDeps: MaintenanceRouterDeps = {
 
   async createFault(input) {
     return db.transaction(async (tx) => {
+      const addedBytes = estimateAttachmentBytes(input.photoUrl);
+      if (addedBytes > 0) {
+        await enforceSubscriptionQuotaInTx(tx, {
+          organisationId: input.organisationId,
+          addedStorageBytes: addedBytes,
+        });
+      }
       const year = new Date().getFullYear();
       const faultCode = await generateNextScopedCode(tx, {
         organisationId: input.organisationId,

@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
-  ArrowLeft,
   Bell,
   Building2,
   CheckCircle2,
@@ -10,14 +8,12 @@ import {
   Database,
   FileText,
   Globe,
+  Keyboard,
   LayoutDashboard,
-  Lock,
   LogOut,
   Menu,
-  Package,
   Play,
   RefreshCw,
-  Server,
   ShieldCheck,
   Sliders,
   Users,
@@ -26,10 +22,19 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { resolvePlatformBackSection } from '../lib/navigation';
+import { getPlatformSectionFromPath } from '../lib/platformRouting';
+import {
+  getPlatformShortcutHint,
+  PLATFORM_SECTION_SHORTCUTS,
+  resolvePlatformShortcut,
+} from '../lib/platformShortcuts';
 import { BackButton } from './BackButton';
 import { IctBackground } from './IctBackground';
+import { MobileBottomNav, ResponsiveModal } from './MobilePrimitives';
 import type {
+  InvoiceStatusType,
   PlatformAuditLogRecord,
+  PlatformBillingOverviewPayload,
   PlatformCommandSection,
   PlatformInfrastructurePayload,
   PlatformIntegrationsPayload,
@@ -41,6 +46,7 @@ import type {
   PlatformSupportSessionRecord,
   PlatformUsersPayload,
 } from '../types/client';
+import { PlatformDashboardHome } from './platform/PlatformDashboardHome';
 import {
   OrganisationsSection,
   PlatformAuditLogsSection,
@@ -48,7 +54,11 @@ import {
   SubscriptionsSection,
   UsersAccessSection,
 } from './platform/PlatformGovernanceViews';
-import type { CreatePlatformOrgInput } from './platform/PlatformGovernanceViews';
+import type {
+  CreateManualInvoiceInput,
+  CreatePlatformOrgInput,
+  UpdatePlatformSubscriptionInput,
+} from './platform/PlatformGovernanceViews';
 import {
   BackgroundJobsSection,
   GlobalConfigSection,
@@ -56,19 +66,13 @@ import {
   IntegrationsSection,
   NotificationsSection,
 } from './platform/PlatformOpsViews';
-import {
-  AccessRestrictedDark,
-  EmptyStateRow,
-  PlanDistributionVisual,
-  PlatformGrowthChart,
-  StatusLabel,
-  formatDateTime,
-} from './platform/PlatformVisuals';
+import { AccessRestrictedDark, formatDateTime } from './platform/PlatformVisuals';
 
 interface Props {
-  onExitPlatformShell?: () => void;
+  initialSection?: PlatformCommandSection;
+  onSectionChange?: (section: PlatformCommandSection) => void;
   onRequireReauth?: () => void;
-  hasOrgMemberships?: boolean;
+  shortcutsDisabled?: boolean;
 }
 
 const NAV_GROUPS: Array<{
@@ -109,8 +113,8 @@ const NAV_GROUPS: Array<{
 
 const SECTION_META: Record<PlatformCommandSection, { title: string; subtitle: string }> = {
   overview: {
-    title: 'Platform Overview',
-    subtitle: 'Cross-tenant adoption, database & API health, subscription mix, and active governance alerts.',
+    title: 'Platform Dashboard',
+    subtitle: 'Real-time tenant overview, capacity monitoring, system health, audit trail, and governance.',
   },
   organisations: {
     title: 'Organisation Management',
@@ -154,18 +158,47 @@ const SECTION_META: Record<PlatformCommandSection, { title: string; subtitle: st
   },
 };
 
+function sanitizePlatformErrorMessage(err: unknown, fallbackMessage: string): string {
+  const errObj = err as { code?: unknown; status?: unknown; message?: unknown } | null;
+  if (errObj?.code === 'REAUTH_REQUIRED') {
+    return 'Recent Google authentication is required before performing sensitive platform actions.';
+  }
+  if (errObj?.status === 403) {
+    return 'You do not have authorization for this platform operation.';
+  }
+  if (errObj?.status === 429) {
+    return 'Too many platform control requests. Please wait a moment and try again.';
+  }
+  const msg = typeof errObj?.message === 'string' ? errObj.message.trim() : '';
+  if (!msg) return fallbackMessage;
+
+  const looksInternal =
+    msg.length > 160 ||
+    /\b(SQL|SELECT|INSERT|UPDATE|DELETE|ECONN|ENOTFOUND|TypeError|ReferenceError|SyntaxError|stack|postgres|drizzle|firebase|auth\/)\b/i.test(
+      msg
+    ) ||
+    msg.includes('\n') ||
+    msg.includes('{');
+
+  if (looksInternal) return fallbackMessage;
+  return msg;
+}
+
 export const PlatformAdminView: React.FC<Props> = ({
-  onExitPlatformShell,
+  initialSection = 'overview',
+  onSectionChange,
   onRequireReauth,
-  hasOrgMemberships = false,
+  shortcutsDisabled = false,
 }) => {
   const { authUser, getToken, refreshSession, signOutUser } = useAuth();
-  const [section, setSection] = useState<PlatformCommandSection>('overview');
+  const [section, setSection] = useState<PlatformCommandSection>(initialSection);
   const [sectionHistory, setSectionHistory] = useState<PlatformCommandSection[]>([]);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
 
   const [overview, setOverview] = useState<PlatformOverviewPayload | null>(null);
   const [organisations, setOrganisations] = useState<PlatformOrganisationSummary[]>([]);
+  const [recentAuditLogs, setRecentAuditLogs] = useState<PlatformAuditLogRecord[]>([]);
   const [supportSessions, setSupportSessions] = useState<PlatformSupportSessionRecord[]>([]);
   const [activeSupportInspection, setActiveSupportInspection] =
     useState<PlatformSupportInspectionPayload | null>(null);
@@ -177,9 +210,18 @@ export const PlatformAdminView: React.FC<Props> = ({
   const [notificationsData, setNotificationsData] = useState<PlatformNotificationsPayload | null>(
     null
   );
+  const [billingData, setBillingData] = useState<PlatformBillingOverviewPayload | null>(null);
 
-  const [loadingCore, setLoadingCore] = useState(true);
+  const [loadingOverview, setLoadingOverview] = useState(true);
+  const [loadingOrganisations, setLoadingOrganisations] = useState(true);
+  const [loadingRecentAudit, setLoadingRecentAudit] = useState(true);
+  const [loadingSupportSessions, setLoadingSupportSessions] = useState(true);
   const [loadingSection, setLoadingSection] = useState(false);
+
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [organisationsError, setOrganisationsError] = useState<string | null>(null);
+  const [recentAuditError, setRecentAuditError] = useState<string | null>(null);
+  const [supportSessionsError, setSupportSessionsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [runningJob, setRunningJob] = useState(false);
@@ -194,59 +236,144 @@ export const PlatformAdminView: React.FC<Props> = ({
     webhookUrl: '',
   });
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const resolved = getPlatformSectionFromPath(window.location.pathname);
+      setSection(resolved);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const handleActionError = useCallback(
-    (err: any, fallbackMessage: string) => {
-      if (err?.code === 'REAUTH_REQUIRED' && onRequireReauth) {
+    (err: unknown, fallbackMessage: string) => {
+      const errObj = err as { code?: unknown } | null;
+      if (errObj?.code === 'REAUTH_REQUIRED' && onRequireReauth) {
         onRequireReauth();
       }
-      setError(err?.message || fallbackMessage);
+      setError(sanitizePlatformErrorMessage(err, fallbackMessage));
     },
     [onRequireReauth]
   );
 
-  const loadCore = useCallback(async () => {
+  const loadRecentAuditLogs = useCallback(async () => {
     if (!authUser?.isPlatformSuperAdmin) {
-      setLoadingCore(false);
+      setLoadingRecentAudit(false);
       return;
     }
-    setLoadingCore(true);
-    setError(null);
+    setLoadingRecentAudit(true);
+    setRecentAuditError(null);
     try {
       const token = await getToken();
-      const [ov, orgList, supRes] = await Promise.all([
-        apiRequest<PlatformOverviewPayload>('/api/platform/overview', { token }),
-        apiRequest<{ organisations: PlatformOrganisationSummary[] }>('/api/platform/organisations', {
-          token,
-        }),
-        apiRequest<{ sessions: PlatformSupportSessionRecord[] }>('/api/platform/support-access', {
-          token,
-        }).catch(() => ({ sessions: [] })),
-      ]);
-      setOverview(ov);
-      setOrganisations(orgList.organisations);
-      setSupportSessions(supRes.sessions);
-      setSettingsForm({
-        maintenanceMode: ov.settings.maintenanceMode,
-        allowPublicOrgRegistration: ov.settings.allowPublicOrgRegistration,
-        defaultSubscriptionPlan: ov.settings.defaultSubscriptionPlan || 'starter',
-        supportEmail: ov.settings.supportEmail || 'support@asetra.app',
-        platformNotice: ov.settings.platformNotice || '',
-        webhookUrl: ov.settings.webhookUrl || '',
-      });
-    } catch (err: any) {
-      handleActionError(err, 'Failed to load platform command telemetry.');
+      const res = await apiRequest<{ auditLogs: PlatformAuditLogRecord[] }>(
+        '/api/platform/audit-logs?limit=20',
+        { token }
+      );
+      setRecentAuditLogs(res.auditLogs);
+    } catch (err) {
+      setRecentAuditError(
+        sanitizePlatformErrorMessage(err, 'Unable to load recent platform audit log entries.')
+      );
     } finally {
-      setLoadingCore(false);
+      setLoadingRecentAudit(false);
     }
-  }, [authUser?.isPlatformSuperAdmin, getToken, handleActionError]);
+  }, [authUser?.isPlatformSuperAdmin, getToken]);
+
+  const loadCore = useCallback(async () => {
+    if (!authUser?.isPlatformSuperAdmin) {
+      setLoadingOverview(false);
+      setLoadingOrganisations(false);
+      setLoadingRecentAudit(false);
+      setLoadingSupportSessions(false);
+      return;
+    }
+
+    setLoadingOverview(true);
+    setLoadingOrganisations(true);
+    setLoadingSupportSessions(true);
+    setOverviewError(null);
+    setOrganisationsError(null);
+    setSupportSessionsError(null);
+
+    let token: string;
+    try {
+      token = await getToken();
+    } catch (err) {
+      const safe = sanitizePlatformErrorMessage(err, 'Unable to authenticate platform session.');
+      setOverviewError(safe);
+      setOrganisationsError(safe);
+      setSupportSessionsError(safe);
+      setLoadingOverview(false);
+      setLoadingOrganisations(false);
+      setLoadingSupportSessions(false);
+      setLoadingRecentAudit(false);
+      return;
+    }
+
+    const overviewPromise = apiRequest<PlatformOverviewPayload>('/api/platform/overview', { token })
+      .then((ov) => {
+        setOverview(ov);
+        setSettingsForm({
+          maintenanceMode: ov.settings.maintenanceMode,
+          allowPublicOrgRegistration: ov.settings.allowPublicOrgRegistration,
+          defaultSubscriptionPlan: ov.settings.defaultSubscriptionPlan || 'starter',
+          supportEmail: ov.settings.supportEmail || 'support@asetra.app',
+          platformNotice: ov.settings.platformNotice || '',
+          webhookUrl: ov.settings.webhookUrl || '',
+        });
+      })
+      .catch((err) => {
+        setOverviewError(
+          sanitizePlatformErrorMessage(err, 'Unable to load platform summary and system health.')
+        );
+      })
+      .finally(() => setLoadingOverview(false));
+
+    const orgsPromise = apiRequest<{ organisations: PlatformOrganisationSummary[] }>(
+      '/api/platform/organisations',
+      { token }
+    )
+      .then((res) => {
+        setOrganisations(res.organisations);
+      })
+      .catch((err) => {
+        setOrganisationsError(
+          sanitizePlatformErrorMessage(err, 'Unable to load organisations directory.')
+        );
+      })
+      .finally(() => setLoadingOrganisations(false));
+
+    const supportPromise = apiRequest<{ sessions: PlatformSupportSessionRecord[] }>(
+      '/api/platform/support-access',
+      { token }
+    )
+      .then((res) => {
+        setSupportSessions(res.sessions);
+      })
+      .catch((err) => {
+        setSupportSessionsError(
+          sanitizePlatformErrorMessage(err, 'Unable to load Support Access sessions.')
+        );
+      })
+      .finally(() => setLoadingSupportSessions(false));
+
+    await Promise.all([overviewPromise, orgsPromise, supportPromise, loadRecentAuditLogs()]);
+  }, [authUser?.isPlatformSuperAdmin, getToken, loadRecentAuditLogs]);
 
   const loadSectionData = useCallback(
     async (target: PlatformCommandSection) => {
       if (!authUser?.isPlatformSuperAdmin) return;
       if (
-        !['users', 'audit_logs', 'security', 'infrastructure', 'integrations', 'notifications'].includes(
-          target
-        )
+        ![
+          'subscriptions',
+          'users',
+          'audit_logs',
+          'security',
+          'infrastructure',
+          'integrations',
+          'notifications',
+        ].includes(target)
       ) {
         return;
       }
@@ -254,7 +381,11 @@ export const PlatformAdminView: React.FC<Props> = ({
       setError(null);
       try {
         const token = await getToken();
-        if (target === 'users') {
+        if (target === 'subscriptions') {
+          setBillingData(
+            await apiRequest<PlatformBillingOverviewPayload>('/api/platform/billing', { token })
+          );
+        } else if (target === 'users') {
           setUsersData(await apiRequest<PlatformUsersPayload>('/api/platform/users', { token }));
         } else if (target === 'audit_logs') {
           const res = await apiRequest<{ auditLogs: PlatformAuditLogRecord[] }>(
@@ -283,8 +414,8 @@ export const PlatformAdminView: React.FC<Props> = ({
             })
           );
         }
-      } catch (err: any) {
-        handleActionError(err, `Failed to load ${SECTION_META[target].title.toLowerCase()}.`);
+      } catch (err) {
+        handleActionError(err, `Unable to load ${SECTION_META[target].title.toLowerCase()}.`);
       } finally {
         setLoadingSection(false);
       }
@@ -300,14 +431,63 @@ export const PlatformAdminView: React.FC<Props> = ({
     loadSectionData(section);
   }, [section, loadSectionData]);
 
+  const refreshAll = useCallback(async () => {
+    await loadCore();
+    await loadSectionData(section);
+  }, [loadCore, loadSectionData, section]);
+
+  const navigateSection = useCallback(
+    (next: PlatformCommandSection) => {
+      setMobileRailOpen(false);
+      setShortcutsHelpOpen(false);
+      if (next === section) return;
+      setSectionHistory((prev) => {
+        if (prev[prev.length - 1] === section) return prev;
+        const updated = [...prev, section];
+        return updated.length > 20 ? updated.slice(updated.length - 20) : updated;
+      });
+      setSection(next);
+      onSectionChange?.(next);
+    },
+    [onSectionChange, section]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!authUser?.isPlatformSuperAdmin) return;
+
+    const handleGlobalShortcut = (event: KeyboardEvent) => {
+      const resolved = resolvePlatformShortcut(event, {
+        disabled: shortcutsDisabled,
+        helpOpen: shortcutsHelpOpen,
+      });
+      if (!resolved) return;
+
+      event.preventDefault();
+      if (resolved.type === 'navigate') {
+        navigateSection(resolved.section);
+      } else if (resolved.type === 'refresh') {
+        void refreshAll();
+      } else if (resolved.type === 'toggle_help') {
+        setShortcutsHelpOpen((prev) => !prev);
+      } else if (resolved.type === 'close_help') {
+        setShortcutsHelpOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalShortcut);
+    return () => window.removeEventListener('keydown', handleGlobalShortcut);
+  }, [
+    authUser?.isPlatformSuperAdmin,
+    navigateSection,
+    refreshAll,
+    shortcutsDisabled,
+    shortcutsHelpOpen,
+  ]);
+
   if (!authUser?.isPlatformSuperAdmin) {
     return <AccessRestrictedDark />;
   }
-
-  const refreshAll = async () => {
-    await loadCore();
-    await loadSectionData(section);
-  };
 
   const handleSaveOrgGovernance = async (
     orgId: number,
@@ -332,8 +512,8 @@ export const PlatformAdminView: React.FC<Props> = ({
       setMessage('Organisation governance policy updated.');
       await Promise.all([loadCore(), refreshSession()]);
       return true;
-    } catch (err: any) {
-      handleActionError(err, 'Failed to update organisation settings.');
+    } catch (err) {
+      handleActionError(err, 'Unable to update organisation settings.');
       return false;
     }
   };
@@ -358,8 +538,8 @@ export const PlatformAdminView: React.FC<Props> = ({
       );
       await loadCore();
       return true;
-    } catch (err: any) {
-      handleActionError(err, 'Failed to create organisation.');
+    } catch (err) {
+      handleActionError(err, 'Unable to create organisation.');
       return false;
     }
   };
@@ -380,8 +560,8 @@ export const PlatformAdminView: React.FC<Props> = ({
       setMessage(`Permanently deleted organisation "${res.name}".`);
       await Promise.all([loadCore(), refreshSession()]);
       return true;
-    } catch (err: any) {
-      handleActionError(err, 'Failed to delete organisation.');
+    } catch (err) {
+      handleActionError(err, 'Unable to delete organisation.');
       return false;
     }
   };
@@ -408,11 +588,13 @@ export const PlatformAdminView: React.FC<Props> = ({
         { token }
       );
       setActiveSupportInspection(snapshot);
-      setMessage(`Started Support Access session #${started.session.id} for ${started.organisation.name}.`);
+      setMessage(
+        `Started Support Access session #${started.session.id} for ${started.organisation.name}.`
+      );
       await loadCore();
       return true;
-    } catch (err: any) {
-      handleActionError(err, 'Failed to open Support Access session.');
+    } catch (err) {
+      handleActionError(err, 'Unable to open Support Access session.');
       return false;
     }
   };
@@ -427,8 +609,8 @@ export const PlatformAdminView: React.FC<Props> = ({
       );
       setActiveSupportInspection(snapshot);
       return true;
-    } catch (err: any) {
-      handleActionError(err, 'Failed to inspect Support Access session.');
+    } catch (err) {
+      handleActionError(err, 'Unable to inspect Support Access session.');
       await loadCore();
       return false;
     }
@@ -449,8 +631,8 @@ export const PlatformAdminView: React.FC<Props> = ({
       setMessage(`Closed Support Access session #${sessionId}.`);
       await loadCore();
       return true;
-    } catch (err: any) {
-      handleActionError(err, 'Failed to end Support Access session.');
+    } catch (err) {
+      handleActionError(err, 'Unable to end Support Access session.');
       return false;
     }
   };
@@ -466,9 +648,109 @@ export const PlatformAdminView: React.FC<Props> = ({
         body: { subscriptionPlan },
       });
       setMessage(`Updated subscription plan to ${subscriptionPlan}.`);
-      await Promise.all([loadCore(), refreshSession()]);
-    } catch (err: any) {
-      handleActionError(err, 'Failed to update subscription tier.');
+      await Promise.all([
+        loadCore(),
+        refreshSession(),
+        ...(section === 'subscriptions' ? [loadSectionData('subscriptions')] : []),
+      ]);
+    } catch (err) {
+      handleActionError(err, 'Unable to update subscription plan.');
+    }
+  };
+
+  const handleUpdateSubscription = async (
+    orgId: number,
+    payload: UpdatePlatformSubscriptionInput
+  ): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      await apiRequest(`/api/platform/billing/organisations/${orgId}`, {
+        method: 'PATCH',
+        token,
+        body: payload,
+      });
+      setMessage('Tenant subscription policy updated.');
+      await Promise.all([loadCore(), loadSectionData('subscriptions'), refreshSession()]);
+      return true;
+    } catch (err) {
+      handleActionError(err, 'Unable to update tenant subscription policy.');
+      return false;
+    }
+  };
+
+  const handleResolveUpgradeRequest = async (
+    requestId: number,
+    payload: { decision: 'approved' | 'declined'; reason: string }
+  ): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      await apiRequest(`/api/platform/billing/upgrade-requests/${requestId}/resolve`, {
+        method: 'POST',
+        token,
+        body: payload,
+      });
+      setMessage(
+        payload.decision === 'approved'
+          ? 'Plan upgrade request approved and organisation updated.'
+          : 'Plan upgrade request declined.'
+      );
+      await Promise.all([loadCore(), loadSectionData('subscriptions')]);
+      return true;
+    } catch (err) {
+      handleActionError(err, 'Unable to resolve plan upgrade request.');
+      return false;
+    }
+  };
+
+  const handleCreateManualInvoice = async (payload: CreateManualInvoiceInput): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      const res = await apiRequest<{ invoice?: { invoiceNumber?: string } }>(
+        '/api/platform/billing/invoices',
+        {
+          method: 'POST',
+          token,
+          body: payload,
+        }
+      );
+      setMessage(
+        res.invoice?.invoiceNumber
+          ? `Recorded manual invoice ${res.invoice.invoiceNumber}.`
+          : 'Manual invoice recorded.'
+      );
+      await Promise.all([loadCore(), loadSectionData('subscriptions')]);
+      return true;
+    } catch (err) {
+      handleActionError(err, 'Unable to record manual invoice.');
+      return false;
+    }
+  };
+
+  const handleUpdateInvoiceStatus = async (
+    invoiceId: number,
+    payload: { status: InvoiceStatusType; paidDate?: string; reason: string }
+  ): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      await apiRequest(`/api/platform/billing/invoices/${invoiceId}`, {
+        method: 'PATCH',
+        token,
+        body: payload,
+      });
+      setMessage('Manual invoice status updated.');
+      await Promise.all([loadCore(), loadSectionData('subscriptions')]);
+      return true;
+    } catch (err) {
+      handleActionError(err, 'Unable to update manual invoice status.');
+      return false;
     }
   };
 
@@ -488,10 +770,9 @@ export const PlatformAdminView: React.FC<Props> = ({
         body: payload,
       });
       await refreshSession();
-      onExitPlatformShell?.();
       return true;
-    } catch (err: any) {
-      handleActionError(err, 'Failed to complete platform ownership transfer.');
+    } catch (err) {
+      handleActionError(err, 'Unable to complete platform ownership transfer.');
       return false;
     }
   };
@@ -510,14 +791,17 @@ export const PlatformAdminView: React.FC<Props> = ({
       });
       setMessage('Global platform configuration saved.');
       await Promise.all([loadCore(), refreshSession()]);
-    } catch (err: any) {
-      handleActionError(err, 'Failed to save global configuration.');
+    } catch (err) {
+      handleActionError(err, 'Unable to save global configuration.');
     } finally {
       setSavingSettings(false);
     }
   };
 
-  const handleRunJob = async (jobType: 'expiry_scan' | 'health_check', testWebhook: boolean) => {
+  const handleRunJob = async (
+    jobType: 'expiry_scan' | 'health_check' | 'subscription_lifecycle',
+    testWebhook: boolean
+  ) => {
     setRunningJob(true);
     setError(null);
     setMessage(null);
@@ -529,9 +813,12 @@ export const PlatformAdminView: React.FC<Props> = ({
         body: { jobType, testWebhook },
       });
       setMessage(res.job?.summary || 'Background job executed.');
+      if (jobType === 'subscription_lifecycle' && section !== 'subscriptions') {
+        setBillingData(null);
+      }
       await Promise.all([loadCore(), loadSectionData(section)]);
-    } catch (err: any) {
-      handleActionError(err, 'Failed to run platform job.');
+    } catch (err) {
+      handleActionError(err, 'Unable to execute platform job.');
     } finally {
       setRunningJob(false);
     }
@@ -553,24 +840,15 @@ export const PlatformAdminView: React.FC<Props> = ({
         token,
         body: payload,
       });
-      setMessage(`Broadcast delivered to ${res.createdCount} organisation administrator inbox(es).`);
+      setMessage(
+        `Broadcast delivered to ${res.createdCount} organisation administrator inbox(es).`
+      );
       await loadSectionData('notifications');
       return true;
-    } catch (err: any) {
-      handleActionError(err, 'Failed to dispatch broadcast.');
+    } catch (err) {
+      handleActionError(err, 'Unable to dispatch broadcast.');
       return false;
     }
-  };
-
-  const navigateSection = (next: PlatformCommandSection) => {
-    setMobileRailOpen(false);
-    if (next === section) return;
-    setSectionHistory((prev) => {
-      if (prev[prev.length - 1] === section) return prev;
-      const updated = [...prev, section];
-      return updated.length > 20 ? updated.slice(updated.length - 20) : updated;
-    });
-    setSection(next);
   };
 
   const goBackSection = () => {
@@ -578,113 +856,116 @@ export const PlatformAdminView: React.FC<Props> = ({
     const { target, remainingHistory } = resolvePlatformBackSection(section, sectionHistory);
     setSectionHistory(remainingHistory);
     setSection(target);
+    onSectionChange?.(target);
   };
 
+  // Dedicated Platform Console sidebar (no ICT background here; amber active accent on dark navy)
   const commandRail = (
-    <div className="relative overflow-hidden flex flex-col h-full bg-[#081221] border-r border-slate-800/90 text-slate-200 select-none">
-      <IctBackground variant="subtle" tone="dark" />
-      <div className="relative z-10 flex flex-col h-full">
-        {/* Brand */}
-        <div className="px-5 h-16 flex items-center justify-between border-b border-slate-800/90 shrink-0">
-          <div>
-            <div className="text-sm font-bold tracking-wider text-white font-display flex items-center gap-2">
-              <span className="w-2 h-2 rounded-xs bg-teal-400 inline-block" />
-              <span>ASETRA</span>
+    <div className="flex flex-col h-full bg-[#081221] border-r border-slate-800/90 text-slate-200 select-none">
+      <div className="px-5 h-16 flex items-center justify-between border-b border-slate-800/90 shrink-0">
+        <div>
+          <div className="text-sm font-bold tracking-wider text-white font-display flex items-center gap-2">
+            <span className="w-2 h-2 rounded-xs bg-amber-400 inline-block" />
+            <span>ASETRA</span>
+          </div>
+          <div className="text-[11px] text-amber-300 font-medium mt-0.5">
+            Platform Console
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileRailOpen(false)}
+          aria-label="Close platform navigation"
+          className="lg:hidden p-1.5 text-slate-300 hover:text-white cursor-pointer"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      <nav aria-label="Platform Console navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.heading}>
+            <div className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              {group.heading}
             </div>
-            <div className="text-[11px] text-cyan-300 font-medium mt-0.5">
-              Platform Console
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                const shortcutHint = getPlatformShortcutHint(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    title={shortcutHint ? `${item.label} (${shortcutHint})` : item.label}
+                    onClick={() => navigateSection(item.id)}
+                    className={`w-full min-h-[44px] lg:min-h-0 flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors motion-reduce:transition-none cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/15 text-amber-300 border border-amber-500/35'
+                        : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-amber-400' : 'text-slate-400'}`} />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {shortcutHint && (
+                      <kbd
+                        className={`hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded border shrink-0 ${
+                          active
+                            ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                            : 'bg-[#0C182B] border-slate-700/80 text-slate-400'
+                        }`}
+                      >
+                        {shortcutHint}
+                      </kbd>
+                    )}
+                  </button>
+                );
+              })}
             </div>
+          </div>
+        ))}
+      </nav>
+
+      <div className="p-3 border-t border-slate-800/90 shrink-0 pb-safe">
+        <div className="flex items-center gap-2.5 px-1">
+          {authUser.avatarUrl ? (
+            <img
+              src={authUser.avatarUrl}
+              alt={authUser.fullName}
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded object-cover border border-slate-700 shrink-0"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded bg-amber-500/20 border border-amber-500/35 text-amber-300 text-xs font-semibold flex items-center justify-center shrink-0">
+              {(authUser.fullName || authUser.email).slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-medium text-white truncate">
+              {authUser.fullName || authUser.email}
+            </div>
+            <div className="text-[11px] text-amber-300 truncate">Platform Super Admin</div>
           </div>
           <button
             type="button"
-            onClick={() => setMobileRailOpen(false)}
-            aria-label="Close platform navigation"
-            className="lg:hidden p-1.5 text-slate-400 hover:text-white cursor-pointer"
+            onClick={signOutUser}
+            title="Sign Out"
+            aria-label="Sign Out"
+            className="min-w-[44px] min-h-[44px] lg:min-w-0 lg:min-h-0 inline-flex items-center justify-center p-1.5 text-slate-300 hover:text-white rounded hover:bg-white/5 cursor-pointer"
           >
-            <X className="w-5 h-5" />
+            <LogOut className="w-4 h-4" />
           </button>
-        </div>
-
-        {/* Navigation */}
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.heading}>
-              <div className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                {group.heading}
-              </div>
-              <div className="space-y-0.5">
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = section === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => navigateSection(item.id)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
-                          : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
-                      }`}
-                    >
-                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-300' : 'text-slate-400'}`} />
-                      <span className="truncate">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
-
-        {/* Bottom Identity & Sign Out */}
-        <div className="p-3 border-t border-slate-800/90 space-y-2.5 shrink-0">
-          {onExitPlatformShell && hasOrgMemberships && (
-            <button
-              type="button"
-              onClick={onExitPlatformShell}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md cursor-pointer transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5 text-cyan-300" />
-              <span>Return to Application</span>
-            </button>
-          )}
-
-          <div className="flex items-center gap-2.5 px-1 pt-1">
-            {authUser.avatarUrl ? (
-              <img
-                src={authUser.avatarUrl}
-                alt={authUser.fullName}
-                referrerPolicy="no-referrer"
-                className="w-8 h-8 rounded object-cover border border-slate-700 shrink-0"
-              />
-            ) : (
-              <div className="w-8 h-8 rounded bg-teal-500/20 border border-teal-500/30 text-teal-300 text-xs font-semibold flex items-center justify-center shrink-0">
-                {(authUser.fullName || authUser.email).slice(0, 2).toUpperCase()}
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-white truncate">
-                {authUser.fullName || authUser.email}
-              </div>
-              <div className="text-[11px] text-cyan-300 truncate">Sole Platform Owner (1/1)</div>
-            </div>
-            <button
-              type="button"
-              onClick={signOutUser}
-              title="Sign Out"
-              aria-label="Sign Out"
-              className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-white/5 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
         </div>
       </div>
     </div>
   );
 
   const meta = SECTION_META[section];
+  const coreBusy =
+    loadingOverview || loadingOrganisations || loadingRecentAudit || loadingSupportSessions;
 
   return (
     <div className="min-h-screen bg-[#060D1A] text-slate-100 flex">
@@ -696,52 +977,57 @@ export const PlatformAdminView: React.FC<Props> = ({
       {/* Mobile Drawer */}
       {mobileRailOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex no-print">
-          <div className="w-[268px] h-full shrink-0">{commandRail}</div>
+          <div className="w-[268px] max-w-[85vw] h-full shrink-0">{commandRail}</div>
           <div className="flex-1 bg-black/70" onClick={() => setMobileRailOpen(false)} />
         </div>
       )}
 
       {/* Main Command Canvas */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="relative overflow-hidden h-16 bg-[#081221]/95 backdrop-blur-xs border-b border-slate-800/90 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
+        {/* Header ONLY has ICT circuit/grid background */}
+        <header className="relative overflow-hidden h-12 sm:h-16 pt-safe bg-[#081221] border-b border-slate-800/90 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30 no-print">
           <IctBackground variant="subtle" tone="dark" />
-          <div className="relative z-10 flex items-center justify-between gap-4 w-full">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="relative z-10 flex items-center justify-between gap-2 sm:gap-4 w-full">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileRailOpen(true)}
                 aria-label="Open platform navigation"
-                className="lg:hidden p-2 text-slate-300 hover:text-white rounded-md hover:bg-white/5 cursor-pointer"
+                className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-200 hover:text-white rounded-md hover:bg-white/5 cursor-pointer shrink-0"
               >
                 <Menu className="w-5 h-5" />
               </button>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-400">
-                  <span className="font-mono text-cyan-300 hidden sm:inline">Platform Console</span>
-                  <span className="hidden sm:inline text-slate-600">/</span>
-                  <span className="font-semibold text-white text-sm truncate">{meta.title}</span>
-                </div>
+              <div className="min-w-0 flex items-center gap-2.5">
+                <span className="font-bold font-display text-white text-sm sm:text-base tracking-tight truncate">
+                  ASETRA Platform Console
+                </span>
+                <span className="hidden sm:inline text-slate-500">/</span>
+                <span className="hidden sm:inline text-xs font-medium text-amber-300 truncate">
+                  {meta.title}
+                </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               {overview && (
-                <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded bg-[#0C182B] border border-slate-800 text-[11px] font-mono tabular-nums text-slate-300">
+                <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded bg-[#0C182B] border border-slate-800 text-[11px] font-mono tabular-nums text-slate-200">
                   <span>
-                    PG{' '}
+                    DB{' '}
                     <strong
                       className={
-                        overview.health.databaseStatus === 'healthy' ? 'text-emerald-300' : 'text-rose-300'
+                        overview.health.databaseStatus === 'healthy'
+                          ? 'text-emerald-300'
+                          : 'text-rose-300'
                       }
                     >
                       {overview.health.databaseStatus === 'healthy' ? 'OK' : 'DEGRADED'}
                     </strong>{' '}
                     ({overview.health.databaseLatencyMs}ms)
                   </span>
-                  <span className="text-slate-700">|</span>
+                  <span className="text-slate-600">|</span>
                   <span>
                     API{' '}
-                    <strong className="text-cyan-300">
+                    <strong className="text-teal-300">
                       {overview.apiTelemetry?.availabilityPercent != null
                         ? `${overview.apiTelemetry.availabilityPercent}%`
                         : 'Active'}
@@ -752,12 +1038,30 @@ export const PlatformAdminView: React.FC<Props> = ({
 
               <button
                 type="button"
+                onClick={() => setShortcutsHelpOpen(true)}
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                className="hidden lg:inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md cursor-pointer"
+              >
+                <Keyboard className="w-3.5 h-3.5 text-amber-300" />
+                <span>Shortcuts</span>
+                <kbd className="px-1 py-0.2 bg-[#081221] border border-slate-700 rounded text-[10px] font-mono text-slate-300">
+                  ?
+                </kbd>
+              </button>
+
+              <button
+                type="button"
                 onClick={refreshAll}
-                disabled={loadingCore || loadingSection}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md disabled:opacity-50 cursor-pointer"
+                disabled={coreBusy || loadingSection}
+                aria-label="Refresh platform data"
+                title="Refresh platform data (Alt+R)"
+                className="min-w-[44px] min-h-[44px] lg:min-w-0 lg:min-h-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-100 bg-[#0C182B] hover:bg-[#102038] border border-slate-700 rounded-md disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw
-                  className={`w-3.5 h-3.5 ${loadingCore || loadingSection ? 'animate-spin' : ''}`}
+                  className={`w-3.5 h-3.5 ${
+                    coreBusy || loadingSection ? 'animate-spin motion-reduce:animate-none' : ''
+                  }`}
                 />
                 <span className="hidden sm:inline">Refresh</span>
               </button>
@@ -765,7 +1069,8 @@ export const PlatformAdminView: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={signOutUser}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0C182B] hover:bg-rose-950/50 border border-slate-700 hover:border-rose-500/40 rounded-md cursor-pointer"
+                aria-label="Sign Out"
+                className="min-w-[44px] min-h-[44px] lg:min-w-0 lg:min-h-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-100 bg-[#0C182B] hover:bg-rose-950/50 border border-slate-700 hover:border-rose-500/40 rounded-md cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5 text-rose-300" />
                 <span className="hidden sm:inline">Sign Out</span>
@@ -774,8 +1079,7 @@ export const PlatformAdminView: React.FC<Props> = ({
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto space-y-6">
-          {/* Section Title + Back Button on internal platform pages */}
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 pb-20 lg:pb-8 max-w-[1440px] w-full mx-auto space-y-5 sm:space-y-6">
           {section !== 'overview' && (
             <div className="flex items-center gap-3 no-print">
               <BackButton
@@ -785,7 +1089,7 @@ export const PlatformAdminView: React.FC<Props> = ({
                   SECTION_META[resolvePlatformBackSection(section, sectionHistory).target].title
                 }
               />
-              <span className="text-xs text-slate-400 truncate">
+              <span className="text-xs text-slate-300 truncate">
                 Return to{' '}
                 {SECTION_META[resolvePlatformBackSection(section, sectionHistory).target].title}
               </span>
@@ -797,333 +1101,59 @@ export const PlatformAdminView: React.FC<Props> = ({
               <h1 className="text-xl font-bold text-white font-display tracking-tight">
                 {meta.title}
               </h1>
-              <p className="text-xs text-slate-400 mt-1">{meta.subtitle}</p>
+              <p className="text-xs text-slate-300 mt-1">{meta.subtitle}</p>
             </div>
             {overview && (
-              <div className="text-[11px] font-mono text-slate-500">
+              <div className="text-[11px] font-mono text-slate-300 tabular-nums">
                 Snapshot {formatDateTime(overview.health.serverTimestamp)}
               </div>
             )}
           </div>
 
           {error && (
-            <div className="bg-rose-500/10 border border-rose-500/30 rounded-md px-4 py-3 text-xs text-rose-200 flex items-center gap-2">
+            <div
+              role="alert"
+              className="bg-rose-500/10 border border-rose-500/35 rounded-md px-4 py-3 text-xs text-rose-100 flex items-center gap-2"
+            >
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
               <span>{error}</span>
             </div>
           )}
 
           {message && (
-            <div className="bg-teal-500/10 border border-teal-500/30 rounded-md px-4 py-3 text-xs text-teal-200 flex items-center gap-2">
+            <div
+              role="status"
+              className="bg-teal-500/10 border border-teal-500/35 rounded-md px-4 py-3 text-xs text-teal-100 flex items-center gap-2"
+            >
               <CheckCircle2 className="w-4 h-4 text-teal-400 shrink-0" />
               <span>{message}</span>
             </div>
           )}
 
-          {/* 1. Platform Overview */}
           {section === 'overview' && (
-            <>
-              {loadingCore && !overview ? (
-                <EmptyStateRow message="Synchronizing global platform telemetry…" />
-              ) : overview ? (
-                <div className="space-y-6">
-                  {/* KPI Strip */}
-                  <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5">
-                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Organisations</span>
-                        <Building2 className="w-3.5 h-3.5 text-teal-400" />
-                      </div>
-                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-white">
-                        {overview.stats.totalOrganisations}
-                      </div>
-                      <div className="mt-1 text-[11px] font-mono text-slate-400">
-                        {overview.stats.activeOrganisations} active · {overview.stats.onboardingOrganisations} onboarding
-                      </div>
-                    </div>
-
-                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Suspended Orgs</span>
-                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-                      </div>
-                      <div
-                        className={`mt-2 text-2xl font-bold font-mono tabular-nums ${
-                          overview.stats.suspendedOrganisations > 0 ? 'text-rose-300' : 'text-white'
-                        }`}
-                      >
-                        {overview.stats.suspendedOrganisations}
-                      </div>
-                      <div className="mt-1 text-[11px] text-slate-400">
-                        {overview.stats.suspendedOrganisations === 0
-                          ? 'All tenants operational'
-                          : 'Access currently locked'}
-                      </div>
-                    </div>
-
-                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Registered Users</span>
-                        <Users className="w-3.5 h-3.5 text-cyan-400" />
-                      </div>
-                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-white">
-                        {overview.stats.totalUsers.toLocaleString()}
-                      </div>
-                      <div className="mt-1 text-[11px] text-slate-400">Verified identities</div>
-                    </div>
-
-                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Managed Assets</span>
-                        <Package className="w-3.5 h-3.5 text-teal-400" />
-                      </div>
-                      <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-white">
-                        {overview.stats.totalAssets.toLocaleString()}
-                      </div>
-                      <div className="mt-1 text-[11px] font-mono text-slate-400">
-                        {overview.stats.totalWorkOrders.toLocaleString()} work orders
-                      </div>
-                    </div>
-
-                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Database Health</span>
-                        <Database className="w-3.5 h-3.5 text-emerald-400" />
-                      </div>
-                      <div className="mt-2 flex items-baseline gap-2">
-                        <span
-                          className={`text-xl font-bold font-mono tabular-nums ${
-                            overview.health.databaseStatus === 'healthy'
-                              ? 'text-emerald-300'
-                              : 'text-rose-300'
-                          }`}
-                        >
-                          {overview.health.databaseLatencyMs} ms
-                        </span>
-                      </div>
-                      <div className="mt-1 text-[11px] text-slate-400">
-                        PostgreSQL {overview.health.databaseStatus}
-                      </div>
-                    </div>
-
-                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>API Availability</span>
-                        <Server className="w-3.5 h-3.5 text-cyan-400" />
-                      </div>
-                      <div className="mt-2 text-xl font-bold font-mono tabular-nums text-cyan-300">
-                        {overview.apiTelemetry?.availabilityPercent != null
-                          ? `${overview.apiTelemetry.availabilityPercent}%`
-                          : 'Active'}
-                      </div>
-                      <div className="mt-1 text-[11px] font-mono text-slate-400">
-                        {overview.apiTelemetry
-                          ? `${overview.apiTelemetry.totalRequests} reqs · ${overview.apiTelemetry.status5xx} err`
-                          : `Node ${overview.health.nodeVersion}`}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Recovery Safeguard Status Card */}
-                  {overview.recoveryStatus && (
-                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded bg-teal-500/15 border border-teal-500/30 flex items-center justify-center">
-                          <Lock className="w-4 h-4 text-teal-400" />
-                        </div>
-                        <div>
-                          <div className="text-xs font-semibold text-white">
-                            Platform Super Administrator Recovery Posture
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            Sole-owner constraint enforced with audited recovery and 15-minute re-authentication checks.
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StatusLabel
-                          tone={overview.recoveryStatus.recoveryEmailConfigured ? 'emerald' : 'amber'}
-                          label={
-                            overview.recoveryStatus.recoveryEmailConfigured
-                              ? 'Recovery Email Configured'
-                              : 'Recovery Email Unset'
-                          }
-                          icon={overview.recoveryStatus.recoveryEmailConfigured ? 'ok' : 'warn'}
-                        />
-                        <StatusLabel
-                          tone={overview.recoveryStatus.recoveryCodeConfigured ? 'teal' : 'slate'}
-                          label={
-                            overview.recoveryStatus.recoveryCodeConfigured
-                              ? 'Recovery Code Required'
-                              : 'Code Optional'
-                          }
-                        />
-                        <StatusLabel
-                          tone={overview.recoveryStatus.bootstrapEmailConfigured ? 'cyan' : 'slate'}
-                          label={
-                            overview.recoveryStatus.bootstrapEmailConfigured
-                              ? 'Bootstrap Identity Set'
-                              : 'Bootstrap Unset'
-                          }
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Growth Trend + Subscription Distribution */}
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                    <div className="lg:col-span-2 bg-[#0C182B] border border-slate-800 rounded-lg p-5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <h2 className="text-sm font-bold text-white font-display">
-                            Platform Growth Trend
-                          </h2>
-                          <p className="text-[11px] text-slate-400">
-                            Monthly tenant onboarding, user registrations, and asset growth from database records
-                          </p>
-                        </div>
-                      </div>
-                      <PlatformGrowthChart data={overview.growthTrend || []} />
-                    </div>
-
-                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-5 flex flex-col justify-between space-y-4">
-                      <div>
-                        <div className="flex items-center justify-between">
-                          <h2 className="text-sm font-bold text-white font-display">
-                            Subscription Mix
-                          </h2>
-                          <button
-                            type="button"
-                            onClick={() => navigateSection('subscriptions')}
-                            className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
-                          >
-                            Manage Tiers →
-                          </button>
-                        </div>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          Distribution across {overview.stats.totalOrganisations} tenant(s)
-                        </p>
-                        <div className="mt-4">
-                          <PlanDistributionVisual
-                            planBreakdown={overview.stats.planBreakdown}
-                            totalOrganisations={overview.stats.totalOrganisations}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="pt-3 border-t border-slate-800 text-[11px] flex items-center justify-between text-slate-400">
-                        <span>Default New Tenant Plan</span>
-                        <span className="capitalize font-mono text-teal-300 font-semibold">
-                          {overview.settings.defaultSubscriptionPlan}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Critical Alerts + Platform Activity Feed */}
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                    <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
-                      <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-                        <h2 className="text-sm font-bold text-white font-display">
-                          Critical Alerts & Signals
-                        </h2>
-                        <span className="font-mono text-xs text-slate-400">
-                          {overview.criticalAlerts?.length ?? 0}
-                        </span>
-                      </div>
-                      <div className="divide-y divide-slate-800/80">
-                        {overview.criticalAlerts && overview.criticalAlerts.length > 0 ? (
-                          overview.criticalAlerts.map((alert) => (
-                            <button
-                              key={alert.id}
-                              type="button"
-                              onClick={() => navigateSection(alert.targetSection)}
-                              className="w-full text-left px-5 py-3.5 hover:bg-[#102038]/60 transition-colors cursor-pointer space-y-1"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-mono text-slate-400">
-                                  {alert.category}
-                                </span>
-                                <StatusLabel
-                                  tone={
-                                    alert.severity === 'critical'
-                                      ? 'rose'
-                                      : alert.severity === 'warning'
-                                      ? 'amber'
-                                      : 'cyan'
-                                  }
-                                  label={alert.severity}
-                                  icon={alert.severity === 'critical' ? 'bad' : 'warn'}
-                                />
-                              </div>
-                              <div className="text-xs font-semibold text-white">{alert.title}</div>
-                              <div className="text-[11px] text-slate-400">{alert.detail}</div>
-                            </button>
-                          ))
-                        ) : (
-                          <div className="p-6 text-center space-y-1">
-                            <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto" />
-                            <div className="text-xs font-semibold text-white">No Active Platform Alerts</div>
-                            <div className="text-[11px] text-slate-400">
-                              All tenants, quotas, and infrastructure probes are nominal.
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="lg:col-span-2 bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
-                      <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <Activity className="w-4 h-4 text-teal-400" />
-                          <h2 className="text-sm font-bold text-white font-display">
-                            Recent Platform Activity
-                          </h2>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => navigateSection('audit_logs')}
-                          className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
-                        >
-                          Platform Audit Log →
-                        </button>
-                      </div>
-                      <div className="divide-y divide-slate-800/80 max-h-[340px] overflow-y-auto">
-                        {overview.activityFeed && overview.activityFeed.length > 0 ? (
-                          overview.activityFeed.map((item) => (
-                            <div
-                              key={item.id}
-                              className="px-5 py-3 flex items-start justify-between gap-4 text-xs hover:bg-[#102038]/40"
-                            >
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-mono text-[11px] text-cyan-300">
-                                    {item.action}
-                                  </span>
-                                  <span className="text-slate-600">·</span>
-                                  <span className="text-slate-300 font-medium">
-                                    {item.organisationName || 'Platform'}
-                                  </span>
-                                </div>
-                                <div className="text-slate-300">{item.summary}</div>
-                                <div className="text-[11px] text-slate-500 font-mono">
-                                  Actor: {item.actor}
-                                </div>
-                              </div>
-                              <div className="text-[11px] font-mono text-slate-500 whitespace-nowrap shrink-0">
-                                {formatDateTime(item.createdAt)}
-                              </div>
-                            </div>
-                          ))
-                        ) : (
-                          <EmptyStateRow message="No recent platform audit or background job activity recorded." />
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-            </>
+            <PlatformDashboardHome
+              overview={overview}
+              organisations={organisations}
+              recentAuditLogs={recentAuditLogs}
+              supportSessions={supportSessions}
+              activeSupportInspection={activeSupportInspection}
+              loadingOverview={loadingOverview}
+              loadingOrganisations={loadingOrganisations}
+              loadingAuditLogs={loadingRecentAudit}
+              loadingSupportSessions={loadingSupportSessions}
+              overviewError={overviewError}
+              organisationsError={organisationsError}
+              auditLogsError={recentAuditError}
+              supportSessionsError={supportSessionsError}
+              onRetryCore={loadCore}
+              onRetryAuditLogs={loadRecentAuditLogs}
+              onNavigateSection={navigateSection}
+              onSaveOrgGovernance={handleSaveOrgGovernance}
+              onUpdatePlan={handleQuickPlanChange}
+              onInspectSupportSession={handleInspectSupportSession}
+              onEndSupportSession={handleEndSupportSession}
+              onClearSupportInspection={() => setActiveSupportInspection(null)}
+            />
           )}
 
           {section === 'organisations' && (
@@ -1146,7 +1176,13 @@ export const PlatformAdminView: React.FC<Props> = ({
               organisations={organisations}
               planBreakdown={overview?.stats.planBreakdown || {}}
               defaultPlan={overview?.settings.defaultSubscriptionPlan || 'starter'}
+              billingData={billingData}
+              loadingBilling={loadingSection && !billingData}
               onUpdatePlan={handleQuickPlanChange}
+              onUpdateSubscription={handleUpdateSubscription}
+              onResolveUpgradeRequest={handleResolveUpgradeRequest}
+              onCreateManualInvoice={handleCreateManualInvoice}
+              onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
               onNavigateOrganisations={() => navigateSection('organisations')}
             />
           )}
@@ -1213,6 +1249,111 @@ export const PlatformAdminView: React.FC<Props> = ({
           )}
         </main>
       </div>
+
+      <MobileBottomNav
+        dark
+        items={[
+          {
+            id: 'overview',
+            label: 'Home',
+            icon: LayoutDashboard,
+            active: section === 'overview',
+            onClick: () => navigateSection('overview'),
+          },
+          {
+            id: 'organisations',
+            label: 'Orgs',
+            icon: Building2,
+            active: section === 'organisations',
+            onClick: () => navigateSection('organisations'),
+          },
+          {
+            id: 'subscriptions',
+            label: 'Plans',
+            icon: CreditCard,
+            active: section === 'subscriptions',
+            onClick: () => navigateSection('subscriptions'),
+          },
+          {
+            id: 'audit_logs',
+            label: 'Audit',
+            icon: FileText,
+            active: section === 'audit_logs',
+            onClick: () => navigateSection('audit_logs'),
+          },
+          {
+            id: 'more',
+            label: 'More',
+            icon: Menu,
+            active: mobileRailOpen,
+            onClick: () => setMobileRailOpen(true),
+          },
+        ]}
+      />
+      <ResponsiveModal
+        open={shortcutsHelpOpen}
+        onClose={() => setShortcutsHelpOpen(false)}
+        title="Platform Console Keyboard Shortcuts"
+        subtitle="Global shortcuts are paused automatically when typing inside a form field."
+        maxWidthClass="sm:max-w-lg"
+        dark
+      >
+        <div className="p-4 sm:p-5 space-y-4">
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Section Navigation
+            </div>
+            <div className="divide-y divide-slate-800 border border-slate-800 rounded-md bg-[#081221]">
+              {PLATFORM_SECTION_SHORTCUTS.map((item) => {
+                const active = section === item.section;
+                return (
+                  <button
+                    key={item.section}
+                    type="button"
+                    onClick={() => navigateSection(item.section)}
+                    className={`w-full px-3 py-2 flex items-center justify-between text-left text-xs transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/10 text-amber-200'
+                        : 'text-slate-200 hover:bg-white/5'
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    <kbd className="px-2 py-0.5 text-[11px] font-mono bg-[#0C182B] border border-slate-700 rounded text-amber-300">
+                      {item.keyDisplay}
+                    </kbd>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Actions
+            </div>
+            <div className="divide-y divide-slate-800 border border-slate-800 rounded-md bg-[#081221]">
+              <div className="px-3 py-2 flex items-center justify-between text-xs text-slate-200">
+                <span>Refresh console telemetry</span>
+                <kbd className="px-2 py-0.5 text-[11px] font-mono bg-[#0C182B] border border-slate-700 rounded text-amber-300">
+                  Alt+R
+                </kbd>
+              </div>
+              <div className="px-3 py-2 flex items-center justify-between text-xs text-slate-200">
+                <span>Toggle shortcuts directory</span>
+                <kbd className="px-2 py-0.5 text-[11px] font-mono bg-[#0C182B] border border-slate-700 rounded text-amber-300">
+                  ?
+                </kbd>
+              </div>
+              <div className="px-3 py-2 flex items-center justify-between text-xs text-slate-200">
+                <span>Close shortcuts modal</span>
+                <kbd className="px-2 py-0.5 text-[11px] font-mono bg-[#0C182B] border border-slate-700 rounded text-amber-300">
+                  Esc
+                </kbd>
+              </div>
+            </div>
+          </div>
+        </div>
+      </ResponsiveModal>
     </div>
   );
 };

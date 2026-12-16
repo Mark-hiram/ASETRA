@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -9,9 +9,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { MobileRecordCard } from './MobilePrimitives';
+import { QrCameraScanner } from './QrCameraScanner';
+import { PhotoCaptureField, PhotoEvidencePreview } from './PhotoCaptureField';
 import {
   ASSET_CONDITIONS,
   VERIFICATION_OUTCOMES,
+  extractQrVerifyToken,
   getTodayIsoDate,
   hasPermission,
 } from '../shared/asetra';
@@ -82,28 +86,9 @@ export const PhysicalVerificationView: React.FC<PhysicalVerificationViewProps> =
 
   // Camera Scanner
   const [cameraActive, setCameraActive] = useState(false);
-  const [cameraSupported] = useState(
-    () => typeof window !== 'undefined' && 'BarcodeDetector' in window
-  );
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
 
   const orgId = activeOrg?.organisation.id;
   const canVerify = hasPermission(activeOrg?.role, 'audits:verify');
-
-  const stopCamera = useCallback(() => {
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        track.stop();
-      }
-      streamRef.current = null;
-    }
-    setCameraActive(false);
-  }, []);
-
-  useEffect(() => {
-    return () => stopCamera();
-  }, [stopCamera]);
 
   const loadData = useCallback(async () => {
     if (!orgId) return;
@@ -170,17 +155,8 @@ export const PhysicalVerificationView: React.FC<PhysicalVerificationViewProps> =
 
   const matchScannedInput = useCallback(
     (raw: string) => {
-      let cleaned = raw.trim();
+      const cleaned = extractQrVerifyToken(raw);
       if (!cleaned) return;
-      try {
-        if (cleaned.startsWith('http://') || cleaned.startsWith('https://')) {
-          const u = new URL(cleaned);
-          const v = u.searchParams.get('verify');
-          if (v) cleaned = v;
-        }
-      } catch {
-        // ignore URL parse error
-      }
       const upper = cleaned.toUpperCase();
       const matched = assetsList.find(
         (r) => r.asset.qrToken === cleaned || r.asset.assetCode.toUpperCase() === upper
@@ -204,50 +180,6 @@ export const PhysicalVerificationView: React.FC<PhysicalVerificationViewProps> =
     },
     [assetsList]
   );
-
-  const startCameraScan = async () => {
-    setError(null);
-    if (!navigator.mediaDevices?.getUserMedia || !('BarcodeDetector' in window)) {
-      setError('Camera QR scanning is unavailable on this browser. Enter Asset ID or QR token manually.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-      });
-      streamRef.current = stream;
-      setCameraActive(true);
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      const BarcodeDetectorCtor = (window as any).BarcodeDetector;
-      const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
-
-      const scanFrame = async () => {
-        if (!streamRef.current || !videoRef.current) return;
-        try {
-          const barcodes = await detector.detect(videoRef.current);
-          if (barcodes.length > 0 && barcodes[0].rawValue) {
-            const val = barcodes[0].rawValue as string;
-            stopCamera();
-            setScanInput(val);
-            matchScannedInput(val);
-            return;
-          }
-        } catch {
-          // continue
-        }
-        if (streamRef.current) {
-          requestAnimationFrame(scanFrame);
-        }
-      };
-      requestAnimationFrame(scanFrame);
-    } catch {
-      stopCamera();
-      setError('Camera permission denied or no camera available.');
-    }
-  };
 
   const selectedAssetRow = assetsList.find((r) => String(r.asset.id) === selectedAssetId) || null;
   const filteredBuildings = observedBranchId
@@ -353,32 +285,39 @@ export const PhysicalVerificationView: React.FC<PhysicalVerificationViewProps> =
                   value={scanInput}
                   onChange={(e) => setScanInput(e.target.value)}
                   placeholder="Asset ID or QR token…"
-                  className="w-full pl-9 pr-3 py-2 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                  className="w-full min-h-[44px] sm:min-h-0 pl-9 pr-3 py-2 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
                 />
               </div>
               <button
                 type="button"
                 onClick={() => matchScannedInput(scanInput)}
-                className="px-3 py-2 text-xs font-semibold text-white bg-[#0F1E36] hover:bg-[#172b4d] rounded-md cursor-pointer"
+                className="min-h-[44px] sm:min-h-0 px-3 py-2 text-xs font-semibold text-white bg-[#0F1E36] hover:bg-[#172b4d] rounded-md cursor-pointer"
               >
                 Lookup
               </button>
-              {cameraSupported && (
-                <button
-                  type="button"
-                  onClick={cameraActive ? stopCamera : startCameraScan}
-                  className="inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>{cameraActive ? 'Stop' : 'Scan'}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setCameraActive((prev) => !prev);
+                }}
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>{cameraActive ? 'Stop' : 'Scan QR'}</span>
+              </button>
             </div>
 
             {cameraActive && (
-              <div className="border border-slate-200 rounded-md overflow-hidden bg-slate-950">
-                <video ref={videoRef} className="w-full aspect-video object-cover" muted playsInline />
-              </div>
+              <QrCameraScanner
+                onScan={(val) => {
+                  setCameraActive(false);
+                  setScanInput(val);
+                  matchScannedInput(val);
+                }}
+                onClose={() => setCameraActive(false)}
+                hint="Point camera at the asset QR label…"
+              />
             )}
 
             <div>
@@ -613,15 +552,11 @@ export const PhysicalVerificationView: React.FC<PhysicalVerificationViewProps> =
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Evidence Photo URL (Optional)
-                </label>
-                <input
-                  type="url"
+                <PhotoCaptureField
+                  label="Evidence Photo (Optional)"
                   value={photoUrl}
-                  onChange={(e) => setPhotoUrl(e.target.value)}
-                  placeholder="https://…"
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-teal-600"
+                  onChange={setPhotoUrl}
+                  hint="Capture a photo with your phone camera or choose an image file."
                 />
               </div>
 
@@ -651,11 +586,11 @@ export const PhysicalVerificationView: React.FC<PhysicalVerificationViewProps> =
               )}
             </div>
 
-            <div className="pt-2 flex justify-end">
+            <div className="sticky bottom-0 bg-white pt-3 border-t border-slate-200 flex justify-end pb-safe">
               <button
                 type="submit"
                 disabled={submitting}
-                className="px-5 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-5 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-60 rounded-md cursor-pointer"
               >
                 {submitting ? 'Saving Verification…' : 'Record Physical Verification'}
               </button>
@@ -682,60 +617,107 @@ export const PhysicalVerificationView: React.FC<PhysicalVerificationViewProps> =
             No physical verifications logged yet.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-4 whitespace-nowrap">Code / Date</th>
-                  <th className="py-2.5 px-4">Asset</th>
-                  <th className="py-2.5 px-4">Outcome</th>
-                  <th className="py-2.5 px-4">Observed Location & Custodian</th>
-                  <th className="py-2.5 px-4">Campaign / Inspector</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {history.map((row) => {
-                  const v = row.verification;
-                  return (
-                    <tr key={v.id} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-4 font-mono whitespace-nowrap">
-                        <div className="font-semibold text-[#0F1E36]">{v.verificationCode}</div>
-                        <div className="text-[11px] text-slate-500">{v.verifiedDate}</div>
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="font-mono font-medium text-teal-800">
-                          {row.assetCode || 'Unregistered'}
-                        </div>
-                        <div className="text-slate-700 truncate max-w-[180px]">
-                          {row.assetName || v.unregisteredAssetLabel}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        <span className={`font-semibold capitalize ${getOutcomeClass(v.verificationOutcome)}`}>
-                          {VERIFICATION_OUTCOMES.find((o) => o.value === v.verificationOutcome)
-                            ?.label ?? v.verificationOutcome}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="text-slate-800 truncate max-w-[240px]">
-                          {v.observedLocationSummary || 'Unassigned'}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          Custodian: {v.observedCustodianName || 'Unassigned'}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="font-medium text-slate-800">{v.verifiedByName}</div>
-                        <div className="text-[11px] text-slate-500 font-mono">
-                          {row.campaignCode ? `${row.campaignCode}` : 'Spot check'}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="md:hidden divide-y divide-slate-200">
+              {history.map((row) => {
+                const v = row.verification;
+                return (
+                  <MobileRecordCard
+                    key={v.id}
+                    code={`${v.verificationCode} · ${v.verifiedDate}`}
+                    title={row.assetCode || 'Unregistered'}
+                    subtitle={row.assetName || v.unregisteredAssetLabel}
+                    badge={
+                      <span
+                        className={`text-xs font-semibold capitalize ${getOutcomeClass(
+                          v.verificationOutcome
+                        )}`}
+                      >
+                        {VERIFICATION_OUTCOMES.find((o) => o.value === v.verificationOutcome)
+                          ?.label ?? v.verificationOutcome}
+                      </span>
+                    }
+                    summaryFields={[
+                      { label: 'Observed Location', value: v.observedLocationSummary || 'Unassigned' },
+                      { label: 'Custodian', value: v.observedCustodianName || 'Unassigned' },
+                    ]}
+                    detailFields={[
+                      { label: 'Inspector', value: v.verifiedByName },
+                      { label: 'Campaign', value: row.campaignCode || 'Spot check' },
+                      { label: 'Notes', value: v.findingsNotes || '—' },
+                      ...(v.photoUrl
+                        ? [
+                            {
+                              label: 'Photo',
+                              value: <PhotoEvidencePreview photoUrl={v.photoUrl} label="Inspection Photo" />,
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                );
+              })}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-4 whitespace-nowrap">Code / Date</th>
+                    <th className="py-2.5 px-4">Asset</th>
+                    <th className="py-2.5 px-4">Outcome</th>
+                    <th className="py-2.5 px-4">Observed Location & Custodian</th>
+                    <th className="py-2.5 px-4">Campaign / Inspector</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {history.map((row) => {
+                    const v = row.verification;
+                    return (
+                      <tr key={v.id} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4 font-mono whitespace-nowrap">
+                          <div className="font-semibold text-[#0F1E36]">{v.verificationCode}</div>
+                          <div className="text-[11px] text-slate-500">{v.verifiedDate}</div>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-mono font-medium text-teal-800">
+                            {row.assetCode || 'Unregistered'}
+                          </div>
+                          <div className="text-slate-700 truncate max-w-[180px]">
+                            {row.assetName || v.unregisteredAssetLabel}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">
+                          <span className={`font-semibold capitalize ${getOutcomeClass(v.verificationOutcome)}`}>
+                            {VERIFICATION_OUTCOMES.find((o) => o.value === v.verificationOutcome)
+                              ?.label ?? v.verificationOutcome}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <div className="text-slate-800 truncate max-w-[240px]">
+                            {v.observedLocationSummary || 'Unassigned'}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Custodian: {v.observedCustodianName || 'Unassigned'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-medium text-slate-800">{v.verifiedByName}</div>
+                          <div className="text-[11px] text-slate-500 font-mono">
+                            {row.campaignCode ? `${row.campaignCode}` : 'Spot check'}
+                          </div>
+                          {v.photoUrl && (
+                            <div className="mt-1.5">
+                              <PhotoEvidencePreview photoUrl={v.photoUrl} label="Photo" />
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>

@@ -14,6 +14,7 @@ import {
   ClipboardCheck,
   CloudOff,
   Coins,
+  CreditCard,
   FileCheck2,
   FileSpreadsheet,
   FileWarning,
@@ -38,14 +39,19 @@ import {
   X,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { OfflineSyncProvider } from './context/OfflineSyncContext';
+import { OfflineSyncProvider, useOfflineSync } from './context/OfflineSyncContext';
 import { apiRequest } from './lib/api';
+import { listAllQueuedOfflineOperations } from './lib/offlineDb';
 import {
   ROUTE_LABELS,
   isRoutePermitted,
   resolveBackDestination,
 } from './lib/navigation';
 import type { ActiveRoute } from './lib/navigation';
+import {
+  isPlatformConsolePath,
+  resolvePostAuthShell,
+} from './lib/platformRouting';
 import { BackButton } from './components/BackButton';
 import { IctBackground, IctTerminalLoader } from './components/IctBackground';
 import { SignInView } from './components/SignInView';
@@ -62,33 +68,82 @@ import { FaultReportsView } from './components/FaultReportsView';
 import { WorkOrdersView } from './components/WorkOrdersView';
 import { TechniciansView } from './components/TechniciansView';
 import { SparePartsView } from './components/SparePartsView';
-import { MaintenanceReportsView } from './components/MaintenanceReportsView';
 import { AssignmentsView } from './components/AssignmentsView';
 import { TransfersView } from './components/TransfersView';
 import { PhysicalVerificationView } from './components/PhysicalVerificationView';
 import { AuditCampaignsView } from './components/AuditCampaignsView';
 import { AuditFindingsView } from './components/AuditFindingsView';
-import { AccountabilityReportsView } from './components/AccountabilityReportsView';
-import { FinanceOverviewView } from './components/FinanceOverviewView';
-import { DepreciationView } from './components/DepreciationView';
-import { MaintenanceCostsView } from './components/MaintenanceCostsView';
-import { SuppliersContractsView } from './components/SuppliersContractsView';
-import { AssetIntelligenceView } from './components/AssetIntelligenceView';
-import { FinancialReportsView } from './components/FinancialReportsView';
 import { OfflineSyncView } from './components/OfflineSyncView';
+import { MobileBottomNav, ResponsiveModal } from './components/MobilePrimitives';
+import type { MobileNavItem } from './components/MobilePrimitives';
 import {
+  OfflineConnectivityBanner,
   OfflineStatusChip,
   PWAInstallButton,
   ServiceWorkerUpdateBanner,
 } from './components/PWAInstallButton';
 import { getRoleLabel, hasPermission } from './shared/asetra';
-import type { MaintenanceNotificationsPayload } from './types/client';
+import type {
+  BillingSummaryResponse,
+  MaintenanceNotificationsPayload,
+} from './types/client';
 
 const PlatformConsoleApp = React.lazy(() => import('./components/PlatformConsoleApp'));
+const MaintenanceReportsView = React.lazy(() =>
+  import('./components/MaintenanceReportsView').then((m) => ({
+    default: m.MaintenanceReportsView,
+  }))
+);
+const AccountabilityReportsView = React.lazy(() =>
+  import('./components/AccountabilityReportsView').then((m) => ({
+    default: m.AccountabilityReportsView,
+  }))
+);
+const FinanceOverviewView = React.lazy(() =>
+  import('./components/FinanceOverviewView').then((m) => ({
+    default: m.FinanceOverviewView,
+  }))
+);
+const DepreciationView = React.lazy(() =>
+  import('./components/DepreciationView').then((m) => ({
+    default: m.DepreciationView,
+  }))
+);
+const MaintenanceCostsView = React.lazy(() =>
+  import('./components/MaintenanceCostsView').then((m) => ({
+    default: m.MaintenanceCostsView,
+  }))
+);
+const SuppliersContractsView = React.lazy(() =>
+  import('./components/SuppliersContractsView').then((m) => ({
+    default: m.SuppliersContractsView,
+  }))
+);
+const AssetIntelligenceView = React.lazy(() =>
+  import('./components/AssetIntelligenceView').then((m) => ({
+    default: m.AssetIntelligenceView,
+  }))
+);
+const FinancialReportsView = React.lazy(() =>
+  import('./components/FinancialReportsView').then((m) => ({
+    default: m.FinancialReportsView,
+  }))
+);
+const BillingView = React.lazy(() =>
+  import('./components/BillingView').then((m) => ({
+    default: m.BillingView,
+  }))
+);
 
 const REGISTER_AFTER_SIGNIN_KEY = 'asetra_open_register_after_signin';
 
-function WorkspaceShell() {
+function WorkspaceShell({
+  accessDeniedNotice = false,
+  onDismissAccessDeniedNotice,
+}: {
+  accessDeniedNotice?: boolean;
+  onDismissAccessDeniedNotice?: () => void;
+}) {
   const {
     firebaseUser,
     authUser,
@@ -110,10 +165,18 @@ function WorkspaceShell() {
     if (typeof window === 'undefined') return null;
     return new URLSearchParams(window.location.search).get('verify');
   });
+  const [pendingLaunchAction, setPendingLaunchAction] = useState<'scan' | 'fault' | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const action = new URLSearchParams(window.location.search).get('action');
+    if (action === 'scan' || action === 'fault') return action;
+    return null;
+  });
 
-  const [route, setRoute] = useState<ActiveRoute>(() =>
-    pendingVerifyToken ? 'verify' : 'dashboard'
-  );
+  const [route, setRoute] = useState<ActiveRoute>(() => {
+    if (pendingVerifyToken || pendingLaunchAction === 'scan') return 'verify';
+    if (pendingLaunchAction === 'fault') return 'faults';
+    return 'dashboard';
+  });
   const [routeHistory, setRouteHistory] = useState<ActiveRoute[]>([]);
   const routeRef = useRef<ActiveRoute>(route);
   routeRef.current = route;
@@ -123,19 +186,71 @@ function WorkspaceShell() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showNewOrgModal, setShowNewOrgModal] = useState(false);
   const [openRegisterAssetFlag, setOpenRegisterAssetFlag] = useState(false);
+  const [openReportFaultFlag, setOpenReportFaultFlag] = useState(false);
   const [selectedAssetId, setSelectedAssetId] = useState<number | null>(null);
   const [prefillFaultAssetId, setPrefillFaultAssetId] = useState<number | null>(null);
   const [prefillAssignAssetId, setPrefillAssignAssetId] = useState<number | null>(null);
   const [prefillVerifyCampaignId, setPrefillVerifyCampaignId] = useState<number | null>(null);
   const [prefillVerifyAssetId, setPrefillVerifyAssetId] = useState<number | null>(null);
   const [selectedWorkOrderId, setSelectedWorkOrderId] = useState<number | null>(null);
+  const [scanQrSignal, setScanQrSignal] = useState(() =>
+    pendingLaunchAction === 'scan' ? 1 : 0
+  );
   const [showNotificationsMenu, setShowNotificationsMenu] = useState(false);
   const [notificationsData, setNotificationsData] = useState<MaintenanceNotificationsPayload | null>(
     null
   );
+  const [billingSummary, setBillingSummary] = useState<BillingSummaryResponse | null>(null);
+
+  const {
+    isOnline: offlineIsOnline,
+    unsyncedTotal,
+    isSyncing,
+    syncNow,
+  } = useOfflineSync();
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<
+    | { kind: 'signout'; totalQueued: number }
+    | { kind: 'switch_org'; orgId: number; orgName: string; totalQueued: number }
+    | null
+  >(null);
 
   const isOrgSuspended =
     Boolean(activeOrg?.organisation.status === 'suspended') && !authUser?.isPlatformSuperAdmin;
+
+  const handleRequestSwitchOrg = useCallback(
+    async (orgId: number) => {
+      if (orgId === activeOrg?.organisation.id) return;
+      const targetOrgName =
+        memberships.find((m) => m.organisation.id === orgId)?.organisation.name ||
+        'selected organisation';
+      if (unsyncedTotal > 0) {
+        setPendingLeaveAction({
+          kind: 'switch_org',
+          orgId,
+          orgName: targetOrgName,
+          totalQueued: unsyncedTotal,
+        });
+        return;
+      }
+      setActiveOrgId(orgId);
+    },
+    [activeOrg?.organisation.id, memberships, setActiveOrgId, unsyncedTotal]
+  );
+
+  const handleRequestSignOut = useCallback(async () => {
+    let totalQueued = unsyncedTotal;
+    try {
+      const allQueued = await listAllQueuedOfflineOperations();
+      totalQueued = Math.max(totalQueued, allQueued.length);
+    } catch {
+      // ignore IndexedDB check errors
+    }
+    if (totalQueued > 0) {
+      setPendingLeaveAction({ kind: 'signout', totalQueued });
+      return;
+    }
+    await signOutUser();
+  }, [signOutUser, unsyncedTotal]);
 
   const navigate = useCallback(
     (next: ActiveRoute, opts?: { replace?: boolean; skipBrowserPush?: boolean }) => {
@@ -235,15 +350,54 @@ function WorkspaceShell() {
     }
   }, [firebaseUser, authUser, activeOrg, isOrgSuspended, getToken]);
 
+  const loadBillingSummary = useCallback(async () => {
+    if (!firebaseUser || !authUser || !activeOrg || isOrgSuspended) return;
+    try {
+      const token = await getToken();
+      const data = await apiRequest<BillingSummaryResponse>('/api/billing/summary', {
+        token,
+        organisationId: activeOrg.organisation.id,
+      });
+      setBillingSummary(data);
+    } catch {
+      // ignore background billing banner refresh failures
+    }
+  }, [firebaseUser, authUser, activeOrg, isOrgSuspended, getToken]);
+
   useEffect(() => {
     loadNotifications();
-  }, [loadNotifications, route]);
+    void loadBillingSummary();
+  }, [loadNotifications, loadBillingSummary, route]);
 
   useEffect(() => {
     if (pendingVerifyToken && activeOrg) {
       navigate('verify', { replace: true });
     }
   }, [pendingVerifyToken, activeOrg, navigate]);
+
+  useEffect(() => {
+    if (!pendingLaunchAction || !activeOrg) return;
+    if (pendingLaunchAction === 'scan') {
+      setScanQrSignal((n) => n + 1);
+      navigate(
+        typeof navigator !== 'undefined' && !navigator.onLine ? 'offline_sync' : 'verify',
+        { replace: true }
+      );
+    } else if (pendingLaunchAction === 'fault') {
+      setOpenReportFaultFlag(true);
+      navigate('faults', { replace: true });
+    }
+    setPendingLaunchAction(null);
+    if (typeof window !== 'undefined') {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('action');
+      window.history.replaceState(
+        window.history.state,
+        '',
+        nextUrl.pathname + (nextUrl.search || '')
+      );
+    }
+  }, [pendingLaunchAction, activeOrg, navigate]);
 
   useEffect(() => {
     if (!authUser) {
@@ -258,6 +412,7 @@ function WorkspaceShell() {
       setSelectedWorkOrderId(null);
       setShowNotificationsMenu(false);
       setNotificationsData(null);
+      setBillingSummary(null);
       setRouteHistory([]);
       setRoute(pendingVerifyToken ? 'verify' : 'dashboard');
     }
@@ -576,7 +731,7 @@ function WorkspaceShell() {
         <div className="relative">
           <select
             value={activeOrg.organisation.id}
-            onChange={(e) => setActiveOrgId(Number(e.target.value))}
+            onChange={(e) => void handleRequestSwitchOrg(Number(e.target.value))}
             className="w-full appearance-none bg-[#172b4d] text-white text-xs font-medium px-3 py-2 pr-8 rounded border border-white/15 focus:outline-none focus:border-teal-400 cursor-pointer"
           >
             {memberships.map((m) => (
@@ -586,55 +741,58 @@ function WorkspaceShell() {
               </option>
             ))}
           </select>
-          <ChevronDown className="w-3.5 h-3.5 text-slate-300 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <ChevronDown className="w-3.5 h-3.5 text-slate-300 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          </div>
+          {canSelfRegisterOrg && (
+            <button
+              type="button"
+              onClick={() => setShowNewOrgModal(true)}
+              className="mt-2 w-full min-h-[44px] lg:min-h-0 inline-flex items-center justify-center gap-1.5 py-2 lg:py-1.5 text-[11px] font-medium text-teal-300 hover:text-white hover:bg-white/5 rounded transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Register Organisation</span>
+            </button>
+          )}
         </div>
-        {canSelfRegisterOrg && (
-          <button
-            type="button"
-            onClick={() => setShowNewOrgModal(true)}
-            className="mt-2 w-full inline-flex items-center justify-center gap-1.5 py-1.5 text-[11px] font-medium text-teal-300 hover:text-white hover:bg-white/5 rounded transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Register Organisation</span>
-          </button>
-        )}
-      </div>
 
-      {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
-        <div>
-          <div className="px-2.5 mb-2 text-[11px] font-semibold text-slate-400">
-            Core Asset Operations
+        {/* Navigation */}
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
+          <div>
+            <div className="px-2.5 mb-2 text-[11px] font-semibold text-slate-400">
+              Core Asset Operations
+            </div>
+            <div className="space-y-1">
+              {[
+                { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+                { id: 'assets', label: 'Asset Register', icon: Package },
+                { id: 'verify', label: 'QR Verification', icon: QrCode },
+                { id: 'categories', label: 'Categories', icon: Tags },
+                { id: 'structure', label: 'Locations & Structure', icon: FolderTree },
+                { id: 'team', label: 'Organisation & Team', icon: Shield },
+                ...(hasPermission(activeOrg.role, 'org:update')
+                  ? [{ id: 'billing', label: 'Subscription & Billing', icon: CreditCard }]
+                  : []),
+              ].map((item) => {
+                const Icon = item.icon;
+                const active = route === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigate(item.id as ActiveRoute)}
+                    className={`w-full min-h-[44px] lg:min-h-0 flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="space-y-1">
-            {[
-              { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-              { id: 'assets', label: 'Asset Register', icon: Package },
-              { id: 'verify', label: 'QR Verification', icon: QrCode },
-              { id: 'categories', label: 'Categories', icon: Tags },
-              { id: 'structure', label: 'Locations & Structure', icon: FolderTree },
-              { id: 'team', label: 'Organisation & Team', icon: Shield },
-            ].map((item) => {
-              const Icon = item.icon;
-              const active = route === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => navigate(item.id as ActiveRoute)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-teal-600 text-white'
-                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {maintenanceNavItems.length > 0 && (
           <div>
@@ -650,7 +808,7 @@ function WorkspaceShell() {
                     key={item.id}
                     type="button"
                     onClick={() => navigate(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    className={`w-full min-h-[44px] lg:min-h-0 flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                       active
                         ? 'bg-teal-600 text-white'
                         : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -679,7 +837,7 @@ function WorkspaceShell() {
                     key={item.id}
                     type="button"
                     onClick={() => navigate(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    className={`w-full min-h-[44px] lg:min-h-0 flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                       active
                         ? 'bg-teal-600 text-white'
                         : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -708,7 +866,7 @@ function WorkspaceShell() {
                     key={item.id}
                     type="button"
                     onClick={() => navigate(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    className={`w-full min-h-[44px] lg:min-h-0 flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                       active
                         ? 'bg-teal-600 text-white'
                         : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -731,7 +889,7 @@ function WorkspaceShell() {
             <button
               type="button"
               onClick={() => navigate('offline_sync')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full min-h-[44px] lg:min-h-0 flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                 route === 'offline_sync'
                   ? 'bg-teal-600 text-white'
                   : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -769,10 +927,10 @@ function WorkspaceShell() {
           </div>
           <button
             type="button"
-            onClick={signOutUser}
+            onClick={() => void handleRequestSignOut()}
             title="Sign Out"
             aria-label="Sign Out"
-            className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-white/10 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] lg:min-w-0 lg:min-h-0 inline-flex items-center justify-center p-1.5 text-slate-400 hover:text-white rounded hover:bg-white/10 cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
           </button>
@@ -800,10 +958,86 @@ function WorkspaceShell() {
       navigate('audit_findings');
     } else if (entityType === 'finance_overview') {
       navigate('finance_warranties');
+    } else if (entityType === 'subscription' || entityType === 'billing') {
+      if (hasPermission(activeOrg.role, 'org:update')) {
+        navigate('billing');
+      } else {
+        navigate('dashboard');
+      }
     } else {
       navigate('maintenance');
     }
   };
+
+  const mobileBottomItems: MobileNavItem[] = [
+    {
+      id: 'assets',
+      label: 'Assets',
+      icon: Package,
+      active: route === 'assets' || route === 'dashboard',
+      onClick: () => navigate(route === 'assets' ? 'dashboard' : 'assets'),
+    },
+    {
+      id: 'verify',
+      label: 'Scan QR',
+      icon: QrCode,
+      active: route === 'verify',
+      highlight: route !== 'verify',
+      onClick: () => {
+        setScanQrSignal((n) => n + 1);
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          navigate('offline_sync');
+        } else {
+          navigate('verify');
+        }
+      },
+    },
+    hasPermission(activeOrg.role, 'faults:read')
+      ? {
+          id: 'faults',
+          label: 'Faults',
+          icon: AlertTriangle,
+          active: route === 'faults',
+          onClick: () => navigate('faults'),
+        }
+      : {
+          id: 'physical_verify',
+          label: 'Verify',
+          icon: ClipboardCheck,
+          active: route === 'physical_verify',
+          onClick: () => navigate('physical_verify'),
+        },
+    hasPermission(activeOrg.role, 'maintenance:read')
+      ? {
+          id: 'work_orders',
+          label: 'Repairs',
+          icon: Wrench,
+          active: route === 'work_orders',
+          onClick: () => navigate('work_orders'),
+        }
+      : hasPermission(activeOrg.role, 'transfers:read')
+      ? {
+          id: 'transfers',
+          label: 'Transfers',
+          icon: ArrowRightLeft,
+          active: route === 'transfers',
+          onClick: () => navigate('transfers'),
+        }
+      : {
+          id: 'offline_sync',
+          label: 'Sync',
+          icon: CloudOff,
+          active: route === 'offline_sync',
+          onClick: () => navigate('offline_sync'),
+        },
+    {
+      id: 'more',
+      label: 'More',
+      icon: Menu,
+      active: sidebarOpen,
+      onClick: () => setSidebarOpen(true),
+    },
+  ];
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -815,7 +1049,7 @@ function WorkspaceShell() {
       {/* Mobile Drawer */}
       {sidebarOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex no-print">
-          <div className="w-64 h-full shrink-0">{sidebarContent}</div>
+          <div className="w-72 max-w-[85vw] h-full shrink-0">{sidebarContent}</div>
           <div
             className="flex-1 bg-slate-900/50"
             onClick={() => setSidebarOpen(false)}
@@ -826,9 +1060,32 @@ function WorkspaceShell() {
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
         <ServiceWorkerUpdateBanner />
+        <OfflineConnectivityBanner onOpenSyncCenter={() => navigate('offline_sync')} />
+
+        {accessDeniedNotice && (
+          <div
+            role="alert"
+            className="bg-rose-50 border-b border-rose-200 px-3 sm:px-6 py-2 text-xs text-rose-900 flex items-center justify-between gap-2 no-print"
+          >
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-rose-700 shrink-0" />
+              <span className="font-medium">Access denied</span>
+            </div>
+            {onDismissAccessDeniedNotice && (
+              <button
+                type="button"
+                onClick={onDismissAccessDeniedNotice}
+                aria-label="Dismiss notice"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-rose-700 hover:text-rose-950 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        )}
 
         {(platformStatus?.maintenanceMode || platformStatus?.platformNotice) && (
-          <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2 text-xs text-amber-900 flex items-center gap-2 no-print">
+          <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-6 py-2 text-xs text-amber-900 flex items-center gap-2 no-print">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
             <span>
               {platformStatus.maintenanceMode && <strong>Maintenance Advisory: </strong>}
@@ -838,28 +1095,116 @@ function WorkspaceShell() {
           </div>
         )}
 
-        <header className="relative h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30 no-print">
+        {!isOrgSuspended &&
+          billingSummary?.subscription &&
+          (billingSummary.subscription.isWriteLocked ? (
+            <div className="bg-rose-50 border-b border-rose-200 px-3 sm:px-6 py-2 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2 no-print">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-rose-700 shrink-0" />
+                <span>
+                  <strong>Workspace Read-Only Mode:</strong>{' '}
+                  {billingSummary.subscription.writeLockReason ||
+                    'Subscription suspended or grace expired. Existing records remain readable and exportable.'}
+                </span>
+              </div>
+              {hasPermission(activeOrg.role, 'org:update') && route !== 'billing' && (
+                <button
+                  type="button"
+                  onClick={() => navigate('billing')}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded cursor-pointer shrink-0"
+                >
+                  Manage Subscription
+                </button>
+              )}
+            </div>
+          ) : hasPermission(activeOrg.role, 'org:update') &&
+            billingSummary.subscription.overLimitResources.length > 0 ? (
+            <div className="bg-rose-50 border-b border-rose-200 px-3 sm:px-6 py-2 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2 no-print">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+                <span>
+                  <strong>Plan Limit Reached:</strong> Capacity reached or exceeded for{' '}
+                  {billingSummary.subscription.overLimitResources.join(', ')}.
+                  {billingSummary.subscription.status === 'grace' &&
+                  billingSummary.subscription.daysUntilGraceEnds !== null
+                    ? ` Grace ends in ${Math.max(0, billingSummary.subscription.daysUntilGraceEnds)} day(s).`
+                    : ''}
+                </span>
+              </div>
+              {route !== 'billing' && (
+                <button
+                  type="button"
+                  onClick={() => navigate('billing')}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded cursor-pointer shrink-0"
+                >
+                  View Quota & Upgrade
+                </button>
+              )}
+            </div>
+          ) : hasPermission(activeOrg.role, 'org:update') &&
+            (billingSummary.subscription.nearLimitResources.length > 0 ||
+              billingSummary.subscription.status === 'grace' ||
+              (billingSummary.subscription.status === 'trial' &&
+                billingSummary.subscription.daysUntilTrialEnds !== null &&
+                billingSummary.subscription.daysUntilTrialEnds <= 7)) ? (
+            <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-6 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2 no-print">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  {billingSummary.subscription.status === 'grace'
+                    ? `Grace period active (${Math.max(
+                        0,
+                        billingSummary.subscription.daysUntilGraceEnds ?? 0
+                      )} day(s) left). `
+                    : billingSummary.subscription.status === 'trial' &&
+                      billingSummary.subscription.daysUntilTrialEnds !== null &&
+                      billingSummary.subscription.daysUntilTrialEnds <= 7
+                    ? `Free trial ends in ${Math.max(
+                        0,
+                        billingSummary.subscription.daysUntilTrialEnds
+                      )} day(s). `
+                    : ''}
+                  {billingSummary.subscription.nearLimitResources.length > 0
+                    ? `Approaching plan limit (≥80%) on: ${billingSummary.subscription.nearLimitResources.join(
+                        ', '
+                      )}.`
+                    : 'Request a plan upgrade in Subscription & Billing to avoid write locks.'}
+                </span>
+              </div>
+              {route !== 'billing' && (
+                <button
+                  type="button"
+                  onClick={() => navigate('billing')}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 rounded cursor-pointer shrink-0"
+                >
+                  Subscription & Billing
+                </button>
+              )}
+            </div>
+          ) : null)}
+
+        <header className="relative h-12 sm:h-16 bg-white border-b border-slate-200 px-2.5 sm:px-6 pt-safe flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30 no-print">
           <IctBackground variant="subtle" tone="light" />
-          <div className="relative z-10 flex items-center gap-3 min-w-0">
+          <div className="relative z-10 flex items-center gap-1.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Open navigation"
-              className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-md hover:bg-slate-100 cursor-pointer"
+              className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-600 hover:text-slate-900 rounded-md hover:bg-slate-100 cursor-pointer shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm min-w-0">
               <Building2 className="w-4 h-4 text-slate-400 shrink-0 hidden sm:block" />
-              <span className="text-slate-500 truncate max-w-[160px]">
+              <span className="text-slate-500 truncate max-w-[90px] sm:max-w-[160px] hidden sm:inline">
                 {activeOrg.organisation.name}
               </span>
-              <span className="text-slate-300">/</span>
+              <span className="text-slate-300 hidden sm:inline">/</span>
               <span className="font-semibold text-[#0F1E36] truncate">{currentBreadcrumb}</span>
             </div>
           </div>
 
-          <div className="relative z-10 flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="relative z-10 flex items-center gap-1.5 sm:gap-3 shrink-0">
             <OfflineStatusChip onClick={() => navigate('offline_sync')} />
             <PWAInstallButton compact />
 
@@ -877,18 +1222,18 @@ function WorkspaceShell() {
                   setShowNotificationsMenu(next);
                   if (next) loadNotifications();
                 }}
-                className="relative p-2 text-slate-600 hover:text-[#0F1E36] rounded-md hover:bg-slate-100 cursor-pointer"
+                className="relative min-w-[44px] min-h-[44px] lg:min-w-0 lg:min-h-0 p-2 text-slate-600 hover:text-[#0F1E36] rounded-md hover:bg-slate-100 inline-flex items-center justify-center cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
                 {notificationsData && notificationsData.unreadCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 bg-red-600 text-white text-[10px] font-mono font-bold rounded flex items-center justify-center">
+                  <span className="absolute top-1 right-1 lg:-top-0.5 lg:-right-0.5 min-w-[16px] h-4 px-1 bg-red-600 text-white text-[10px] font-mono font-bold rounded flex items-center justify-center">
                     {notificationsData.unreadCount > 99 ? '99+' : notificationsData.unreadCount}
                   </span>
                 )}
               </button>
 
               {showNotificationsMenu && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-slate-200 rounded-lg shadow-lg z-50 overflow-hidden">
+                <div className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-14 sm:top-auto sm:mt-2 sm:w-96 bg-white border border-slate-200 rounded-lg shadow-lg z-50 overflow-hidden">
                   <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
                     <span className="text-xs font-semibold text-[#0F1E36]">
                       Alerts & Notifications
@@ -986,7 +1331,7 @@ function WorkspaceShell() {
                   navigate('assets');
                   setOpenRegisterAssetFlag(true);
                 }}
-                className="px-3.5 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap cursor-pointer"
+                className="hidden sm:inline-flex px-3.5 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap cursor-pointer"
               >
                 + Register Asset
               </button>
@@ -994,7 +1339,7 @@ function WorkspaceShell() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 pb-20 lg:pb-8 max-w-[1400px] w-full mx-auto">
           {showPageBackBar && backTargetInfo && (
             <div className="mb-4 flex items-center gap-3 no-print">
               <BackButton
@@ -1029,7 +1374,13 @@ function WorkspaceShell() {
               </p>
             </div>
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-500">
+                  Loading module…
+                </div>
+              }
+            >
               {route === 'dashboard' && (
                 <DashboardView
                   onOpenAssets={() => navigate('assets')}
@@ -1070,6 +1421,7 @@ function WorkspaceShell() {
               {route === 'verify' && (
                 <QrVerifyView
                   initialToken={pendingVerifyToken}
+                  autoStartScanNonce={scanQrSignal}
                   onClearInitialToken={() => setPendingVerifyToken(null)}
                   onOpenAssetInOrg={(orgId, assetId) => {
                     setActiveOrgId(orgId);
@@ -1099,6 +1451,8 @@ function WorkspaceShell() {
               {route === 'faults' && (
                 <FaultReportsView
                   prefillAssetId={prefillFaultAssetId}
+                  openReportOnMount={openReportFaultFlag}
+                  onReportModalHandled={() => setOpenReportFaultFlag(false)}
                   onPrefillHandled={() => setPrefillFaultAssetId(null)}
                   onWorkOrderCreated={(woId) => {
                     setSelectedWorkOrderId(woId);
@@ -1198,11 +1552,25 @@ function WorkspaceShell() {
               {route === 'asset_intelligence' && <AssetIntelligenceView />}
               {route === 'finance_reports' && <FinancialReportsView />}
 
-              {route === 'offline_sync' && <OfflineSyncView />}
-            </>
+              {route === 'offline_sync' && (
+                <OfflineSyncView
+                  initialTab={scanQrSignal > 0 ? 'verify' : undefined}
+                  autoOpenScanNonce={scanQrSignal}
+                />
+              )}
+
+              {route === 'billing' && (
+                <BillingView
+                  initialSummary={billingSummary}
+                  onSummaryUpdated={setBillingSummary}
+                />
+              )}
+            </Suspense>
           )}
         </main>
       </div>
+
+      {!isOrgSuspended && <MobileBottomNav items={mobileBottomItems} />}
 
       {showNewOrgModal && (
         <RegisterOrgModal
@@ -1210,42 +1578,163 @@ function WorkspaceShell() {
           onClose={() => setShowNewOrgModal(false)}
         />
       )}
+
+      <ResponsiveModal
+        open={Boolean(pendingLeaveAction)}
+        onClose={() => setPendingLeaveAction(null)}
+        title={
+          pendingLeaveAction?.kind === 'signout'
+            ? 'Unsynced Offline Changes Detected'
+            : 'Switch Organisation With Unsynced Changes?'
+        }
+        subtitle={`${pendingLeaveAction?.totalQueued ?? 0} queued or conflicted offline operation(s) have not been confirmed by the server.`}
+        maxWidthClass="sm:max-w-md"
+      >
+        <div className="p-4 sm:p-5 space-y-4 text-xs text-slate-600">
+          {pendingLeaveAction?.kind === 'signout' ? (
+            <p>
+              Signing out wipes all cached IndexedDB data and queued offline drafts on this device to protect your organisation’s records. Sync first to avoid losing your work.
+            </p>
+          ) : (
+            <p>
+              You have {pendingLeaveAction?.totalQueued ?? 0} unsynced item(s) in{' '}
+              <span className="font-semibold text-[#0F1E36]">{activeOrg.organisation.name}</span>.
+              Sync before switching to{' '}
+              <span className="font-semibold text-[#0F1E36]">
+                {pendingLeaveAction?.kind === 'switch_org' ? pendingLeaveAction.orgName : ''}
+              </span>
+              , or keep them queued locally while switching.
+            </p>
+          )}
+          <div className="flex flex-col sm:flex-row sm:justify-end gap-2 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => setPendingLeaveAction(null)}
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-4 py-2 border border-slate-300 rounded-md font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            {offlineIsOnline && (
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={async () => {
+                  await syncNow();
+                  setPendingLeaveAction(null);
+                  navigate('offline_sync');
+                }}
+                className="w-full sm:w-auto min-h-[44px] sm:min-h-0 px-4 py-2 bg-teal-600 text-white rounded-md font-semibold hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
+              >
+                {isSyncing ? 'Syncing…' : 'Sync First'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                const action = pendingLeaveAction;
+                setPendingLeaveAction(null);
+                if (!action) return;
+                if (action.kind === 'signout') {
+                  await signOutUser();
+                } else {
+                  setActiveOrgId(action.orgId);
+                }
+              }}
+              className={`w-full sm:w-auto min-h-[44px] sm:min-h-0 px-4 py-2 rounded-md font-semibold cursor-pointer ${
+                pendingLeaveAction?.kind === 'signout'
+                  ? 'bg-red-600 text-white hover:bg-red-700'
+                  : 'bg-[#0F1E36] text-white hover:bg-[#172b4d]'
+              }`}
+            >
+              {pendingLeaveAction?.kind === 'signout' ? 'Discard & Sign Out' : 'Switch Anyway'}
+            </button>
+          </div>
+        </div>
+      </ResponsiveModal>
     </div>
   );
 }
 
-function isPlatformConsolePath(): boolean {
-  if (typeof window === 'undefined') return false;
-  const normalized = window.location.pathname.replace(/\/+$/, '') || '/';
-  return normalized === '/platform' || normalized === '/admin' || normalized === '/platform/login';
-}
+function AppRouter() {
+  const { firebaseUser, authUser, loading } = useAuth();
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window === 'undefined' ? '/' : window.location.pathname
+  );
+  const [accessDeniedNotice, setAccessDeniedNotice] = useState(false);
 
-export default function App() {
-  const isPlatformConsole = isPlatformConsolePath();
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      setPathname(window.location.pathname);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
-  if (isPlatformConsole) {
+  const resolution = resolvePostAuthShell({
+    pathname,
+    loading,
+    isAuthenticated: Boolean(firebaseUser && authUser),
+    isPlatformSuperAdmin: Boolean(authUser?.isPlatformSuperAdmin),
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !resolution.redirectPath) return;
+    if (
+      firebaseUser &&
+      authUser &&
+      !authUser.isPlatformSuperAdmin &&
+      isPlatformConsolePath(pathname) &&
+      resolution.redirectPath === '/'
+    ) {
+      setAccessDeniedNotice(true);
+    }
+    if (window.location.pathname !== resolution.redirectPath) {
+      window.history.replaceState({}, '', resolution.redirectPath);
+      setPathname(resolution.redirectPath);
+    }
+  }, [resolution.redirectPath, firebaseUser, authUser, pathname]);
+
+  if (resolution.shell === 'loading') {
+    const darkLoader = isPlatformConsolePath(pathname);
     return (
-      <AuthProvider>
-        <Suspense
-          fallback={
-            <IctTerminalLoader
-              variant="dark"
-              label="Loading Platform Console"
-              sublabel="Initializing isolated Platform Administration interface…"
-            />
-          }
-        >
-          <PlatformConsoleApp />
-        </Suspense>
-      </AuthProvider>
+      <IctTerminalLoader
+        variant={darkLoader ? 'dark' : 'light'}
+        label={darkLoader ? 'Verifying Session' : 'Initializing ASETRA session'}
+      />
+    );
+  }
+
+  if (resolution.shell === 'platform_console') {
+    return (
+      <Suspense
+        fallback={
+          <IctTerminalLoader
+            variant="dark"
+            label="Loading Platform Console"
+            sublabel="Please wait…"
+          />
+        }
+      >
+        <PlatformConsoleApp />
+      </Suspense>
     );
   }
 
   return (
+    <OfflineSyncProvider>
+      <WorkspaceShell
+        accessDeniedNotice={accessDeniedNotice}
+        onDismissAccessDeniedNotice={() => setAccessDeniedNotice(false)}
+      />
+    </OfflineSyncProvider>
+  );
+}
+
+export default function App() {
+  return (
     <AuthProvider>
-      <OfflineSyncProvider>
-        <WorkspaceShell />
-      </OfflineSyncProvider>
+      <AppRouter />
     </AuthProvider>
   );
 }

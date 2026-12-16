@@ -6,7 +6,6 @@ import {
   Plus,
   Shield,
   ShieldAlert,
-  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
@@ -23,6 +22,7 @@ import type {
   SupplierDirectoryRow,
   WarrantyRow,
 } from '../types/client';
+import { MobileRecordCard, ResponsiveModal } from './MobilePrimitives';
 
 interface Props {
   mode: 'warranties' | 'suppliers' | 'contracts' | 'insurance';
@@ -278,7 +278,7 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
           <button
             type="button"
             onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>{meta.addLabel}</span>
@@ -300,7 +300,43 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
         <>
           {mode === 'suppliers' && (
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="overflow-x-auto">
+              <div className="md:hidden divide-y divide-slate-100">
+                {suppliers.map((row) => (
+                  <MobileRecordCard
+                    key={row.supplier.id}
+                    code={row.supplier.supplierCode}
+                    title={row.supplier.name}
+                    subtitle={`${row.supplier.supplierType.replace(/_/g, ' ')} · ${row.supplier.paymentTerms}`}
+                    summaryFields={[
+                      { label: 'Recorded Spend', value: fmt(row.totalSpend) },
+                      {
+                        label: 'Contact',
+                        value: row.supplier.contactName || row.supplier.email || '—',
+                      },
+                    ]}
+                    detailFields={[
+                      {
+                        label: 'Email / Phone',
+                        value: row.supplier.email || row.supplier.phone || '—',
+                      },
+                      {
+                        label: 'Coverage Links',
+                        value: `${row.warrantiesCount} warranties · ${row.contractsCount} contracts · ${row.policiesCount} policies`,
+                      },
+                      {
+                        label: 'Products / Services',
+                        value: row.supplier.suppliedProductsServices || '—',
+                      },
+                    ]}
+                  />
+                ))}
+                {suppliers.length === 0 && (
+                  <div className="px-4 py-8 text-center text-xs text-slate-500">
+                    No suppliers added yet.
+                  </div>
+                )}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                     <tr>
@@ -371,7 +407,101 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
                 </div>
               )}
               <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <div className="overflow-x-auto">
+                <div className="md:hidden divide-y divide-slate-100">
+                  {warranties.map((row) => (
+                    <MobileRecordCard
+                      key={row.warranty.id}
+                      code={row.warranty.warrantyCode}
+                      title={`${row.assetCode} — ${row.assetName}`}
+                      subtitle={row.warranty.providerName}
+                      badge={
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            row.isExpired
+                              ? 'bg-red-100 text-red-800'
+                              : row.isExpiringSoon
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          {row.isExpired
+                            ? `Expired (${Math.abs(row.daysRemaining)}d)`
+                            : `${row.daysRemaining}d left`}
+                        </span>
+                      }
+                      summaryFields={[
+                        {
+                          label: 'Term',
+                          value: `${row.warranty.startDate} → ${row.warranty.expiryDate}`,
+                        },
+                        { label: 'Claims', value: row.claims.length },
+                      ]}
+                      detailFields={[
+                        {
+                          label: 'Coverage',
+                          value: row.warranty.coverageSummary || 'Standard warranty coverage',
+                        },
+                        ...(row.claims.length > 0
+                          ? [
+                              {
+                                label: 'Latest Claim',
+                                value: (
+                                  <div className="space-y-1.5 mt-1">
+                                    {row.claims.map((c) => (
+                                      <div
+                                        key={c.id}
+                                        className="flex flex-col gap-1 bg-slate-50 p-2 rounded border border-slate-200"
+                                      >
+                                        <span className="font-mono font-semibold">
+                                          {c.claimCode} ({fmt(c.claimAmount)})
+                                        </span>
+                                        {canManage ? (
+                                          <select
+                                            value={c.status}
+                                            onChange={(e) =>
+                                              handleClaimStatusChange(c.id, e.target.value)
+                                            }
+                                            className="min-h-[44px] w-full text-xs border border-slate-300 rounded px-2 bg-white"
+                                          >
+                                            {WARRANTY_CLAIM_STATUSES.map((st) => (
+                                              <option key={st.value} value={st.value}>
+                                                {st.label}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        ) : (
+                                          <span className="text-[11px] uppercase font-semibold">
+                                            {c.status}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ),
+                              },
+                            ]
+                          : []),
+                      ]}
+                      actions={
+                        canManage ? (
+                          <button
+                            type="button"
+                            onClick={() => setClaimTarget(row)}
+                            className="min-h-[44px] px-3 py-1.5 text-xs font-medium border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                          >
+                            File Claim
+                          </button>
+                        ) : undefined
+                      }
+                    />
+                  ))}
+                  {warranties.length === 0 && (
+                    <div className="px-4 py-8 text-center text-xs text-slate-500">
+                      No warranty records added yet.
+                    </div>
+                  )}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                       <tr>
@@ -488,7 +618,55 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
 
           {mode === 'contracts' && (
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="overflow-x-auto">
+              <div className="md:hidden divide-y divide-slate-100">
+                {contracts.map((row) => (
+                  <MobileRecordCard
+                    key={row.contract.id}
+                    code={row.contract.contractCode}
+                    title={row.contract.title}
+                    subtitle={row.contract.providerName}
+                    badge={
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                          row.isExpired
+                            ? 'bg-red-100 text-red-800'
+                            : row.isExpiringSoon
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {row.contract.status}
+                      </span>
+                    }
+                    summaryFields={[
+                      { label: 'Value', value: fmt(row.contract.contractValue) },
+                      {
+                        label: 'Renewal',
+                        value: row.isExpired
+                          ? 'Renewal overdue'
+                          : `${row.daysToRenewal}d to renewal`,
+                      },
+                    ]}
+                    detailFields={[
+                      {
+                        label: 'Term',
+                        value: `${row.contract.startDate} → ${row.contract.renewalDate}`,
+                      },
+                      {
+                        label: 'Type',
+                        value: row.contract.contractType.replace(/_/g, ' '),
+                      },
+                      { label: 'Scope', value: row.contract.coverageScope || '—' },
+                    ]}
+                  />
+                ))}
+                {contracts.length === 0 && (
+                  <div className="px-4 py-8 text-center text-xs text-slate-500">
+                    No service contracts recorded yet.
+                  </div>
+                )}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                     <tr>
@@ -556,7 +734,51 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
 
           {mode === 'insurance' && (
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="overflow-x-auto">
+              <div className="md:hidden divide-y divide-slate-100">
+                {policies.map((row) => (
+                  <MobileRecordCard
+                    key={row.policy.id}
+                    code={`${row.policy.policyCode} · #${row.policy.policyNumber}`}
+                    title={row.policy.insurerName}
+                    subtitle={row.policy.coverageType}
+                    badge={
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                          row.isExpired
+                            ? 'bg-red-100 text-red-800'
+                            : row.isExpiringSoon
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {row.policy.status}
+                      </span>
+                    }
+                    summaryFields={[
+                      { label: 'Insured Value', value: fmt(row.policy.insuredValue) },
+                      { label: 'Premium', value: fmt(row.policy.premiumAmount) },
+                    ]}
+                    detailFields={[
+                      {
+                        label: 'Term',
+                        value: `${row.policy.startDate} → ${row.policy.expiryDate}`,
+                      },
+                      {
+                        label: 'Window',
+                        value: row.isExpired
+                          ? 'Policy expired'
+                          : `${row.daysRemaining}d remaining`,
+                      },
+                    ]}
+                  />
+                ))}
+                {policies.length === 0 && (
+                  <div className="px-4 py-8 text-center text-xs text-slate-500">
+                    No insurance policies recorded yet.
+                  </div>
+                )}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                     <tr>
@@ -631,22 +853,12 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
 
       {/* Create Record Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleSubmitCreate}
-            className="bg-white rounded-lg border border-slate-200 w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="text-sm font-bold text-[#0F1E36]">{meta.addLabel}</h3>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
+        <ResponsiveModal
+          onClose={() => setShowCreateModal(false)}
+          title={meta.addLabel}
+          maxWidthClass="sm:max-w-lg"
+        >
+          <form onSubmit={handleSubmitCreate} className="space-y-4">
             {mode === 'suppliers' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div className="sm:col-span-2">
@@ -703,7 +915,8 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">Phone</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="tel"
                     value={supForm.phone}
                     onChange={(e) => setSupForm((p) => ({ ...p, phone: e.target.value }))}
                     className="w-full px-3 py-2 border border-slate-300 rounded-md"
@@ -874,6 +1087,7 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     min="0"
                     value={ctrForm.contractValue}
@@ -978,6 +1192,7 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     min="0"
                     value={polForm.insuredValue}
@@ -991,6 +1206,7 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     min="0"
                     value={polForm.premiumAmount}
@@ -1023,49 +1239,35 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <div className="sticky bottom-0 bg-white pt-3 border-t border-slate-200 pb-safe flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="px-3.5 py-2 text-xs border border-slate-300 rounded-md cursor-pointer"
+                className="min-h-[44px] px-3.5 py-2 text-xs border border-slate-300 rounded-md cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="px-4 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
+                className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
               >
                 {saving ? 'Saving…' : 'Save Record'}
               </button>
             </div>
           </form>
-        </div>
+        </ResponsiveModal>
       )}
 
       {/* File Warranty Claim Modal */}
       {claimTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreateClaim}
-            className="bg-white rounded-lg border border-slate-200 w-full max-w-md p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-[#0F1E36]">File Warranty Claim</h3>
-                <p className="text-[11px] text-slate-500">
-                  {claimTarget.warranty.warrantyCode} · {claimTarget.assetCode}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setClaimTarget(null)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
+        <ResponsiveModal
+          onClose={() => setClaimTarget(null)}
+          title="File Warranty Claim"
+          subtitle={`${claimTarget.warranty.warrantyCode} · ${claimTarget.assetCode}`}
+          maxWidthClass="sm:max-w-md"
+        >
+          <form onSubmit={handleCreateClaim} className="space-y-4">
             <div className="space-y-3 text-xs">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Issue Summary</label>
@@ -1084,6 +1286,7 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.01"
                   min="0"
                   value={claimForm.claimAmount}
@@ -1104,24 +1307,24 @@ export const SuppliersContractsView: React.FC<Props> = ({ mode }) => {
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <div className="sticky bottom-0 bg-white pt-3 border-t border-slate-200 pb-safe flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setClaimTarget(null)}
-                className="px-3.5 py-2 text-xs border border-slate-300 rounded-md cursor-pointer"
+                className="min-h-[44px] px-3.5 py-2 text-xs border border-slate-300 rounded-md cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="px-4 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
+                className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
               >
                 {saving ? 'Submitting…' : 'Submit Claim'}
               </button>
             </div>
           </form>
-        </div>
+        </ResponsiveModal>
       )}
     </div>
   );

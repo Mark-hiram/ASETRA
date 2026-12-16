@@ -1,5 +1,3 @@
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 
 export interface ExportColumn<T> {
   header: string;
@@ -278,13 +276,17 @@ export function exportToXlsx<T>(
   triggerBlobDownload(blob, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
 }
 
-export function exportToPdf<T>(
+export async function exportToPdf<T>(
   filename: string,
   title: string,
   subtitle: string,
   columns: Array<ExportColumn<T>>,
   rows: T[]
-) {
+): Promise<void> {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
   const doc = new jsPDF({
     orientation: columns.length > 6 ? 'landscape' : 'portrait',
     unit: 'pt',

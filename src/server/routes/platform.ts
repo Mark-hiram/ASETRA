@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { NextFunction, Response } from 'express';
-import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
@@ -31,6 +31,7 @@ import {
   offlineSyncOperations,
   organisationCounters,
   organisationMemberships,
+  organisationSubscriptions,
   organisations,
   physicalVerifications,
   platformAuditLogs,
@@ -39,6 +40,9 @@ import {
   serviceContracts,
   spareParts,
   sparePartTransactions,
+  subscriptionHistory,
+  subscriptionInvoices,
+  subscriptionUpgradeRequests,
   suppliers,
   users,
   warranties,
@@ -54,23 +58,45 @@ import {
   transferPlatformOwnership,
 } from '../../db/queries.ts';
 import {
+  createRequireAuth,
   isFirebaseRevocationCheckEnabled,
   requireAuth,
   requirePlatformSuperAdmin,
 } from '../../middleware/auth.ts';
 import type { AuthRequest } from '../../middleware/auth.ts';
 import {
+  BILLING_CYCLES,
+  INVOICE_STATUSES,
   ORGANISATION_STATUSES,
   ORGANISATION_TYPES,
   SUBSCRIPTION_PLANS,
+  SUBSCRIPTION_STATUSES,
   getTodayIsoDate,
 } from '../../shared/asetra.ts';
+import type {
+  BillingCycle,
+  InvoiceStatus,
+  SubscriptionPlan,
+  SubscriptionStatus,
+} from '../../shared/asetra.ts';
+import {
+  createManualSubscriptionInvoice,
+  ensureOrganisationSubscription,
+  getPlatformBillingOverview,
+  resolvePlatformUpgradeRequest,
+  runSubscriptionLifecycleJob,
+  updateManualSubscriptionInvoiceStatus,
+  updatePlatformOrganisationSubscription,
+} from '../billing/subscriptions.ts';
 import { getPlatformTelemetrySnapshot } from '../platformTelemetry.ts';
 import type { ApiTelemetrySnapshot } from '../platformTelemetry.ts';
 
 const orgStatusValues = ORGANISATION_STATUSES.map((s) => s.value) as [string, ...string[]];
 const orgTypeValues = ORGANISATION_TYPES.map((t) => t.value) as [string, ...string[]];
 const planValues = SUBSCRIPTION_PLANS.map((p) => p.value) as [string, ...string[]];
+const subStatusValues = SUBSCRIPTION_STATUSES.map((s) => s.value) as [string, ...string[]];
+const billingCycleValues = BILLING_CYCLES.map((b) => b.value) as [string, ...string[]];
+const invoiceStatusValues = INVOICE_STATUSES.map((i) => i.value) as [string, ...string[]];
 const PLATFORM_REAUTH_MAX_AGE_SECONDS = 15 * 60;
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
@@ -204,8 +230,57 @@ const updatePlatformSettingsSchema = z
 
 const runJobSchema = z
   .object({
-    jobType: z.enum(['expiry_scan', 'health_check']).default('expiry_scan'),
+    jobType: z.enum(['expiry_scan', 'health_check', 'subscription_lifecycle']).default('expiry_scan'),
     testWebhook: z.boolean().default(false),
+  })
+  .strict();
+
+const updatePlatformOrgSubscriptionSchema = z
+  .object({
+    planCode: z.enum(planValues).optional(),
+    status: z.enum(subStatusValues).optional(),
+    billingCycle: z.enum(billingCycleValues).optional(),
+    trialEndsAt: z.string().trim().max(40).nullable().optional(),
+    currentPeriodEnd: z.string().trim().max(40).nullable().optional(),
+    graceEndsAt: z.string().trim().max(40).nullable().optional(),
+    customMaxUsers: z.number().int().min(1).max(1000000).nullable().optional(),
+    customMaxAssets: z.number().int().min(1).max(10000000).nullable().optional(),
+    customMaxBranches: z.number().int().min(1).max(100000).nullable().optional(),
+    customMaxStorageBytes: z.number().int().min(1024).max(1099511627776).nullable().optional(),
+    notes: z.string().trim().max(600).optional(),
+    reason: z.string().trim().min(5, 'Audit justification (min 5 chars) is required').max(300),
+  })
+  .strict();
+
+const resolveUpgradeRequestSchema = z
+  .object({
+    decision: z.enum(['approved', 'declined']),
+    reason: z.string().trim().min(5, 'Written decision reason (min 5 chars) is required').max(300),
+  })
+  .strict();
+
+const createManualInvoiceSchema = z
+  .object({
+    organisationId: z.number().int().positive(),
+    planCode: z.enum(planValues),
+    billingCycle: z.enum(billingCycleValues).default('monthly'),
+    amountCents: z.number().int().min(0).max(1000000000).optional(),
+    periodStart: z.string().trim().min(4).max(30),
+    periodEnd: z.string().trim().min(4).max(30),
+    status: z.enum(invoiceStatusValues).default('pending'),
+    paymentMethodNote: z.string().trim().max(240).optional(),
+    notes: z.string().trim().max(500).optional(),
+    issuedDate: z.string().trim().max(30).optional(),
+    paidDate: z.string().trim().max(30).optional(),
+  })
+  .strict();
+
+const updateManualInvoiceStatusSchema = z
+  .object({
+    status: z.enum(invoiceStatusValues),
+    paidDate: z.string().trim().max(30).optional(),
+    notes: z.string().trim().max(500).optional(),
+    reason: z.string().trim().min(5, 'Audit justification (min 5 chars) is required').max(300),
   })
   .strict();
 
@@ -293,6 +368,7 @@ export interface PlatformOverviewBaseData {
   allOrgs: Array<typeof organisations.$inferSelect>;
   totalUsers: number;
   totalAssets: number;
+  assetsAddedThisMonth?: number;
   totalWorkOrders: number;
   totalOfflineSyncOps: number;
   databaseLatencyMs: number;
@@ -369,7 +445,7 @@ export interface PlatformRouterDeps {
     actorEmail: string;
     reason: string;
   }) => Promise<typeof organisations.$inferSelect | null>;
-  listPlatformAuditLogsData: () => Promise<Array<typeof platformAuditLogs.$inferSelect>>;
+  listPlatformAuditLogsData: (limit?: number) => Promise<Array<typeof platformAuditLogs.$inferSelect>>;
   listSupportSessions: (adminUserId: number) => Promise<Array<typeof platformSupportSessions.$inferSelect>>;
   startSupportSession: (input: {
     organisationId: number;
@@ -543,8 +619,13 @@ export interface PlatformRouterDeps {
       platformAdminEmailsConfigured: boolean;
       singleOwnerEnforced?: boolean;
       soleOwnerCount?: number;
+      revocationCheckWarningInProduction?: boolean;
     };
   }>;
+  verifyPlatformOwnerIdentity?: (
+    uid: string,
+    email: string
+  ) => Promise<{ ok: boolean; reasonCode?: string }>;
   getPlatformInfrastructureData: () => Promise<{
     database: {
       status: 'healthy' | 'degraded';
@@ -571,6 +652,11 @@ export interface PlatformRouterDeps {
       provider: string;
       statusLabel: string;
       note: string;
+    };
+    security?: {
+      environment: string;
+      firebaseTokenRevocationChecked: boolean;
+      revocationCheckWarningInProduction: boolean;
     };
     recentJobs: Array<typeof backgroundJobs.$inferSelect>;
   }>;
@@ -637,6 +723,12 @@ export interface PlatformRouterDeps {
     targetScope: 'all_active_orgs' | 'single_org';
     organisationId?: number;
   }) => Promise<{ createdCount: number; targetOrgNames: string[] }>;
+  getPlatformBillingOverview: typeof getPlatformBillingOverview;
+  updatePlatformOrganisationSubscription: typeof updatePlatformOrganisationSubscription;
+  resolvePlatformUpgradeRequest: typeof resolvePlatformUpgradeRequest;
+  createManualSubscriptionInvoice: typeof createManualSubscriptionInvoice;
+  updateManualSubscriptionInvoiceStatus: typeof updateManualSubscriptionInvoiceStatus;
+  runSubscriptionLifecycleJob: typeof runSubscriptionLifecycleJob;
 }
 
 const defaultPlatformDeps: PlatformRouterDeps = {
@@ -646,6 +738,27 @@ const defaultPlatformDeps: PlatformRouterDeps = {
   recordPlatformAuditLog,
   recordBackgroundJob,
   transferPlatformOwnership,
+
+  async verifyPlatformOwnerIdentity(uid, email) {
+    const owners = await db
+      .select({ id: users.id, uid: users.uid, email: users.email })
+      .from(users)
+      .where(eq(users.isPlatformSuperAdmin, true));
+    if (owners.length === 0) {
+      return { ok: false, reasonCode: 'no_super_admin_claimed' };
+    }
+    if (owners.length !== 1) {
+      return { ok: false, reasonCode: 'sole_owner_invariant_violation' };
+    }
+    const owner = owners[0];
+    if (owner.uid !== uid) {
+      return { ok: false, reasonCode: 'uid_mismatch' };
+    }
+    if (owner.email.trim().toLowerCase() !== email.trim().toLowerCase()) {
+      return { ok: false, reasonCode: 'email_mismatch' };
+    }
+    return { ok: true };
+  },
 
   async getPlatformOrganisationById(organisationId) {
     const [org] = await db
@@ -762,6 +875,31 @@ const defaultPlatformDeps: PlatformRouterDeps = {
         ]);
       }
 
+      const planCode = input.subscriptionPlan || 'starter';
+      const now = new Date();
+      const trialEndsAt = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+      await tx.insert(organisationSubscriptions).values({
+        organisationId: org.id,
+        planCode,
+        status: 'trial',
+        billingCycle: 'monthly',
+        trialEndsAt,
+        currentPeriodStart: now,
+        currentPeriodEnd: trialEndsAt,
+      });
+
+      await tx.insert(subscriptionHistory).values({
+        organisationId: org.id,
+        eventType: 'trial_started',
+        previousPlanCode: '',
+        newPlanCode: planCode,
+        previousStatus: '',
+        newStatus: 'trial',
+        reason: '14-day trial started upon platform provisioning',
+        actorUserId: input.actorUserId,
+        actorEmail: input.actorEmail,
+      });
+
       const summary = `Platform admin created organisation "${org.name}" (${org.subscriptionPlan})${
         invitedAdminEmail ? ` and invited initial admin ${invitedAdminEmail}` : ''
       }.`;
@@ -833,6 +971,10 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       await tx.delete(notifications).where(eq(notifications.organisationId, org.id));
       await tx.delete(backgroundJobs).where(eq(backgroundJobs.organisationId, org.id));
       await tx.delete(platformSupportSessions).where(eq(platformSupportSessions.organisationId, org.id));
+      await tx.delete(subscriptionInvoices).where(eq(subscriptionInvoices.organisationId, org.id));
+      await tx.delete(subscriptionUpgradeRequests).where(eq(subscriptionUpgradeRequests.organisationId, org.id));
+      await tx.delete(subscriptionHistory).where(eq(subscriptionHistory.organisationId, org.id));
+      await tx.delete(organisationSubscriptions).where(eq(organisationSubscriptions.organisationId, org.id));
       await tx.delete(auditLogs).where(eq(auditLogs.organisationId, org.id));
       await tx.delete(organisationMemberships).where(eq(organisationMemberships.organisationId, org.id));
       await tx.delete(buildings).where(eq(buildings.organisationId, org.id));
@@ -861,12 +1003,13 @@ const defaultPlatformDeps: PlatformRouterDeps = {
     });
   },
 
-  async listPlatformAuditLogsData() {
+  async listPlatformAuditLogsData(limit = 120) {
+    const safeLimit = Math.min(120, Math.max(1, Math.floor(limit || 120)));
     return await db
       .select()
       .from(platformAuditLogs)
-      .orderBy(desc(platformAuditLogs.createdAt))
-      .limit(120);
+      .orderBy(desc(platformAuditLogs.createdAt), desc(platformAuditLogs.id))
+      .limit(safeLimit);
   },
 
   async listSupportSessions(adminUserId) {
@@ -1131,11 +1274,14 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       databaseStatus = 'degraded';
     }
     const databaseLatencyMs = Date.now() - start;
+    const now = new Date();
+    const utcMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 
     const [
       allOrgs,
       [{ totalUsers }],
       [{ totalAssets }],
+      [{ assetsAddedThisMonth }],
       [{ totalWorkOrders }],
       [{ totalOfflineSyncOps }],
       settings,
@@ -1144,6 +1290,10 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       db.select().from(organisations).orderBy(organisations.name),
       db.select({ totalUsers: count() }).from(users),
       db.select({ totalAssets: count() }).from(assets),
+      db
+        .select({ assetsAddedThisMonth: count() })
+        .from(assets)
+        .where(gte(assets.createdAt, utcMonthStart)),
       db.select({ totalWorkOrders: count() }).from(workOrders),
       db.select({ totalOfflineSyncOps: count() }).from(offlineSyncOperations),
       getPlatformSettings(),
@@ -1154,6 +1304,7 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       allOrgs,
       totalUsers: Number(totalUsers),
       totalAssets: Number(totalAssets),
+      assetsAddedThisMonth: Number(assetsAddedThisMonth),
       totalWorkOrders: Number(totalWorkOrders),
       totalOfflineSyncOps: Number(totalOfflineSyncOps),
       databaseLatencyMs,
@@ -1357,32 +1508,41 @@ const defaultPlatformDeps: PlatformRouterDeps = {
   },
 
   async listPlatformOrganisationsData() {
-    const [allOrgs, allAssets, allMembers, allBranches, allWos, latestAudits] = await Promise.all([
+    const [allOrgs, assetAggs, memberAggs, branchAggs, woAggs, latestAudits] = await Promise.all([
       db.select().from(organisations).orderBy(organisations.name),
       db
         .select({
           organisationId: assets.organisationId,
-          purchaseCost: assets.purchaseCost,
+          assetsCount: count(),
+          totalAssetValue: sql<string>`COALESCE(SUM(${assets.purchaseCost}), 0)`,
         })
-        .from(assets),
+        .from(assets)
+        .groupBy(assets.organisationId),
       db
         .select({
           organisationId: organisationMemberships.organisationId,
-          role: organisationMemberships.role,
-          status: organisationMemberships.status,
+          membersCount: count(),
+          activeMembersCount: sql<number>`COUNT(*) FILTER (WHERE ${organisationMemberships.status} = 'active')::int`,
+          invitedMembersCount: sql<number>`COUNT(*) FILTER (WHERE ${organisationMemberships.status} = 'invited')::int`,
+          suspendedMembersCount: sql<number>`COUNT(*) FILTER (WHERE ${organisationMemberships.status} = 'suspended')::int`,
+          adminCount: sql<number>`COUNT(*) FILTER (WHERE ${organisationMemberships.status} = 'active' AND ${organisationMemberships.role} = 'organisation_admin')::int`,
         })
-        .from(organisationMemberships),
+        .from(organisationMemberships)
+        .groupBy(organisationMemberships.organisationId),
       db
         .select({
           organisationId: branches.organisationId,
+          branchesCount: count(),
         })
-        .from(branches),
+        .from(branches)
+        .groupBy(branches.organisationId),
       db
         .select({
           organisationId: workOrders.organisationId,
-          status: workOrders.status,
+          openWorkOrdersCount: sql<number>`COUNT(*) FILTER (WHERE ${workOrders.status} NOT IN ('completed', 'closed', 'cancelled'))::int`,
         })
-        .from(workOrders),
+        .from(workOrders)
+        .groupBy(workOrders.organisationId),
       db
         .select({
           organisationId: auditLogs.organisationId,
@@ -1392,6 +1552,38 @@ const defaultPlatformDeps: PlatformRouterDeps = {
         .groupBy(auditLogs.organisationId),
     ]);
 
+    const assetMap = new Map<number, { count: number; value: number }>();
+    for (const row of assetAggs) {
+      assetMap.set(row.organisationId, {
+        count: Number(row.assetsCount),
+        value: Number(row.totalAssetValue) || 0,
+      });
+    }
+
+    const memberMap = new Map<
+      number,
+      { total: number; active: number; invited: number; suspended: number; admins: number }
+    >();
+    for (const row of memberAggs) {
+      memberMap.set(row.organisationId, {
+        total: Number(row.membersCount),
+        active: Number(row.activeMembersCount),
+        invited: Number(row.invitedMembersCount),
+        suspended: Number(row.suspendedMembersCount),
+        admins: Number(row.adminCount),
+      });
+    }
+
+    const branchMap = new Map<number, number>();
+    for (const row of branchAggs) {
+      branchMap.set(row.organisationId, Number(row.branchesCount));
+    }
+
+    const woMap = new Map<number, number>();
+    for (const row of woAggs) {
+      woMap.set(row.organisationId, Number(row.openWorkOrdersCount));
+    }
+
     const auditMap = new Map<number, string>();
     for (const row of latestAudits) {
       if (row.organisationId && row.lastCreatedAt) {
@@ -1400,47 +1592,48 @@ const defaultPlatformDeps: PlatformRouterDeps = {
     }
 
     return allOrgs.map((org) => {
-      const orgAssets = allAssets.filter((a) => a.organisationId === org.id);
-      const totalAssetValue = orgAssets.reduce((sum, a) => sum + (Number(a.purchaseCost) || 0), 0);
-      const orgMembers = allMembers.filter((m) => m.organisationId === org.id);
-      const membersCount = orgMembers.length;
-      const activeMembersCount = orgMembers.filter((m) => m.status === 'active').length;
-      const invitedMembersCount = orgMembers.filter((m) => m.status === 'invited').length;
-      const suspendedMembersCount = orgMembers.filter((m) => m.status === 'suspended').length;
-      const adminCount = orgMembers.filter(
-        (m) => m.status === 'active' && m.role === 'organisation_admin'
-      ).length;
-      const branchesCount = allBranches.filter((b) => b.organisationId === org.id).length;
-      const openWorkOrdersCount = allWos.filter(
-        (w) => w.organisationId === org.id && !['completed', 'closed', 'cancelled'].includes(w.status)
-      ).length;
+      const assetAgg = assetMap.get(org.id) ?? { count: 0, value: 0 };
+      const memberAgg = memberMap.get(org.id) ?? {
+        total: 0,
+        active: 0,
+        invited: 0,
+        suspended: 0,
+        admins: 0,
+      };
+      const branchesCount = branchMap.get(org.id) ?? 0;
+      const openWorkOrdersCount = woMap.get(org.id) ?? 0;
 
       const limits = getEffectivePlanLimits(
         org.subscriptionPlan,
         org.maxAssetsLimit,
         org.maxUsersLimit
       );
-      const overAssetWarn = limits.assetLimit !== null && orgAssets.length / limits.assetLimit >= 0.85;
-      const overUserWarn = limits.userLimit !== null && membersCount / limits.userLimit >= 0.85;
+      const overAssetWarn = limits.assetLimit !== null && assetAgg.count / limits.assetLimit >= 0.85;
+      const overUserWarn = limits.userLimit !== null && memberAgg.total / limits.userLimit >= 0.85;
 
       let healthIndicator: 'healthy' | 'attention' | 'suspended' = 'healthy';
       if (org.status === 'suspended') {
         healthIndicator = 'suspended';
-      } else if (adminCount === 0 || overAssetWarn || overUserWarn || org.status === 'onboarding') {
+      } else if (
+        memberAgg.admins === 0 ||
+        overAssetWarn ||
+        overUserWarn ||
+        org.status === 'onboarding'
+      ) {
         healthIndicator = 'attention';
       }
 
       return {
         organisation: org,
-        assetsCount: orgAssets.length,
-        membersCount,
+        assetsCount: assetAgg.count,
+        membersCount: memberAgg.total,
         branchesCount,
         openWorkOrdersCount,
-        totalAssetValue: Number(totalAssetValue.toFixed(2)),
-        adminCount,
-        activeMembersCount,
-        invitedMembersCount,
-        suspendedMembersCount,
+        totalAssetValue: Number(assetAgg.value.toFixed(2)),
+        adminCount: memberAgg.admins,
+        activeMembersCount: memberAgg.active,
+        invitedMembersCount: memberAgg.invited,
+        suspendedMembersCount: memberAgg.suspended,
         lastActivityAt: auditMap.get(org.id) ?? null,
         healthIndicator,
       };
@@ -1453,7 +1646,36 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       .set({ ...updates, updatedAt: new Date() })
       .where(eq(organisations.id, organisationId))
       .returning();
-    return updated ?? null;
+    if (!updated) return null;
+
+    if (
+      updates.subscriptionPlan !== undefined ||
+      updates.maxAssetsLimit !== undefined ||
+      updates.maxUsersLimit !== undefined
+    ) {
+      try {
+        const sub = await ensureOrganisationSubscription(organisationId, { executor: db });
+        await db
+          .update(organisationSubscriptions)
+          .set({
+            ...(updates.subscriptionPlan !== undefined
+              ? { planCode: String(updates.subscriptionPlan) }
+              : {}),
+            ...(updates.maxAssetsLimit !== undefined
+              ? { customMaxAssets: (updates.maxAssetsLimit as number | null) ?? null }
+              : {}),
+            ...(updates.maxUsersLimit !== undefined
+              ? { customMaxUsers: (updates.maxUsersLimit as number | null) ?? null }
+              : {}),
+            updatedAt: new Date(),
+          })
+          .where(eq(organisationSubscriptions.id, sub.id));
+      } catch {
+        // Keep org update resilient if subscription row sync encounters a transient condition
+      }
+    }
+
+    return updated;
   },
 
   async updatePlatformSettings(userId, updates) {
@@ -1728,6 +1950,8 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       orgSecurityPosture,
       controls: {
         firebaseTokenRevocationChecked: isFirebaseRevocationCheckEnabled(),
+        revocationCheckWarningInProduction:
+          process.env.NODE_ENV === 'production' && !isFirebaseRevocationCheckEnabled(),
         verifiedEmailRequiredForInvites: true,
         ssrfWebhookGuardEnabled: true,
         orgIsolationEnforced: true,
@@ -1830,10 +2054,16 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       backups: {
         configured: backupsConfigured,
         provider: 'Google Cloud SQL (PostgreSQL)',
-        statusLabel: backupsConfigured ? 'Connected' : 'Managed Externally in Cloud SQL',
+        statusLabel: backupsConfigured ? 'Configured' : 'Not configured',
         note: backupsConfigured
           ? 'Cloud SQL automated backup telemetry is connected.'
-          : 'Automated backups and point-in-time recovery are managed by Google Cloud SQL; direct backup schedule API telemetry is not attached to this runtime.',
+          : 'Automated backup telemetry is not configured on this server runtime (CLOUDSQL_BACKUP_API unset).',
+      },
+      security: {
+        environment: process.env.NODE_ENV || 'development',
+        firebaseTokenRevocationChecked: isFirebaseRevocationCheckEnabled(),
+        revocationCheckWarningInProduction:
+          process.env.NODE_ENV === 'production' && !isFirebaseRevocationCheckEnabled(),
       },
       recentJobs,
     };
@@ -1983,6 +2213,13 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       targetOrgNames: targetOrgs.map((o) => o.name),
     };
   },
+
+  getPlatformBillingOverview,
+  updatePlatformOrganisationSubscription,
+  resolvePlatformUpgradeRequest,
+  createManualSubscriptionInvoice,
+  updateManualSubscriptionInvoiceStatus,
+  runSubscriptionLifecycleJob,
 };
 
 function buildFallbackOverviewAnalytics(base: PlatformOverviewBaseData) {
@@ -2035,6 +2272,40 @@ function buildFallbackOverviewAnalytics(base: PlatformOverviewBaseData) {
   return { growthTrend, activityFeed, criticalAlerts };
 }
 
+export async function auditProductionRevocationStartup(
+  recordLogFn: typeof recordPlatformAuditLog = recordPlatformAuditLog
+): Promise<boolean> {
+  const isProduction = process.env.NODE_ENV === 'production';
+  if (!isProduction || isFirebaseRevocationCheckEnabled()) {
+    return false;
+  }
+  console.warn(
+    'SECURITY WARNING: FIREBASE_CHECK_REVOKED is not set to "true" in production.'
+  );
+  try {
+    await recordLogFn({
+      actorUserId: null,
+      actorEmail: 'system',
+      action: 'platform.revocation_check_warning',
+      targetEntityType: 'platform_security',
+      targetEntityId: 'firebase_revocation_check',
+      reason: 'production_revocation_check_disabled',
+      summary:
+        'Startup warning: FIREBASE_CHECK_REVOKED is not set to "true" in production.',
+      metadata: {
+        reasonCode: 'production_revocation_check_disabled',
+        nodeEnv: process.env.NODE_ENV || 'production',
+      },
+    });
+  } catch (err) {
+    console.warn(
+      'Unable to persist startup revocation warning to platform_audit_logs:',
+      (err as Error)?.message || err
+    );
+  }
+  return true;
+}
+
 export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}) {
   const usingMockAudit = Boolean(overrides.recordAuditLog) && !overrides.recordPlatformAuditLog;
   const inMemoryPlatformAuditLogs: Array<typeof platformAuditLogs.$inferSelect> = [];
@@ -2067,8 +2338,31 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
 
   const usingCustomOverviewData =
     Boolean(overrides.getPlatformOverviewData) && !overrides.getOverviewAnalytics;
-  const authGuard = deps.requireAuthMiddleware;
+  const usingCustomAuthMiddleware = Boolean(overrides.requireAuthMiddleware);
+  const authGuard =
+    overrides.requireAuthMiddleware ??
+    createRequireAuth({
+      checkRevoked: true,
+      requireGoogleProvider: true,
+      onAuthRejected: async (event) => {
+        await deps.recordPlatformAuditLog({
+          actorUserId: event.actorUserId ?? null,
+          actorEmail: event.actorEmail || 'anonymous',
+          action: 'platform.login_denied',
+          targetEntityType: 'platform_session',
+          targetEntityId: String(event.uid || event.actorUserId || 'unknown'),
+          reason: event.reasonCode,
+          summary: `Denied platform console authentication (${event.reasonCode}).`,
+          metadata: { reasonCode: event.reasonCode },
+        });
+      },
+    });
   const superAdminGuard = deps.requirePlatformSuperAdminMiddleware;
+  const verifyOwnerIdentity =
+    overrides.verifyPlatformOwnerIdentity ??
+    (usingCustomAuthMiddleware
+      ? async () => ({ ok: true })
+      : defaultPlatformDeps.verifyPlatformOwnerIdentity!);
   const router = Router();
 
   const windowMs = deps.rateLimitConfig?.windowMs ?? 60_000;
@@ -2112,6 +2406,31 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
     next();
   };
 
+  const checkPlatformAccountEligibility = async (
+    req: AuthRequest
+  ): Promise<{ ok: true } | { ok: false; reasonCode: string }> => {
+    if (!req.authUser) {
+      return { ok: false, reasonCode: 'unauthenticated' };
+    }
+    if (req.authUser.emailVerified === false) {
+      return { ok: false, reasonCode: 'unverified_email' };
+    }
+    if (
+      req.authUser.signInProvider !== undefined &&
+      req.authUser.signInProvider !== 'google.com'
+    ) {
+      return { ok: false, reasonCode: 'non_google_provider' };
+    }
+    if (!req.authUser.isPlatformSuperAdmin) {
+      return { ok: false, reasonCode: 'not_super_admin' };
+    }
+    const ownerMatch = await verifyOwnerIdentity(req.authUser.uid, req.authUser.email);
+    if (!ownerMatch.ok) {
+      return { ok: false, reasonCode: ownerMatch.reasonCode || 'uid_mismatch' };
+    }
+    return { ok: true };
+  };
+
   // Block X-Organisation-Id header across ALL /api/platform/* routes
   router.use((req: AuthRequest, res: Response, next: NextFunction) => {
     const orgHeader = req.header('x-organisation-id');
@@ -2128,7 +2447,9 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
 
   // Separate Platform Admin login verification endpoint — generic 403 for non-super-admins
   router.post('/auth/login', loginRateLimit, async (req: AuthRequest, res: Response) => {
-    if (!req.authUser || !req.authUser.isPlatformSuperAdmin) {
+    const eligibility = await checkPlatformAccountEligibility(req);
+    if (!eligibility.ok) {
+      const reasonCode = eligibility.reasonCode;
       await deps.recordAuditLog({
         organisationId: null,
         actorUserId: req.authUser?.id ?? null,
@@ -2136,7 +2457,7 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
         action: 'platform.login_denied',
         entityType: 'platform_session',
         entityId: String(req.authUser?.id ?? 'unknown'),
-        summary: `Denied platform console login attempt by ${req.authUser?.email ?? 'unauthenticated'}.`,
+        summary: `Denied platform console login attempt (${reasonCode}) by ${req.authUser?.email ?? 'unauthenticated'}.`,
       });
       await deps.recordPlatformAuditLog({
         actorUserId: req.authUser?.id ?? null,
@@ -2144,19 +2465,26 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
         action: 'platform.login_denied',
         targetEntityType: 'platform_session',
         targetEntityId: String(req.authUser?.id ?? 'unknown'),
-        summary: `Denied platform console login attempt by ${req.authUser?.email ?? 'unauthenticated'}.`,
+        reason: reasonCode,
+        summary: `Denied platform console login attempt (${reasonCode}) by ${req.authUser?.email ?? 'unauthenticated'}.`,
+        metadata: { reasonCode },
       });
       res.status(403).json({ error: 'Access denied' });
       return;
     }
 
     await deps.recordPlatformAuditLog({
-      actorUserId: req.authUser.id,
-      actorEmail: req.authUser.email,
+      actorUserId: req.authUser!.id,
+      actorEmail: req.authUser!.email,
       action: 'platform.login_succeeded',
       targetEntityType: 'platform_session',
-      targetEntityId: String(req.authUser.id),
-      summary: `Authenticated sole Platform Super Administrator (${req.authUser.email}) on console gate.`,
+      targetEntityId: String(req.authUser!.id),
+      reason: 'google_super_admin_verified',
+      summary: `Authenticated sole Platform Super Administrator (${req.authUser!.email}) via Google Sign-In.`,
+      metadata: {
+        reasonCode: 'google_super_admin_verified',
+        provider: req.authUser!.signInProvider || 'google.com',
+      },
     });
 
     res.json({
@@ -2167,7 +2495,24 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
     });
   });
 
-  router.use(superAdminGuard);
+  router.use(async (req: AuthRequest, res: Response, next: NextFunction) => {
+    const eligibility = await checkPlatformAccountEligibility(req);
+    if (!eligibility.ok) {
+      await deps.recordPlatformAuditLog({
+        actorUserId: req.authUser?.id ?? null,
+        actorEmail: req.authUser?.email ?? 'anonymous',
+        action: 'platform.login_denied',
+        targetEntityType: 'platform_session',
+        targetEntityId: String(req.authUser?.id ?? 'unknown'),
+        reason: eligibility.reasonCode,
+        summary: `Blocked unauthorized platform access (${eligibility.reasonCode}).`,
+        metadata: { reasonCode: eligibility.reasonCode },
+      }).catch(() => {});
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+    superAdminGuard(req, res, next);
+  });
 
   router.get('/overview', async (_req: AuthRequest, res: Response) => {
     try {
@@ -2195,6 +2540,11 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
           process.env.GCLOUD_PROJECT
       );
 
+      const backupsConfigured = Boolean(process.env.CLOUDSQL_BACKUP_API);
+      const revocationChecked = isFirebaseRevocationCheckEnabled();
+      const revocationCheckWarningInProduction =
+        process.env.NODE_ENV === 'production' && !revocationChecked;
+
       res.json({
         stats: {
           totalOrganisations: data.allOrgs.length,
@@ -2203,6 +2553,7 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
           onboardingOrganisations,
           totalUsers: data.totalUsers,
           totalAssets: data.totalAssets,
+          assetsAddedThisMonth: data.assetsAddedThisMonth ?? 0,
           totalWorkOrders: data.totalWorkOrders,
           totalOfflineSyncOps: data.totalOfflineSyncOps,
           planBreakdown,
@@ -2211,6 +2562,14 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
           databaseStatus: data.databaseStatus,
           databaseLatencyMs: data.databaseLatencyMs,
           firebaseAdminConfigured,
+          firebaseTokenRevocationChecked: revocationChecked,
+          revocationCheckWarningInProduction,
+          environment: process.env.NODE_ENV || 'development',
+          backups: {
+            configured: backupsConfigured,
+            statusLabel: backupsConfigured ? 'Configured' : 'Not configured',
+            lastBackupAt: null as string | null,
+          },
           serverTimestamp: new Date().toISOString(),
           nodeVersion: process.version,
         },
@@ -2452,10 +2811,13 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
     }
   );
 
-  router.get('/audit-logs', async (_req: AuthRequest, res: Response) => {
+  router.get('/audit-logs', async (req: AuthRequest, res: Response) => {
     try {
-      const logs = await deps.listPlatformAuditLogsData();
-      res.json({ auditLogs: logs, total: logs.length });
+      const rawLimit = Number(req.query.limit);
+      const limit =
+        Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(120, Math.floor(rawLimit)) : 120;
+      const logs = await deps.listPlatformAuditLogsData(limit);
+      res.json({ auditLogs: logs.slice(0, limit), total: logs.length });
     } catch (error) {
       console.error('Platform audit log load failed:', error);
       res.status(500).json({ error: 'Failed to load platform audit logs.' });
@@ -2858,6 +3220,185 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
     }
   );
 
+  router.get('/billing', async (_req: AuthRequest, res: Response) => {
+    try {
+      const payload = await deps.getPlatformBillingOverview();
+      res.json(payload);
+    } catch (error) {
+      console.error('Platform billing overview failed:', error);
+      res.status(500).json({ error: 'Failed to load platform subscriptions & billing overview.' });
+    }
+  });
+
+  router.patch(
+    '/billing/organisations/:id',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const orgId = Number(req.params.id);
+      if (!Number.isInteger(orgId) || orgId <= 0) {
+        res.status(400).json({ error: 'Invalid organisation ID.' });
+        return;
+      }
+
+      const parsed = updatePlatformOrgSubscriptionSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        const result = await deps.updatePlatformOrganisationSubscription({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          reason: parsed.data.reason,
+          planCode: parsed.data.planCode as SubscriptionPlan | undefined,
+          status: parsed.data.status as SubscriptionStatus | undefined,
+          billingCycle: parsed.data.billingCycle as BillingCycle | undefined,
+          trialEndsAt: parsed.data.trialEndsAt,
+          currentPeriodEnd: parsed.data.currentPeriodEnd,
+          graceEndsAt: parsed.data.graceEndsAt,
+          customMaxUsers: parsed.data.customMaxUsers,
+          customMaxAssets: parsed.data.customMaxAssets,
+          customMaxBranches: parsed.data.customMaxBranches,
+          customMaxStorageBytes: parsed.data.customMaxStorageBytes,
+          notes: parsed.data.notes,
+        });
+        if (!result) {
+          res.status(404).json({ error: 'Organisation not found.' });
+          return;
+        }
+        res.json(result);
+      } catch (error) {
+        console.error('Platform subscription update failed:', error);
+        res.status(500).json({ error: 'Failed to update organisation subscription.' });
+      }
+    }
+  );
+
+  router.post(
+    '/billing/upgrade-requests/:id/resolve',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const requestId = Number(req.params.id);
+      if (!Number.isInteger(requestId) || requestId <= 0) {
+        res.status(400).json({ error: 'Invalid upgrade request ID.' });
+        return;
+      }
+
+      const parsed = resolveUpgradeRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        const result = await deps.resolvePlatformUpgradeRequest({
+          requestId,
+          decision: parsed.data.decision,
+          reason: parsed.data.reason,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+        });
+        if (result.status === 'not_found') {
+          res.status(404).json({ error: 'Upgrade request not found.' });
+          return;
+        }
+        if (result.status === 'already_resolved') {
+          res.status(409).json({
+            error: `Upgrade request has already been ${result.request.status}.`,
+            request: result.request,
+          });
+          return;
+        }
+        res.json({ request: result.request });
+      } catch (error) {
+        console.error('Upgrade request resolution failed:', error);
+        res.status(500).json({ error: 'Failed to resolve subscription upgrade request.' });
+      }
+    }
+  );
+
+  router.post(
+    '/billing/invoices',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const parsed = createManualInvoiceSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        const invoice = await deps.createManualSubscriptionInvoice({
+          organisationId: parsed.data.organisationId,
+          planCode: parsed.data.planCode as SubscriptionPlan,
+          billingCycle: parsed.data.billingCycle as BillingCycle,
+          amountCents: parsed.data.amountCents,
+          periodStart: parsed.data.periodStart,
+          periodEnd: parsed.data.periodEnd,
+          status: parsed.data.status as InvoiceStatus,
+          paymentMethodNote: parsed.data.paymentMethodNote,
+          notes: parsed.data.notes,
+          issuedDate: parsed.data.issuedDate,
+          paidDate: parsed.data.paidDate,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+        });
+        if (!invoice) {
+          res.status(404).json({ error: 'Organisation not found.' });
+          return;
+        }
+        res.status(201).json({ invoice });
+      } catch (error) {
+        console.error('Manual invoice creation failed:', error);
+        res.status(500).json({ error: 'Failed to record manual invoice.' });
+      }
+    }
+  );
+
+  router.patch(
+    '/billing/invoices/:id',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const invoiceId = Number(req.params.id);
+      if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+        res.status(400).json({ error: 'Invalid invoice ID.' });
+        return;
+      }
+
+      const parsed = updateManualInvoiceStatusSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        const invoice = await deps.updateManualSubscriptionInvoiceStatus({
+          invoiceId,
+          status: parsed.data.status as InvoiceStatus,
+          paidDate: parsed.data.paidDate,
+          notes: parsed.data.notes,
+          reason: parsed.data.reason,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+        });
+        if (!invoice) {
+          res.status(404).json({ error: 'Manual invoice not found.' });
+          return;
+        }
+        res.json({ invoice });
+      } catch (error) {
+        console.error('Manual invoice update failed:', error);
+        res.status(500).json({ error: 'Failed to update manual invoice status.' });
+      }
+    }
+  );
+
   router.post(
     '/jobs/run',
     sensitiveRateLimit,
@@ -2883,6 +3424,14 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
           itemsProcessed =
             scan.expiringWarranties + scan.expiringContracts + scan.expiringPolicies;
           summary = `30-day expiry scan found ${scan.expiringWarranties} warranties, ${scan.expiringContracts} contracts, ${scan.expiringPolicies} policies; created ${scan.notificationsCreated} admin notice(s).`;
+        } else if (parsed.data.jobType === 'subscription_lifecycle') {
+          const lifecycle = await deps.runSubscriptionLifecycleJob({
+            triggeredByUserId: req.authUser!.id,
+            triggeredByName: actorName,
+            recordJobRow: false,
+          });
+          itemsProcessed = lifecycle.organisationsScanned;
+          summary = lifecycle.summary;
         } else {
           itemsProcessed = overview.allOrgs.length;
           status = overview.databaseStatus === 'healthy' ? 'completed' : 'warning';

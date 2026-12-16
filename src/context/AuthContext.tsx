@@ -1,10 +1,63 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, reauthenticateWithPopup, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  reauthenticateWithPopup,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import { apiRequest } from '../lib/api';
 import { clearAllOfflineData } from '../lib/offlineDb';
 import type { AuthUser, OrgMembershipSummary } from '../types/client';
+
+export function toFriendlyAuthError(
+  err: unknown,
+  context: 'signin' | 'reauth' | 'session' = 'signin'
+): string {
+  const errObj = err as { code?: unknown; status?: unknown; message?: unknown } | null;
+  const code = typeof errObj?.code === 'string' ? errObj.code : '';
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return context === 'reauth'
+      ? 'Re-authentication was cancelled before completing.'
+      : 'Sign-in was cancelled before completing.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Sign-in popup was blocked by your browser. Please allow popups and try again.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while verifying your account. Please check your connection and try again.';
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'This email uses a different sign-in method. Please continue with Google.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many sign-in attempts. Please wait a moment and try again.';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'This account has been disabled.';
+  }
+  if (
+    code === 'auth/internal-error' ||
+    code === 'auth/insufficient-permission' ||
+    errObj?.status === 503
+  ) {
+    return 'Authentication verification service is temporarily unavailable. Please try again shortly.';
+  }
+  if (errObj?.status === 403) {
+    return 'Access denied';
+  }
+  if (context === 'session') {
+    return 'Unable to verify session with server. Please try again.';
+  }
+  if (context === 'reauth') {
+    return 'Re-authentication failed. Please try again.';
+  }
+  return 'Google Sign-In failed. Please try again.';
+}
 
 export interface PlatformPublicStatus {
   maintenanceMode: boolean;
@@ -49,6 +102,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const cleaningUpRef = useRef<boolean>(false);
+  const signInInFlightRef = useRef<boolean>(false);
 
   const performSecureCleanup = useCallback(
     async (opts?: { showGoodbyeScreen?: boolean; expiryNotice?: string | null }) => {
@@ -107,6 +161,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   useEffect(() => {
+    getRedirectResult(auth).catch((err) => {
+      setAuthError(toFriendlyAuthError(err, 'signin'));
+    });
+  }, []);
+
+  useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (!user) {
@@ -123,12 +183,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthError(null);
       try {
         await bootstrapBackendSession(user);
-      } catch (err: any) {
+      } catch (err: unknown) {
         await clearAllOfflineData().catch(() => {});
         setAuthUser(null);
         setMemberships([]);
         setIdToken(null);
-        setAuthError(err?.message || 'Unable to verify session with server.');
+        setAuthError(toFriendlyAuthError(err, 'session'));
       } finally {
         setLoading(false);
       }
@@ -187,17 +247,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const signInWithGoogle = useCallback(async () => {
+    if (signInInFlightRef.current) return;
+    signInInFlightRef.current = true;
     setAuthError(null);
     setSessionExpiredMessage(null);
     try {
       await signInWithPopup(auth, googleAuthProvider);
       setShowGoodbye(false);
     } catch (err: any) {
-      if (err?.code === 'auth/popup-closed-by-user') {
-        setAuthError('Sign-in was cancelled before completing.');
-      } else {
-        setAuthError(err?.message || 'Google Sign-In failed. Please try again.');
+      if (err?.code === 'auth/popup-blocked') {
+        try {
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(toFriendlyAuthError(redirectErr, 'signin'));
+          return;
+        }
       }
+      setAuthError(toFriendlyAuthError(err, 'signin'));
+    } finally {
+      signInInFlightRef.current = false;
     }
   }, []);
 
@@ -210,11 +279,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIdToken(fresh);
       return true;
     } catch (err: any) {
-      if (err?.code === 'auth/popup-closed-by-user') {
-        setAuthError('Re-authentication was cancelled before completing.');
-      } else {
-        setAuthError(err?.message || 'Re-authentication failed. Please try again.');
-      }
+      setAuthError(toFriendlyAuthError(err, 'reauth'));
       return false;
     }
   }, []);

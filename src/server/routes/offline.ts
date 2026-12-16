@@ -1,14 +1,17 @@
 import { Router } from 'express';
 import type { Response } from 'express';
-import { and, count, eq } from 'drizzle-orm';
+import { and, count, eq, inArray, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
+  assetAssignments,
   assetCategories,
   assetEvents,
   assetMaintenanceHistory,
   assetTransfers,
   assets,
+  auditCampaignItems,
+  auditCampaigns,
   branches,
   buildings,
   departments,
@@ -16,6 +19,7 @@ import {
   offlineSyncOperations,
   organisationMemberships,
   physicalVerifications,
+  spareParts,
   workOrders,
 } from '../../db/schema.ts';
 import {
@@ -38,13 +42,25 @@ import type { AuthRequest } from '../../middleware/auth.ts';
 import {
   ASSET_CONDITIONS,
   FAULT_SEVERITIES,
+  MAX_INLINE_PHOTO_DATA_URL_LENGTH,
   TECHNICIAN_ALLOWED_WORK_ORDER_STATUSES,
   VERIFICATION_OUTCOMES,
   canTransitionWorkOrderStatus,
+  estimateAttachmentBytes,
   getDisallowedWorkOrderFieldsForRole,
   getTodayIsoDate,
   hasPermission,
+  isSafeAssetPhotoValue,
 } from '../../shared/asetra.ts';
+import { enforceSubscriptionQuotaInTx } from '../billing/subscriptions.ts';
+
+const safePhotoUrlSchema = z
+  .string()
+  .trim()
+  .max(MAX_INLINE_PHOTO_DATA_URL_LENGTH)
+  .refine(isSafeAssetPhotoValue, {
+    message: 'Photo must be an http(s) URL or compressed JPEG/PNG/WebP image capture.',
+  });
 
 const conditionValues = ASSET_CONDITIONS.map((c) => c.value) as [string, ...string[]];
 const faultSeverityValues = FAULT_SEVERITIES.map((s) => s.value) as [string, ...string[]];
@@ -53,6 +69,7 @@ const verificationOutcomeValues = VERIFICATION_OUTCOMES.map((o) => o.value) as [
 const qrVerificationPayloadSchema = z
   .object({
     assetId: z.number().int().positive(),
+    auditCampaignId: z.number().int().positive().nullable().optional(),
     verificationOutcome: z.enum(verificationOutcomeValues).default('verified'),
     observedBranchId: z.number().int().positive().nullable().optional(),
     observedBuildingId: z.number().int().positive().nullable().optional(),
@@ -61,6 +78,7 @@ const qrVerificationPayloadSchema = z
     observedCustodianName: z.string().trim().max(120).default(''),
     observedCondition: z.enum(conditionValues).optional(),
     findingsNotes: z.string().trim().max(800).default(''),
+    photoUrl: safePhotoUrlSchema.default(''),
     verifiedDate: z.string().trim().max(20).default(''),
   })
   .strict();
@@ -71,6 +89,7 @@ const faultReportPayloadSchema = z
     title: z.string().trim().min(3).max(180),
     description: z.string().trim().max(1000).default(''),
     severity: z.enum(faultSeverityValues).default('medium'),
+    photoUrl: safePhotoUrlSchema.default(''),
     reportedDate: z.string().trim().max(20).default(''),
   })
   .strict();
@@ -122,6 +141,7 @@ const syncOperationSchema = z
       'transfer_draft',
     ]),
     clientBaseUpdatedAt: z.string().trim().max(60).optional(),
+    conflictResolution: z.enum(['apply_mine', 'merge_notes']).optional(),
     createdAt: z.string().trim().max(60),
     payload: z.record(z.string(), z.unknown()),
   })
@@ -130,6 +150,22 @@ const syncOperationSchema = z
 const syncBatchSchema = z
   .object({
     operations: z.array(syncOperationSchema).min(1).max(50),
+  })
+  .strict();
+
+const resolveConflictSchema = z
+  .object({
+    operationId: z.string().trim().min(6).max(120),
+    operationType: z.enum([
+      'qr_verification',
+      'fault_report',
+      'work_order_update',
+      'transfer_draft',
+    ]),
+    resolution: z.enum(['keep_server', 'apply_mine', 'merge_notes']),
+    entityType: z.string().trim().max(80).default('work_order'),
+    entityId: z.string().trim().max(80).default(''),
+    summary: z.string().trim().max(300).default(''),
   })
   .strict();
 
@@ -154,7 +190,8 @@ export interface OfflineRouterDeps {
   getOfflineBundleData: (
     organisationId: number,
     role: string,
-    membershipId: number | null
+    membershipId: number | null,
+    userId?: number | null
   ) => Promise<{
     assets: Awaited<ReturnType<typeof queryAssets>>;
     workOrders: Array<{
@@ -163,6 +200,37 @@ export interface OfflineRouterDeps {
       assetName: string | null;
       faultCode: string | null;
       scheduleCode: string | null;
+    }>;
+    faults?: Array<{
+      fault: typeof faultReports.$inferSelect;
+      assetCode: string | null;
+      assetName: string | null;
+      assetStatus: string | null;
+      branchName: string | null;
+      buildingName: string | null;
+      departmentName: string | null;
+    }>;
+    assignments?: Array<{
+      assignment: typeof assetAssignments.$inferSelect;
+      assetCode: string | null;
+      assetName: string | null;
+      assetStatus: string | null;
+      departmentName: string | null;
+      isOverdueReturn: boolean;
+    }>;
+    spareParts?: Array<typeof spareParts.$inferSelect>;
+    auditCampaigns?: Array<{
+      campaign: typeof auditCampaigns.$inferSelect;
+      items: Array<{
+        id: number;
+        campaignId: number;
+        assetId: number;
+        verificationStatus: string;
+        notes: string;
+        assetCode: string;
+        assetName: string;
+        room: string;
+      }>;
     }>;
     structure: {
       branches: Array<typeof branches.$inferSelect>;
@@ -193,36 +261,182 @@ const defaultOfflineDeps: OfflineRouterDeps = {
   recordAuditLog,
   recordBackgroundJob,
 
-  async getOfflineBundleData(organisationId, role, membershipId) {
-    const [assetRows, branchRows, buildingRows, deptRows, categoryRows, woRows] =
-      await Promise.all([
-        queryAssets(organisationId, {}),
-        db.select().from(branches).where(eq(branches.organisationId, organisationId)),
-        db.select().from(buildings).where(eq(buildings.organisationId, organisationId)),
-        db.select().from(departments).where(eq(departments.organisationId, organisationId)),
-        db
-          .select()
-          .from(assetCategories)
-          .where(eq(assetCategories.organisationId, organisationId)),
-        hasPermission(role, 'maintenance:read')
-          ? db.select().from(workOrders).where(eq(workOrders.organisationId, organisationId))
-          : Promise.resolve([]),
-      ]);
+  async getOfflineBundleData(organisationId, role, membershipId, userId = null) {
+    const canReadMaint = hasPermission(role, 'maintenance:read');
+    const canReadFaults = hasPermission(role, 'faults:read');
+    const canReadParts = hasPermission(role, 'parts:read') || canReadMaint;
+    const canReadAssignments = hasPermission(role, 'assignments:read');
+    const canReadAudits = hasPermission(role, 'audits:read') || hasPermission(role, 'audits:verify');
 
-    const assetMap = new Map(assetRows.map((a) => [a.asset.id, a.asset]));
+    const [
+      assetRows,
+      branchRows,
+      buildingRows,
+      deptRows,
+      categoryRows,
+      woRows,
+      faultRows,
+      assignmentRows,
+      partRows,
+      campaignRows,
+    ] = await Promise.all([
+      queryAssets(organisationId, {}),
+      db.select().from(branches).where(eq(branches.organisationId, organisationId)),
+      db.select().from(buildings).where(eq(buildings.organisationId, organisationId)),
+      db.select().from(departments).where(eq(departments.organisationId, organisationId)),
+      db
+        .select()
+        .from(assetCategories)
+        .where(eq(assetCategories.organisationId, organisationId)),
+      canReadMaint
+        ? db
+            .select()
+            .from(workOrders)
+            .where(
+              and(
+                eq(workOrders.organisationId, organisationId),
+                ne(workOrders.status, 'closed'),
+                ne(workOrders.status, 'cancelled')
+              )
+            )
+        : Promise.resolve([]),
+      canReadFaults
+        ? db
+            .select()
+            .from(faultReports)
+            .where(
+              and(
+                eq(faultReports.organisationId, organisationId),
+                ne(faultReports.status, 'closed')
+              )
+            )
+        : Promise.resolve([]),
+      canReadAssignments
+        ? db
+            .select()
+            .from(assetAssignments)
+            .where(
+              and(
+                eq(assetAssignments.organisationId, organisationId),
+                eq(assetAssignments.status, 'active')
+              )
+            )
+        : Promise.resolve([]),
+      canReadParts
+        ? db.select().from(spareParts).where(eq(spareParts.organisationId, organisationId))
+        : Promise.resolve([]),
+      canReadAudits
+        ? db
+            .select()
+            .from(auditCampaigns)
+            .where(
+              and(
+                eq(auditCampaigns.organisationId, organisationId),
+                ne(auditCampaigns.status, 'cancelled'),
+                ne(auditCampaigns.status, 'closed')
+              )
+            )
+        : Promise.resolve([]),
+    ]);
+
+    const assetRowMap = new Map(assetRows.map((a) => [a.asset.id, a]));
+    const deptMap = new Map(deptRows.map((d) => [d.id, d.name]));
+    const todayIso = getTodayIsoDate();
+
     const canManageMaint = hasPermission(role, 'maintenance:manage');
     const scopedWos = woRows.filter((w) =>
       canManageMaint || !membershipId ? true : w.assignedTechnicianMembershipId === membershipId
     );
 
+    const canManageAssignments = hasPermission(role, 'assignments:manage');
+    const scopedAssignments = assignmentRows.filter((a) => {
+      if (canManageAssignments) return true;
+      if (membershipId && a.custodianMembershipId === membershipId) return true;
+      if (userId && a.issuingOfficerUserId === userId) return true;
+      return false;
+    });
+
+    const canManageAudits = hasPermission(role, 'audits:manage');
+    const scopedCampaigns = campaignRows.filter((c) => {
+      if (canManageAudits || !membershipId) return true;
+      return (
+        c.assignedAuditorMembershipId === null || c.assignedAuditorMembershipId === membershipId
+      );
+    });
+
+    const campaignItemsRows =
+      scopedCampaigns.length > 0
+        ? await db
+            .select()
+            .from(auditCampaignItems)
+            .where(
+              and(
+                eq(auditCampaignItems.organisationId, organisationId),
+                inArray(
+                  auditCampaignItems.campaignId,
+                  scopedCampaigns.map((c) => c.id)
+                )
+              )
+            )
+        : [];
+
+    const itemsByCampaign = new Map<number, typeof campaignItemsRows>();
+    for (const item of campaignItemsRows) {
+      const list = itemsByCampaign.get(item.campaignId) ?? [];
+      list.push(item);
+      itemsByCampaign.set(item.campaignId, list);
+    }
+
     return {
       assets: assetRows,
       workOrders: scopedWos.map((w) => ({
         workOrder: w,
-        assetCode: assetMap.get(w.assetId)?.assetCode ?? null,
-        assetName: assetMap.get(w.assetId)?.name ?? null,
+        assetCode: assetRowMap.get(w.assetId)?.asset.assetCode ?? null,
+        assetName: assetRowMap.get(w.assetId)?.asset.name ?? null,
         faultCode: null,
         scheduleCode: null,
+      })),
+      faults: faultRows.map((f) => {
+        const joined = assetRowMap.get(f.assetId);
+        return {
+          fault: f,
+          assetCode: joined?.asset.assetCode ?? null,
+          assetName: joined?.asset.name ?? null,
+          assetStatus: joined?.asset.status ?? null,
+          branchName: joined?.branchName ?? null,
+          buildingName: joined?.buildingName ?? null,
+          departmentName: joined?.departmentName ?? null,
+        };
+      }),
+      assignments: scopedAssignments.map((a) => {
+        const joined = assetRowMap.get(a.assetId);
+        return {
+          assignment: a,
+          assetCode: joined?.asset.assetCode ?? null,
+          assetName: joined?.asset.name ?? null,
+          assetStatus: joined?.asset.status ?? null,
+          departmentName: a.custodianDepartmentId
+            ? deptMap.get(a.custodianDepartmentId) ?? null
+            : null,
+          isOverdueReturn: Boolean(a.expectedReturnDate && a.expectedReturnDate < todayIso),
+        };
+      }),
+      spareParts: partRows,
+      auditCampaigns: scopedCampaigns.map((c) => ({
+        campaign: c,
+        items: (itemsByCampaign.get(c.id) ?? []).map((item) => {
+          const joined = assetRowMap.get(item.assetId);
+          return {
+            id: item.id,
+            campaignId: item.campaignId,
+            assetId: item.assetId,
+            verificationStatus: item.verificationStatus,
+            notes: item.notes,
+            assetCode: joined?.asset.assetCode ?? `AST-${item.assetId}`,
+            assetName: joined?.asset.name ?? 'Asset',
+            room: joined?.asset.room ?? '',
+          };
+        }),
       })),
       structure: {
         branches: branchRows,
@@ -310,6 +524,14 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           );
         }
 
+        const addedBytes = estimateAttachmentBytes(parsed.data.photoUrl);
+        if (addedBytes > 0) {
+          await enforceSubscriptionQuotaInTx(tx, {
+            organisationId,
+            addedStorageBytes: addedBytes,
+          });
+        }
+
         const year = new Date().getFullYear();
         const verificationCode = await generateNextScopedCode(tx, {
           organisationId,
@@ -342,6 +564,7 @@ const defaultOfflineDeps: OfflineRouterDeps = {
             expectedCondition: asset.condition,
             observedCondition: parsed.data.observedCondition || asset.condition,
             findingsNotes: `${parsed.data.findingsNotes ? `${parsed.data.findingsNotes} ` : ''}[Synced from offline device]`,
+            photoUrl: parsed.data.photoUrl,
             verifiedByUserId: userId,
             verifiedByName: actorName,
             verifiedDate,
@@ -417,6 +640,14 @@ const defaultOfflineDeps: OfflineRouterDeps = {
           };
         }
 
+        const addedBytes = estimateAttachmentBytes(parsed.data.photoUrl);
+        if (addedBytes > 0) {
+          await enforceSubscriptionQuotaInTx(tx, {
+            organisationId,
+            addedStorageBytes: addedBytes,
+          });
+        }
+
         const year = new Date().getFullYear();
         const faultCode = await generateNextScopedCode(tx, {
           organisationId,
@@ -441,6 +672,7 @@ const defaultOfflineDeps: OfflineRouterDeps = {
             severity: parsed.data.severity,
             reportedDate,
             locationSummary: asset.room || 'Field asset',
+            photoUrl: parsed.data.photoUrl,
             status: 'reported',
             reportedByUserId: userId,
             reportedByName: actorName,
@@ -654,10 +886,14 @@ const defaultOfflineDeps: OfflineRouterDeps = {
             organisationId,
             actorUserId: userId,
             actorEmail: actorEmail || actorName,
-            action: 'offline.work_order_synced',
+            action: op.conflictResolution
+              ? 'offline.conflict_resolved'
+              : 'offline.work_order_synced',
             entityType: 'work_order',
             entityId: String(updatedWo.id),
-            summary: `Synced offline work order update for ${updatedWo.workOrderCode} (status: ${updatedWo.status}).`,
+            summary: op.conflictResolution
+              ? `Resolved sync conflict (${op.conflictResolution}) on ${updatedWo.workOrderCode} -> ${updatedWo.status}.`
+              : `Synced offline work order update for ${updatedWo.workOrderCode} (status: ${updatedWo.status}).`,
           },
           tx
         );
@@ -830,7 +1066,8 @@ export function createOfflineRouter(overrides: Partial<OfflineRouterDeps> = {}) 
         const data = await deps.getOfflineBundleData(
           org.id,
           req.orgContext!.role,
-          req.orgContext!.membershipId
+          req.orgContext!.membershipId,
+          req.authUser!.id
         );
         res.json({
           organisationId: org.id,
@@ -943,6 +1180,40 @@ export function createOfflineRouter(overrides: Partial<OfflineRouterDeps> = {}) 
       } catch (error) {
         console.error('Failed to synchronise offline operations:', error);
         res.status(500).json({ error: 'Failed to synchronise offline operations.' });
+      }
+    }
+  );
+
+  router.post(
+    '/conflicts/resolve',
+    authGuard,
+    orgGuard,
+    requirePermission('org:read'),
+    async (req: AuthRequest, res: Response) => {
+      const parsed = resolveConflictSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid conflict resolution request.' });
+        return;
+      }
+
+      try {
+        const orgId = req.orgContext!.organisation.id;
+        await deps.recordAuditLog({
+          organisationId: orgId,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+          action: 'offline.conflict_resolved',
+          entityType: parsed.data.entityType || 'offline_sync',
+          entityId: parsed.data.entityId || parsed.data.operationId,
+          summary:
+            parsed.data.summary ||
+            `Conflict resolved (${parsed.data.resolution}) for offline ${parsed.data.operationType} (${parsed.data.operationId}).`,
+        });
+
+        res.json({ ok: true, resolvedAt: new Date().toISOString() });
+      } catch (error) {
+        console.error('Failed to record conflict resolution:', error);
+        res.status(500).json({ error: 'Failed to record conflict resolution.' });
       }
     }
   );

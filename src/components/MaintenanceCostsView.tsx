@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Plus, Receipt, X } from 'lucide-react';
+import { CheckCircle2, Plus, Receipt } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { FINANCIAL_TX_TYPES, hasPermission } from '../shared/asetra';
@@ -10,6 +10,7 @@ import type {
   SupplierDirectoryRow,
   WorkOrderRow,
 } from '../types/client';
+import { MobileRecordCard, ResponsiveModal } from './MobilePrimitives';
 
 export const MaintenanceCostsView: React.FC = () => {
   const { activeOrg, getToken } = useAuth();
@@ -163,7 +164,7 @@ export const MaintenanceCostsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowModal(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 cursor-pointer"
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>Record Expenditure</span>
@@ -183,66 +184,104 @@ export const MaintenanceCostsView: React.FC = () => {
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
               <h2 className="text-xs font-semibold text-[#0F1E36]">Expenditure by Branch</h2>
             </div>
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                <tr>
-                  <th className="text-left px-4 py-2 font-medium">Branch</th>
-                  <th className="text-right px-3 py-2 font-medium">Assets</th>
-                  <th className="text-right px-4 py-2 font-medium">Maintenance Spend</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {overview.spendByBranch.map((b) => (
-                  <tr key={b.id}>
-                    <td className="px-4 py-2 font-medium text-slate-800">{b.name}</td>
-                    <td className="px-3 py-2 text-right font-mono">{b.assetCount}</td>
-                    <td className="px-4 py-2 text-right font-mono text-amber-700 font-semibold">
-                      {fmt(b.maintenanceSpend)}
-                    </td>
-                  </tr>
-                ))}
-                {overview.spendByBranch.length === 0 && (
+            <div className="md:hidden divide-y divide-slate-100">
+              {overview.spendByBranch.map((b) => (
+                <MobileRecordCard
+                  key={b.id}
+                  title={b.name}
+                  summaryFields={[
+                    { label: 'Assets', value: b.assetCount },
+                    { label: 'Maintenance Spend', value: fmt(b.maintenanceSpend) },
+                  ]}
+                />
+              ))}
+              {overview.spendByBranch.length === 0 && (
+                <div className="px-4 py-4 text-center text-xs text-slate-500">
+                  No branch cost data yet.
+                </div>
+              )}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                   <tr>
-                    <td colSpan={3} className="px-4 py-4 text-center text-slate-400">
-                      No branch cost data yet.
-                    </td>
+                    <th className="text-left px-4 py-2 font-medium">Branch</th>
+                    <th className="text-right px-3 py-2 font-medium">Assets</th>
+                    <th className="text-right px-4 py-2 font-medium">Maintenance Spend</th>
                   </tr>
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {overview.spendByBranch.map((b) => (
+                    <tr key={b.id}>
+                      <td className="px-4 py-2 font-medium text-slate-800">{b.name}</td>
+                      <td className="px-3 py-2 text-right font-mono">{b.assetCount}</td>
+                      <td className="px-4 py-2 text-right font-mono text-amber-700 font-semibold">
+                        {fmt(b.maintenanceSpend)}
+                      </td>
+                    </tr>
+                  ))}
+                  {overview.spendByBranch.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-4 text-center text-slate-400">
+                        No branch cost data yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
               <h2 className="text-xs font-semibold text-[#0F1E36]">Expenditure by Department</h2>
             </div>
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                <tr>
-                  <th className="text-left px-4 py-2 font-medium">Department</th>
-                  <th className="text-right px-3 py-2 font-medium">Assets</th>
-                  <th className="text-right px-4 py-2 font-medium">Maintenance Spend</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {overview.spendByDepartment.map((d) => (
-                  <tr key={d.id}>
-                    <td className="px-4 py-2 font-medium text-slate-800">{d.name}</td>
-                    <td className="px-3 py-2 text-right font-mono">{d.assetCount}</td>
-                    <td className="px-4 py-2 text-right font-mono text-amber-700 font-semibold">
-                      {fmt(d.maintenanceSpend)}
-                    </td>
-                  </tr>
-                ))}
-                {overview.spendByDepartment.length === 0 && (
+            <div className="md:hidden divide-y divide-slate-100">
+              {overview.spendByDepartment.map((d) => (
+                <MobileRecordCard
+                  key={d.id}
+                  title={d.name}
+                  summaryFields={[
+                    { label: 'Assets', value: d.assetCount },
+                    { label: 'Maintenance Spend', value: fmt(d.maintenanceSpend) },
+                  ]}
+                />
+              ))}
+              {overview.spendByDepartment.length === 0 && (
+                <div className="px-4 py-4 text-center text-xs text-slate-500">
+                  No department cost data yet.
+                </div>
+              )}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                   <tr>
-                    <td colSpan={3} className="px-4 py-4 text-center text-slate-400">
-                      No department cost data yet.
-                    </td>
+                    <th className="text-left px-4 py-2 font-medium">Department</th>
+                    <th className="text-right px-3 py-2 font-medium">Assets</th>
+                    <th className="text-right px-4 py-2 font-medium">Maintenance Spend</th>
                   </tr>
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {overview.spendByDepartment.map((d) => (
+                    <tr key={d.id}>
+                      <td className="px-4 py-2 font-medium text-slate-800">{d.name}</td>
+                      <td className="px-3 py-2 text-right font-mono">{d.assetCount}</td>
+                      <td className="px-4 py-2 text-right font-mono text-amber-700 font-semibold">
+                        {fmt(d.maintenanceSpend)}
+                      </td>
+                    </tr>
+                  ))}
+                  {overview.spendByDepartment.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-4 text-center text-slate-400">
+                        No department cost data yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -258,7 +297,7 @@ export const MaintenanceCostsView: React.FC = () => {
           <select
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
-            className="px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+            className="min-h-[44px] sm:min-h-0 px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white w-full sm:w-auto"
           >
             <option value="all">All Expenditure Types</option>
             {FINANCIAL_TX_TYPES.map((t) => (
@@ -272,117 +311,161 @@ export const MaintenanceCostsView: React.FC = () => {
         {loading ? (
           <div className="p-6 text-center text-xs text-slate-500">Loading expenditure ledger…</div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
-                <tr>
-                  <th className="text-left px-4 py-2.5 font-medium">Code & Date</th>
-                  <th className="text-left px-3 py-2.5 font-medium">Type & Description</th>
-                  <th className="text-left px-3 py-2.5 font-medium">Asset / Work Order</th>
-                  <th className="text-left px-3 py-2.5 font-medium">Supplier</th>
-                  <th className="text-right px-3 py-2.5 font-medium">Amount</th>
-                  <th className="text-left px-3 py-2.5 font-medium">Status</th>
-                  <th className="text-right px-4 py-2.5 font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredTx.map((row) => (
-                  <tr key={row.transaction.id}>
-                    <td className="px-4 py-2.5">
-                      <div className="font-mono font-semibold text-[#0F1E36]">
-                        {row.transaction.transactionCode}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {row.transaction.transactionDate}
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <div className="font-medium capitalize text-slate-800">
-                        {row.transaction.transactionType.replace(/_/g, ' ')}
-                      </div>
-                      <div className="text-slate-600">{row.transaction.description}</div>
-                      {row.transaction.referenceNumber && (
-                        <div className="text-[10px] text-slate-400">
-                          Ref: {row.transaction.referenceNumber}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      {row.assetCode ? (
-                        <div>
-                          <span className="font-mono text-[#0F1E36]">{row.assetCode}</span>{' '}
-                          <span className="text-slate-600">{row.assetName}</span>
-                        </div>
-                      ) : (
-                        <span className="text-slate-400">Organisation-wide</span>
-                      )}
-                      {row.workOrderCode && (
-                        <div className="text-[11px] font-mono text-teal-700">
-                          WO: {row.workOrderCode}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 text-slate-700">
-                      {row.supplierName || '—'}
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono font-semibold text-[#0F1E36]">
-                      {fmt(row.transaction.amount)}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                          row.transaction.approvalStatus === 'approved'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
+          <>
+            <div className="md:hidden divide-y divide-slate-100">
+              {filteredTx.map((row) => (
+                <MobileRecordCard
+                  key={row.transaction.id}
+                  code={`${row.transaction.transactionCode} · ${row.transaction.transactionDate}`}
+                  title={row.transaction.transactionType.replace(/_/g, ' ')}
+                  subtitle={row.transaction.description}
+                  badge={
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                        row.transaction.approvalStatus === 'approved'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {row.transaction.approvalStatus}
+                    </span>
+                  }
+                  summaryFields={[
+                    { label: 'Amount', value: fmt(row.transaction.amount) },
+                    {
+                      label: 'Asset',
+                      value: row.assetCode
+                        ? `${row.assetCode} — ${row.assetName}`
+                        : 'Organisation-wide',
+                    },
+                  ]}
+                  detailFields={[
+                    { label: 'Supplier', value: row.supplierName || '—' },
+                    { label: 'Work Order', value: row.workOrderCode || '—' },
+                    { label: 'Reference', value: row.transaction.referenceNumber || '—' },
+                  ]}
+                  actions={
+                    canApprove && row.transaction.approvalStatus !== 'approved' ? (
+                      <button
+                        type="button"
+                        onClick={() => handleApprove(row.transaction.id)}
+                        className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-emerald-600 text-white rounded hover:bg-emerald-700 cursor-pointer"
                       >
-                        {row.transaction.approvalStatus}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      {canApprove && row.transaction.approvalStatus !== 'approved' && (
-                        <button
-                          type="button"
-                          onClick={() => handleApprove(row.transaction.id)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-emerald-600 text-white rounded hover:bg-emerald-700 cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>Approve</span>
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {filteredTx.length === 0 && (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Approve</span>
+                      </button>
+                    ) : undefined
+                  }
+                />
+              ))}
+              {filteredTx.length === 0 && (
+                <div className="px-4 py-8 text-center text-xs text-slate-500">
+                  No financial transactions recorded yet.
+                </div>
+              )}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                      No financial transactions recorded yet.
-                    </td>
+                    <th className="text-left px-4 py-2.5 font-medium">Code & Date</th>
+                    <th className="text-left px-3 py-2.5 font-medium">Type & Description</th>
+                    <th className="text-left px-3 py-2.5 font-medium">Asset / Work Order</th>
+                    <th className="text-left px-3 py-2.5 font-medium">Supplier</th>
+                    <th className="text-right px-3 py-2.5 font-medium">Amount</th>
+                    <th className="text-left px-3 py-2.5 font-medium">Status</th>
+                    <th className="text-right px-4 py-2.5 font-medium">Actions</th>
                   </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredTx.map((row) => (
+                    <tr key={row.transaction.id}>
+                      <td className="px-4 py-2.5">
+                        <div className="font-mono font-semibold text-[#0F1E36]">
+                          {row.transaction.transactionCode}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {row.transaction.transactionDate}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium capitalize text-slate-800">
+                          {row.transaction.transactionType.replace(/_/g, ' ')}
+                        </div>
+                        <div className="text-slate-600">{row.transaction.description}</div>
+                        {row.transaction.referenceNumber && (
+                          <div className="text-[10px] text-slate-400">
+                            Ref: {row.transaction.referenceNumber}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {row.assetCode ? (
+                          <div>
+                            <span className="font-mono text-[#0F1E36]">{row.assetCode}</span>{' '}
+                            <span className="text-slate-600">{row.assetName}</span>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">Organisation-wide</span>
+                        )}
+                        {row.workOrderCode && (
+                          <div className="text-[11px] font-mono text-teal-700">
+                            WO: {row.workOrderCode}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-700">
+                        {row.supplierName || '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-semibold text-[#0F1E36]">
+                        {fmt(row.transaction.amount)}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                            row.transaction.approvalStatus === 'approved'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {row.transaction.approvalStatus}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        {canApprove && row.transaction.approvalStatus !== 'approved' && (
+                          <button
+                            type="button"
+                            onClick={() => handleApprove(row.transaction.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-emerald-600 text-white rounded hover:bg-emerald-700 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Approve</span>
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredTx.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                        No financial transactions recorded yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
       {showModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreate}
-            className="bg-white rounded-lg border border-slate-200 w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="text-sm font-bold text-[#0F1E36]">Record Financial Expenditure</h3>
-              <button
-                type="button"
-                onClick={() => setShowModal(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
+        <ResponsiveModal
+          onClose={() => setShowModal(false)}
+          title="Record Financial Expenditure"
+          maxWidthClass="sm:max-w-lg"
+        >
+          <form onSubmit={handleCreate} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Expenditure Type</label>
@@ -404,6 +487,7 @@ export const MaintenanceCostsView: React.FC = () => {
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.01"
                   min="0"
                   required
@@ -500,24 +584,24 @@ export const MaintenanceCostsView: React.FC = () => {
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <div className="sticky bottom-0 bg-white pt-3 border-t border-slate-200 pb-safe flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowModal(false)}
-                className="px-3.5 py-2 text-xs border border-slate-300 rounded-md cursor-pointer"
+                className="min-h-[44px] px-3.5 py-2 text-xs border border-slate-300 rounded-md cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="px-4 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
+                className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 text-xs font-semibold bg-teal-600 text-white rounded-md hover:bg-teal-700 disabled:opacity-50 cursor-pointer"
               >
                 {saving ? 'Recording…' : 'Save Expenditure'}
               </button>
             </div>
           </form>
-        </div>
+        </ResponsiveModal>
       )}
     </div>
   );

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { NextFunction, Response } from 'express';
 import { count, and, desc, eq, inArray, or } from 'drizzle-orm';
 import QRCode from 'qrcode';
 import { z } from 'zod';
@@ -46,12 +46,25 @@ import type { AuthRequest } from '../../middleware/auth.ts';
 import {
   ASSET_CONDITIONS,
   ASSET_STATUSES,
+  BILLING_CYCLES,
+  MAX_INLINE_PHOTO_DATA_URL_LENGTH,
   ORGANISATION_TYPES,
   SUBSCRIPTION_PLANS,
   USER_ROLES,
+  estimateAttachmentBytes,
   getDisallowedAssetFieldsForRole,
   hasPermission,
+  isSafeAssetPhotoValue,
 } from '../../shared/asetra.ts';
+import type { BillingCycle, SubscriptionPlan } from '../../shared/asetra.ts';
+import {
+  SubscriptionQuotaError,
+  assertOrgWriteUnlocked,
+  checkAndNotifyOrganisationQuotas,
+  enforceSubscriptionQuotaInTx,
+  getOrganisationBillingSummary,
+  submitOrganisationUpgradeRequest,
+} from '../billing/subscriptions.ts';
 import { createMaintenanceRouter } from './maintenance.ts';
 import { createAccountabilityRouter } from './accountability.ts';
 import { createFinanceRouter } from './finance.ts';
@@ -74,6 +87,14 @@ const safeHttpUrlSchema = z
     },
     { message: 'URL must start with http:// or https://' }
   );
+
+const safePhotoUrlSchema = z
+  .string()
+  .trim()
+  .max(MAX_INLINE_PHOTO_DATA_URL_LENGTH)
+  .refine(isSafeAssetPhotoValue, {
+    message: 'Photo must be an http(s) URL or a compressed JPEG/PNG/WebP image capture.',
+  });
 
 const orgTypes = ORGANISATION_TYPES.map((t) => t.value) as [string, ...string[]];
 const planTypes = SUBSCRIPTION_PLANS.map((p) => p.value) as [string, ...string[]];
@@ -171,7 +192,7 @@ const assetSchema = z
     custodianEmail: z.string().trim().email('Invalid custodian email').or(z.literal('')).default(''),
     condition: z.enum(assetConditionValues).default('good'),
     status: z.enum(assetStatusValues).default('active'),
-    photoUrl: safeHttpUrlSchema.default(''),
+    photoUrl: safePhotoUrlSchema.default(''),
     documentUrl: safeHttpUrlSchema.default(''),
   })
   .strict();
@@ -209,7 +230,7 @@ const updateAssetSchema = z
     custodianEmail: z.string().trim().email('Invalid custodian email').or(z.literal('')).optional(),
     condition: z.enum(assetConditionValues).optional(),
     status: z.enum(assetStatusValues).optional(),
-    photoUrl: safeHttpUrlSchema.optional(),
+    photoUrl: safePhotoUrlSchema.optional(),
     documentUrl: safeHttpUrlSchema.optional(),
   })
   .strict();
@@ -251,6 +272,14 @@ function sendZodError(res: Response, parsedError: z.ZodError) {
 }
 
 function handleOwnershipError(res: Response, error: unknown, fallbackMessage: string) {
+  if (error instanceof SubscriptionQuotaError) {
+    res.status(error.statusCode).json({
+      error: error.message,
+      code: error.code,
+      ...(error.details ? { details: error.details } : {}),
+    });
+    return;
+  }
   if (error instanceof TenantOwnershipError) {
     res.status(error.statusCode).json({
       error: error.message,
@@ -439,6 +468,16 @@ export interface ApiRouterDeps {
   }>;
   countAssetsInOrg: (organisationId: number) => Promise<number>;
   countMembersInOrg: (organisationId: number) => Promise<number>;
+  enforceOrgWriteUnlocked?: (organisationId: number) => Promise<void>;
+  getBillingSummary?: (organisationId: number) => Promise<Awaited<ReturnType<typeof getOrganisationBillingSummary>>>;
+  submitUpgradeRequest?: (input: {
+    organisationId: number;
+    requestedByUserId: number;
+    requestedByEmail: string;
+    requestedPlanCode: SubscriptionPlan;
+    billingCycle: BillingCycle;
+    notes: string;
+  }) => Promise<unknown>;
 }
 
 export const defaultApiDeps: ApiRouterDeps = {
@@ -459,6 +498,15 @@ export const defaultApiDeps: ApiRouterDeps = {
   assertMembershipInOrg,
   async createAssetInOrg(input) {
     return db.transaction(async (tx) => {
+      const addedBytes =
+        estimateAttachmentBytes(input.photoUrl) + estimateAttachmentBytes(input.documentUrl);
+      await enforceSubscriptionQuotaInTx(tx, {
+        organisationId: input.organisationId,
+        resource: 'asset',
+        deltaCount: 1,
+        addedStorageBytes: addedBytes,
+      });
+
       const resolvedAssetCode =
         input.assetCode && input.assetCode.trim()
           ? input.assetCode.trim().toUpperCase()
@@ -527,6 +575,21 @@ export const defaultApiDeps: ApiRouterDeps = {
     onAuditInTx
   ) {
     return db.transaction(async (tx) => {
+      const nextPhoto = typeof updates.photoUrl === 'string' ? updates.photoUrl : existing.photoUrl;
+      const nextDoc =
+        typeof updates.documentUrl === 'string' ? updates.documentUrl : existing.documentUrl;
+      const addedBytes = Math.max(
+        0,
+        estimateAttachmentBytes(nextPhoto) +
+          estimateAttachmentBytes(nextDoc) -
+          (estimateAttachmentBytes(existing.photoUrl) +
+            estimateAttachmentBytes(existing.documentUrl))
+      );
+      await enforceSubscriptionQuotaInTx(tx, {
+        organisationId,
+        addedStorageBytes: addedBytes,
+      });
+
       const [row] = await tx
         .update(assets)
         .set(updates)
@@ -555,6 +618,11 @@ export const defaultApiDeps: ApiRouterDeps = {
   },
   async insertMemberInOrg(values, onAuditInTx) {
     return db.transaction(async (tx) => {
+      await enforceSubscriptionQuotaInTx(tx, {
+        organisationId: values.organisationId,
+        resource: 'user',
+        deltaCount: 1,
+      });
       const [member] = await tx.insert(organisationMemberships).values(values).returning();
       if (onAuditInTx) {
         await onAuditInTx(tx, member);
@@ -608,6 +676,14 @@ export const defaultApiDeps: ApiRouterDeps = {
 
       const nextRole = typeof updates.role === 'string' ? updates.role : existing.role;
       const nextStatus = typeof updates.status === 'string' ? updates.status : existing.status;
+
+      if (existing.status === 'suspended' && nextStatus !== 'suspended') {
+        await enforceSubscriptionQuotaInTx(tx, {
+          organisationId,
+          resource: 'user',
+          deltaCount: 1,
+        });
+      }
 
       const wasActiveAdmin =
         existing.role === 'organisation_admin' && existing.status === 'active';
@@ -707,6 +783,11 @@ export const defaultApiDeps: ApiRouterDeps = {
   },
   async createBranchInOrg(organisationId, data, onAuditInTx) {
     return db.transaction(async (tx) => {
+      await enforceSubscriptionQuotaInTx(tx, {
+        organisationId,
+        resource: 'branch',
+        deltaCount: 1,
+      });
       const [created] = await tx
         .insert(branches)
         .values({
@@ -1043,12 +1124,66 @@ export const defaultApiDeps: ApiRouterDeps = {
       .where(eq(organisationMemberships.organisationId, organisationId));
     return Number(total);
   },
+  async enforceOrgWriteUnlocked(organisationId) {
+    await assertOrgWriteUnlocked(organisationId);
+  },
+  async getBillingSummary(organisationId) {
+    return getOrganisationBillingSummary(organisationId);
+  },
+  async submitUpgradeRequest(input) {
+    return submitOrganisationUpgradeRequest(input);
+  },
 };
 
 export function createApiRouter(overrides: Partial<ApiRouterDeps> = {}) {
   const deps: ApiRouterDeps = { ...defaultApiDeps, ...overrides };
   const authGuard = deps.requireAuthMiddleware;
-  const orgGuard = deps.requireOrgContextMiddleware;
+  const baseOrgGuard = deps.requireOrgContextMiddleware;
+  const isMockOrgContext = Boolean(overrides.requireOrgContextMiddleware);
+
+  const enforceWriteLock = async (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    if (!req.orgContext) {
+      next();
+      return;
+    }
+    if (req.path.startsWith('/billing')) {
+      next();
+      return;
+    }
+    try {
+      if (overrides.enforceOrgWriteUnlocked) {
+        await overrides.enforceOrgWriteUnlocked(req.orgContext.organisation.id);
+      } else if (!isMockOrgContext) {
+        await assertOrgWriteUnlocked(req.orgContext.organisation.id);
+      }
+      next();
+    } catch (error) {
+      handleOwnershipError(res, error, 'Workspace subscription is currently read-only.');
+    }
+  };
+
+  const orgGuard = async (
+    req: AuthRequest,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    baseOrgGuard(req, res, (err?: unknown) => {
+      if (err) {
+        next(err as any);
+        return;
+      }
+      if (!req.orgContext) {
+        next();
+        return;
+      }
+      void enforceWriteLock(req, res, next);
+    });
+  };
+
   const apiRouter = Router();
 
 // Session bootstrap & user organisations
@@ -1080,11 +1215,16 @@ apiRouter.post('/platform-recovery', authGuard, async (req: AuthRequest, res: Re
     return;
   }
 
+  if (req.authUser!.signInProvider !== undefined && req.authUser!.signInProvider !== 'google.com') {
+    res.status(403).json({ error: 'Google Sign-In is required for platform owner recovery.' });
+    return;
+  }
+
   try {
     const result = await deps.recoverPlatformOwnership({
       actorUserId: req.authUser!.id,
       actorEmail: req.authUser!.email,
-      emailVerified: true,
+      emailVerified: req.authUser!.emailVerified !== false,
       recoveryCode: parsed.data.recoveryCode,
       reason: parsed.data.reason,
     });
@@ -1353,12 +1493,15 @@ apiRouter.post(
       }
 
       res.status(201).json({ branch: created });
+      if (!isMockOrgContext) {
+        void checkAndNotifyOrganisationQuotas(orgId).catch(() => {});
+      }
     } catch (error: any) {
       if (error?.code === '23505') {
         res.status(409).json({ error: 'A branch with this code already exists in this organisation.' });
         return;
       }
-      res.status(500).json({ error: 'Failed to create branch.' });
+      handleOwnershipError(res, error, 'Failed to create branch.');
     }
   }
 );
@@ -1896,6 +2039,9 @@ apiRouter.post(
       }
 
       res.status(201).json({ asset: created });
+      if (!isMockOrgContext) {
+        void checkAndNotifyOrganisationQuotas(orgId).catch(() => {});
+      }
     } catch (error: any) {
       if (error?.code === '23505') {
         res.status(409).json({ error: 'An asset with this Asset ID already exists in this organisation.' });
@@ -2362,6 +2508,9 @@ apiRouter.post(
       }
 
       res.status(201).json({ member });
+      if (!isMockOrgContext) {
+        void checkAndNotifyOrganisationQuotas(orgId).catch(() => {});
+      }
     } catch (error: any) {
       if (error?.code === '23505') {
         res.status(409).json({ error: 'This email is already registered in this organisation.' });
@@ -2494,6 +2643,65 @@ apiRouter.get(
   }
 );
 
+// Organisation Subscription & Manual Billing (read-only + upgrade requests; no online payments connected)
+apiRouter.get(
+  '/billing/summary',
+  authGuard,
+  orgGuard,
+  requirePermission('org:read'),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.orgContext!.organisation.id;
+      const summary = await deps.getBillingSummary!(orgId);
+      if (!summary) {
+        res.status(404).json({ error: 'Organisation subscription record not found.' });
+        return;
+      }
+      res.json(summary);
+    } catch (error) {
+      handleOwnershipError(res, error, 'Failed to load subscription billing summary.');
+    }
+  }
+);
+
+const billingCycleValues = BILLING_CYCLES.map((c) => c.value) as [string, ...string[]];
+const upgradeRequestSchema = z
+  .object({
+    requestedPlanCode: z.enum(planTypes),
+    billingCycle: z.enum(billingCycleValues).default('monthly'),
+    notes: z.string().trim().max(500).default(''),
+  })
+  .strict();
+
+apiRouter.post(
+  '/billing/upgrade-requests',
+  authGuard,
+  orgGuard,
+  requirePermission('org:update'),
+  async (req: AuthRequest, res: Response) => {
+    const parsed = upgradeRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      sendZodError(res, parsed.error);
+      return;
+    }
+
+    try {
+      const orgId = req.orgContext!.organisation.id;
+      const requestRow = await deps.submitUpgradeRequest!({
+        organisationId: orgId,
+        requestedByUserId: req.authUser!.id,
+        requestedByEmail: req.authUser!.email,
+        requestedPlanCode: parsed.data.requestedPlanCode as SubscriptionPlan,
+        billingCycle: parsed.data.billingCycle as BillingCycle,
+        notes: parsed.data.notes,
+      });
+      res.status(201).json({ upgradeRequest: requestRow });
+    } catch (error) {
+      handleOwnershipError(res, error, 'Failed to submit plan upgrade request.');
+    }
+  }
+);
+
   apiRouter.use(
     '/maintenance',
     createMaintenanceRouter({
@@ -2550,7 +2758,9 @@ apiRouter.get(
   apiRouter.use(
     '/platform',
     createPlatformRouter({
-      requireAuthMiddleware: authGuard,
+      ...(overrides.requireAuthMiddleware
+        ? { requireAuthMiddleware: overrides.requireAuthMiddleware }
+        : {}),
       requirePlatformSuperAdminMiddleware: requirePlatformSuperAdmin,
       recordAuditLog: deps.recordAuditLog,
     })

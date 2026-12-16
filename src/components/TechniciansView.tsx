@@ -3,6 +3,7 @@ import { Calendar, RefreshCw, Search, UserCheck, Wrench, X } from 'lucide-react'
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { BackButton } from './BackButton';
+import { MobileRecordCard } from './MobilePrimitives';
 import { getRoleLabel, isMaintenanceOverdue } from '../shared/asetra';
 import type { TechnicianWorkloadRow } from '../types/client';
 
@@ -84,7 +85,7 @@ export const TechniciansView: React.FC<TechniciansViewProps> = ({
         <button
           type="button"
           onClick={loadData}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 self-start sm:self-auto cursor-pointer"
+          className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 self-start sm:self-auto cursor-pointer"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           <span>Refresh</span>
@@ -162,94 +163,134 @@ export const TechniciansView: React.FC<TechniciansViewProps> = ({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-4">Technician / Lead</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Role</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Assigned</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Pending</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Overdue</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Completed</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Schedules</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Labour Hrs</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Queue</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {filtered.map((row) => (
-                  <tr
-                    key={row.membership.id}
-                    onClick={() => setSelectedTech(row)}
-                    className="hover:bg-slate-50/90 cursor-pointer"
-                  >
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900">
-                        {row.membership.fullName || row.membership.invitedEmail}
-                      </div>
-                      <div className="text-[11px] text-slate-500">{row.membership.invitedEmail}</div>
-                    </td>
-                    <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
-                      {getRoleLabel(row.membership.role)}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                      {row.metrics.assignedCount}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-amber-700">
-                      {row.metrics.pendingCount}
-                    </td>
-                    <td
-                      className={`py-3 px-4 text-right font-mono tabular-nums font-semibold ${
-                        row.metrics.overdueCount > 0 ? 'text-red-700' : 'text-slate-500'
+          <>
+            <div className="md:hidden divide-y divide-slate-200">
+              {filtered.map((row) => (
+                <MobileRecordCard
+                  key={row.membership.id}
+                  title={row.membership.fullName || row.membership.invitedEmail}
+                  onTitleClick={() => setSelectedTech(row)}
+                  subtitle={getRoleLabel(row.membership.role)}
+                  badge={
+                    <span
+                      className={`text-xs font-mono font-semibold ${
+                        row.metrics.overdueCount > 0 ? 'text-red-700' : 'text-amber-700'
                       }`}
                     >
-                      {row.metrics.overdueCount}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700 font-semibold">
-                      {row.metrics.completedCount}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
-                      {row.metrics.activeSchedulesCount}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0F1E36]">
-                      {row.metrics.totalLabourHours.toFixed(1)}
-                    </td>
-                    <td
-                      className="py-3 px-4 text-right whitespace-nowrap"
-                      onClick={(e) => e.stopPropagation()}
+                      {row.metrics.pendingCount} pending
+                    </span>
+                  }
+                  summaryFields={[
+                    { label: 'Overdue', value: row.metrics.overdueCount },
+                    { label: 'Completed', value: row.metrics.completedCount },
+                  ]}
+                  detailFields={[
+                    { label: 'Assigned WOs', value: row.metrics.assignedCount },
+                    { label: 'Active Schedules', value: row.metrics.activeSchedulesCount },
+                    { label: 'Logged Hours', value: `${row.metrics.totalLabourHours.toFixed(1)}h` },
+                    { label: 'Email', value: row.membership.invitedEmail },
+                  ]}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTech(row)}
+                      className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 rounded-md cursor-pointer"
                     >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTech(row)}
-                        className="px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
-                      >
-                        Inspect Queue
-                      </button>
-                    </td>
+                      Inspect Queue
+                    </button>
+                  }
+                />
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-4">Technician / Lead</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Role</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Assigned</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Pending</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Overdue</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Completed</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Schedules</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Labour Hrs</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Queue</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {filtered.map((row) => (
+                    <tr
+                      key={row.membership.id}
+                      onClick={() => setSelectedTech(row)}
+                      className="hover:bg-slate-50/90 cursor-pointer"
+                    >
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-900">
+                          {row.membership.fullName || row.membership.invitedEmail}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{row.membership.invitedEmail}</div>
+                      </td>
+                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                        {getRoleLabel(row.membership.role)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
+                        {row.metrics.assignedCount}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-amber-700">
+                        {row.metrics.pendingCount}
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-right font-mono tabular-nums font-semibold ${
+                          row.metrics.overdueCount > 0 ? 'text-red-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {row.metrics.overdueCount}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700 font-semibold">
+                        {row.metrics.completedCount}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                        {row.metrics.activeSchedulesCount}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[#0F1E36]">
+                        {row.metrics.totalLabourHours.toFixed(1)}
+                      </td>
+                      <td
+                        className="py-3 px-4 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTech(row)}
+                          className="px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                        >
+                          Inspect Queue
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
       {/* Technician Queue Drawer */}
       {selectedTech && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 flex justify-end">
-          <div className="bg-white w-full max-w-xl h-full overflow-y-auto border-l border-slate-200 p-6 space-y-6">
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-              <div className="flex items-start gap-3">
+          <div className="bg-white w-full max-w-xl h-full overflow-y-auto border-l border-slate-200 p-4 sm:p-6 pt-safe pb-safe space-y-6">
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
+              <div className="flex items-start gap-2.5 min-w-0">
                 <BackButton onClick={() => setSelectedTech(null)} label="Back" destinationHint="Technicians" />
-                <div>
+                <div className="min-w-0">
                   <div className="text-xs font-semibold text-teal-700">
                     {getRoleLabel(selectedTech.membership.role)}
                   </div>
-                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5">
+                  <h2 className="text-lg font-bold text-[#0F1E36] mt-0.5 break-words">
                     {selectedTech.membership.fullName || selectedTech.membership.invitedEmail}
                   </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
                     {selectedTech.membership.invitedEmail}
                   </p>
                 </div>
@@ -258,7 +299,7 @@ export const TechniciansView: React.FC<TechniciansViewProps> = ({
                 type="button"
                 onClick={() => setSelectedTech(null)}
                 aria-label="Close technician queue"
-                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 cursor-pointer"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 shrink-0 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
