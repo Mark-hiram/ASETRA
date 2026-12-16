@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -19,6 +19,7 @@ import {
   FileSpreadsheet,
   FileWarning,
   FolderTree,
+  Hand,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -53,7 +54,16 @@ import {
   resolvePostAuthShell,
 } from './lib/platformRouting';
 import { BackButton } from './components/BackButton';
+import { GestureConsentModal } from './components/GestureConsentModal';
 import { IctBackground, IctTerminalLoader } from './components/IctBackground';
+import {
+  DEFAULT_GESTURE_PREFS,
+  buildGestureMenuItems,
+  detectGestureCameraAvailability,
+  loadGesturePrefs,
+  saveGesturePrefs,
+} from './lib/gestureMenu';
+import type { GesturePrefs } from './lib/gestureMenu';
 import { SignInView } from './components/SignInView';
 import { GoodbyeView } from './components/GoodbyeView';
 import { RegisterOrgModal } from './components/RegisterOrgModal';
@@ -132,6 +142,11 @@ const FinancialReportsView = React.lazy(() =>
 const BillingView = React.lazy(() =>
   import('./components/BillingView').then((m) => ({
     default: m.BillingView,
+  }))
+);
+const GestureHologramMenu = React.lazy(() =>
+  import('./components/GestureHologramMenu').then((m) => ({
+    default: m.GestureHologramMenu,
   }))
 );
 
@@ -213,6 +228,12 @@ function WorkspaceShell({
     | { kind: 'switch_org'; orgId: number; orgName: string; totalQueued: number }
     | null
   >(null);
+
+  const [gestureMenuOpen, setGestureMenuOpen] = useState(false);
+  const [gestureModalMode, setGestureModalMode] = useState<'consent' | 'settings' | null>(null);
+  const [showGestureButton, setShowGestureButton] = useState(false);
+  const gestureUserKey = authUser?.uid || authUser?.email || null;
+  const [gesturePrefs, setGesturePrefs] = useState<GesturePrefs>(() => ({ ...DEFAULT_GESTURE_PREFS }));
 
   const isOrgSuspended =
     Boolean(activeOrg?.organisation.status === 'suspended') && !authUser?.isPlatformSuperAdmin;
@@ -400,6 +421,41 @@ function WorkspaceShell({
   }, [pendingLaunchAction, activeOrg, navigate]);
 
   useEffect(() => {
+    setGesturePrefs(loadGesturePrefs(gestureUserKey));
+  }, [gestureUserKey]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let active = true;
+    const refreshCameraAvailability = async () => {
+      const result = await detectGestureCameraAvailability({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        mediaDevices: typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined,
+      });
+      if (active) {
+        setShowGestureButton(result.showButton);
+      }
+    };
+    void refreshCameraAvailability();
+    const handleResize = () => {
+      void refreshCameraAvailability();
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      active = false;
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authUser || isOrgSuspended) {
+      setGestureMenuOpen(false);
+      setGestureModalMode(null);
+    }
+  }, [authUser, isOrgSuspended]);
+
+  useEffect(() => {
     if (!authUser) {
       setSidebarOpen(false);
       setShowNewOrgModal(false);
@@ -417,6 +473,36 @@ function WorkspaceShell({
       setRoute(pendingVerifyToken ? 'verify' : 'dashboard');
     }
   }, [authUser, pendingVerifyToken]);
+
+  const gestureMenuItems = useMemo(
+    () =>
+      buildGestureMenuItems(activeOrg?.role, Boolean(authUser?.isPlatformSuperAdmin)),
+    [activeOrg?.role, authUser?.isPlatformSuperAdmin]
+  );
+
+  const handleGestureButtonClick = useCallback(() => {
+    if (!gesturePrefs.consented) {
+      setGestureModalMode('consent');
+      return;
+    }
+    if (!gesturePrefs.enabled) {
+      setGestureModalMode('settings');
+      return;
+    }
+    setGestureMenuOpen(true);
+  }, [gesturePrefs.consented, gesturePrefs.enabled]);
+
+  const handleSaveGesturePrefs = useCallback(
+    (nextPrefs: GesturePrefs, launchAfterSave?: boolean) => {
+      saveGesturePrefs(gestureUserKey, nextPrefs);
+      setGesturePrefs(nextPrefs);
+      setGestureModalMode(null);
+      if (launchAfterSave && nextPrefs.consented && nextPrefs.enabled) {
+        setGestureMenuOpen(true);
+      }
+    },
+    [gestureUserKey]
+  );
 
   useEffect(() => {
     if (authUser && memberships.length > 0 && typeof sessionStorage !== 'undefined') {
@@ -1206,6 +1292,17 @@ function WorkspaceShell({
 
           <div className="relative z-10 flex items-center gap-1.5 sm:gap-3 shrink-0">
             <OfflineStatusChip onClick={() => navigate('offline_sync')} />
+            {!isOrgSuspended && showGestureButton && (
+              <button
+                type="button"
+                onClick={handleGestureButtonClick}
+                title="Open hands-free Gesture Hologram Menu"
+                className="min-h-[44px] lg:min-h-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#0F1E36] bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md whitespace-nowrap cursor-pointer shrink-0"
+              >
+                <Hand className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                <span>Gesture menu</span>
+              </button>
+            )}
             <PWAInstallButton compact />
 
             <span className="hidden xl:inline text-xs text-slate-500">
@@ -1651,6 +1748,35 @@ function WorkspaceShell({
           </div>
         </div>
       </ResponsiveModal>
+
+      <GestureConsentModal
+        open={gestureModalMode !== null}
+        mode={gestureModalMode ?? 'consent'}
+        prefs={gesturePrefs}
+        onClose={() => setGestureModalMode(null)}
+        onSavePrefs={handleSaveGesturePrefs}
+      />
+
+      {gestureMenuOpen && (
+        <Suspense fallback={null}>
+          <GestureHologramMenu
+            isOpen={gestureMenuOpen}
+            items={gestureMenuItems}
+            activeRoute={route}
+            smoothingAlpha={gesturePrefs.smoothingAlpha}
+            isAuthenticated={Boolean(firebaseUser && authUser && !isOrgSuspended)}
+            onSelectRoute={(nextRoute) => {
+              setGestureMenuOpen(false);
+              navigate(nextRoute);
+            }}
+            onOpenSettings={() => {
+              setGestureMenuOpen(false);
+              setGestureModalMode('settings');
+            }}
+            onClose={() => setGestureMenuOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
