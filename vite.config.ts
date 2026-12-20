@@ -86,7 +86,7 @@ export default defineConfig(() => {
             },
             {
               src: '/screenshot-mobile.png',
-              sizes: '390x844',
+              sizes: '750x1334',
               type: 'image/png',
               form_factor: 'narrow',
               label: 'ASETRA Mobile QR Verification & Field Sync',

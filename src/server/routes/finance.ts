@@ -42,6 +42,7 @@ import {
   requirePermission,
 } from '../../middleware/auth.ts';
 import type { AuthRequest } from '../../middleware/auth.ts';
+import { requirePlanFeature } from '../billing/subscriptions.ts';
 import {
   ACQUISITION_METHODS,
   CONTRACT_STATUSES,
@@ -303,6 +304,7 @@ export interface FinanceDatasetSnapshot {
 export interface FinanceRouterDeps {
   requireAuthMiddleware: typeof requireAuth;
   requireOrgContextMiddleware: typeof requireOrgContext;
+  requirePlanFeatureMiddleware: typeof requirePlanFeature;
   assertAssetInOrg: typeof assertAssetInOrg;
   assertSupplierInOrg: typeof assertSupplierInOrg;
   assertWorkOrderInOrg: typeof assertWorkOrderInOrg;
@@ -469,6 +471,7 @@ export interface FinanceRouterDeps {
 const defaultFinanceDeps: FinanceRouterDeps = {
   requireAuthMiddleware: requireAuth,
   requireOrgContextMiddleware: requireOrgContext,
+  requirePlanFeatureMiddleware: requirePlanFeature,
   assertAssetInOrg,
   assertSupplierInOrg,
   assertWorkOrderInOrg,
@@ -1271,6 +1274,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
   const deps: FinanceRouterDeps = { ...defaultFinanceDeps, ...overrides };
   const authGuard = deps.requireAuthMiddleware;
   const orgGuard = deps.requireOrgContextMiddleware;
+  const featureGuard = deps.requirePlanFeatureMiddleware;
   const router = Router();
 
   // 1. Financial Overview & Asset Valuations
@@ -1279,6 +1283,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:read'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       try {
         const org = req.orgContext!.organisation;
@@ -1462,6 +1467,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:read'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const assetId = Number(req.params.assetId);
       if (!Number.isInteger(assetId) || assetId <= 0) {
@@ -1498,6 +1504,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const assetId = Number(req.params.assetId);
       if (!Number.isInteger(assetId) || assetId <= 0) {
@@ -1587,6 +1594,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:approve'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const assetId = Number(req.params.assetId);
       if (!Number.isInteger(assetId) || assetId <= 0) {
@@ -1668,6 +1676,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:approve'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const assetId = Number(req.params.assetId);
       if (!Number.isInteger(assetId) || assetId <= 0) {
@@ -1727,6 +1736,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:read'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       try {
         const orgId = req.orgContext!.organisation.id;
@@ -1753,6 +1763,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const parsed = runDepreciationSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1875,6 +1886,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:read'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       try {
         const orgId = req.orgContext!.organisation.id;
@@ -1908,6 +1920,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const parsed = createTransactionSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1998,6 +2011,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:approve'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const txId = Number(req.params.id);
       if (!Number.isInteger(txId) || txId <= 0) {
@@ -2056,6 +2070,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:read'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       try {
         const orgId = req.orgContext!.organisation.id;
@@ -2084,6 +2099,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const parsed = createSupplierSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -2135,6 +2151,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const supplierId = Number(req.params.id);
       if (!Number.isInteger(supplierId) || supplierId <= 0) {
@@ -2193,6 +2210,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:read'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       try {
         const orgId = req.orgContext!.organisation.id;
@@ -2226,6 +2244,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const parsed = createWarrantySchema.safeParse(req.body);
       if (!parsed.success) {
@@ -2285,6 +2304,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const warrantyId = Number(req.params.id);
       if (!Number.isInteger(warrantyId) || warrantyId <= 0) {
@@ -2349,6 +2369,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const warrantyId = Number(req.params.id);
       if (!Number.isInteger(warrantyId) || warrantyId <= 0) {
@@ -2421,6 +2442,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const claimId = Number(req.params.id);
       if (!Number.isInteger(claimId) || claimId <= 0) {
@@ -2478,6 +2500,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:read'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       try {
         const orgId = req.orgContext!.organisation.id;
@@ -2508,6 +2531,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const parsed = createContractSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -2563,6 +2587,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const contractId = Number(req.params.id);
       if (!Number.isInteger(contractId) || contractId <= 0) {
@@ -2628,6 +2653,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:read'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       try {
         const orgId = req.orgContext!.organisation.id;
@@ -2657,6 +2683,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const parsed = createPolicySchema.safeParse(req.body);
       if (!parsed.success) {
@@ -2712,6 +2739,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:manage'),
+    featureGuard('financialReports'),
     async (req: AuthRequest, res: Response) => {
       const policyId = Number(req.params.id);
       if (!Number.isInteger(policyId) || policyId <= 0) {
@@ -2777,6 +2805,7 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('finance:read'),
+    featureGuard('assetIntelligence'),
     async (req: AuthRequest, res: Response) => {
       try {
         const org = req.orgContext!.organisation;
@@ -2838,6 +2867,8 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('reports:financial'),
+    featureGuard('financialReports'),
+    featureGuard('advancedReports'),
     async (req: AuthRequest, res: Response) => {
       try {
         const org = req.orgContext!.organisation;
@@ -2963,6 +2994,8 @@ export function createFinanceRouter(overrides: Partial<FinanceRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('reports:financial'),
+    featureGuard('financialReports'),
+    featureGuard('advancedReports'),
     async (req: AuthRequest, res: Response) => {
       const parsed = reportAuditSchema.safeParse(req.body);
       if (!parsed.success) {

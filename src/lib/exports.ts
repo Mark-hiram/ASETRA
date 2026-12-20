@@ -1,11 +1,18 @@
 
+import { ASSET_CONDITIONS, ASSET_STATUSES } from '../shared/asetra';
+import type { DashboardPayload } from '../types/client';
+
 export interface ExportColumn<T> {
   header: string;
   accessor: (row: T) => string | number | boolean | null | undefined;
 }
 
 function escapeCsvCell(val: unknown): string {
-  const str = val === null || val === undefined ? '' : String(val);
+  const raw = val === null || val === undefined ? '' : String(val);
+  const isFormulaRisk =
+    typeof val === 'string' &&
+    (/^[=+\t\r@]/.test(raw) || (/^-/.test(raw) && !Number.isFinite(Number(raw))));
+  const str = isFormulaRisk ? `'${raw}` : raw;
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -345,4 +352,476 @@ export async function exportToPdf<T>(
   });
 
   doc.save(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
+}
+
+export interface DashboardExportRow {
+  section: string;
+  metric: string;
+  value: string | number;
+  details: string;
+}
+
+export interface DashboardExportOptions {
+  organisationName: string;
+  currency: string;
+  generatedAt?: Date;
+}
+
+function formatExportMoney(amount: number, currency: string): string {
+  const code = currency || 'USD';
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: code,
+      maximumFractionDigits: 2,
+    }).format(amount);
+  } catch {
+    return `${code} ${amount.toFixed(2)}`;
+  }
+}
+
+export function makeExportFilename(
+  prefix: string,
+  organisationName: string,
+  ext: 'csv' | 'pdf',
+  dateStr?: string
+): string {
+  const slug = organisationName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  const stamp = (dateStr || new Date().toISOString().slice(0, 10)).replace(/[^0-9-]/g, '');
+  const parts = [prefix, slug, stamp].filter(Boolean);
+  return `${parts.join('-')}.${ext}`;
+}
+
+export function buildDashboardExportRows(
+  data: DashboardPayload,
+  options: DashboardExportOptions
+): DashboardExportRow[] {
+  const currency = options.currency || 'USD';
+  const generatedDate = (options.generatedAt ?? new Date()).toISOString().slice(0, 10);
+  const totalAssets = data.summary.totalAssets || 0;
+  const availabilityPct =
+    totalAssets > 0 ? Math.round((data.summary.activeAssets / totalAssets) * 100) : 0;
+
+  const statusLabels = new Map<string, string>(ASSET_STATUSES.map((s) => [s.value, s.label]));
+  const conditionLabels = new Map<string, string>(
+    ASSET_CONDITIONS.map((c) => [c.value, c.label])
+  );
+
+  const rows: DashboardExportRow[] = [
+    {
+      section: 'Report Metadata',
+      metric: 'Organisation',
+      value: options.organisationName,
+      details: `Currency: ${currency} | Generated: ${generatedDate}`,
+    },
+    {
+      section: 'Summary',
+      metric: 'Registered Assets',
+      value: data.summary.totalAssets,
+      details: `Across ${data.summary.categoriesCount} active categories`,
+    },
+    {
+      section: 'Summary',
+      metric: 'Active & In Use',
+      value: data.summary.activeAssets,
+      details:
+        totalAssets > 0
+          ? `${availabilityPct}% operational availability`
+          : 'No assets registered yet',
+    },
+    {
+      section: 'Summary',
+      metric: 'Maintenance / Attention',
+      value: data.summary.maintenanceOrAttention,
+      details: 'In maintenance, missing, poor, or damaged',
+    },
+    {
+      section: 'Summary',
+      metric: `Total Acquisition Value (${currency})`,
+      value: formatExportMoney(data.summary.totalValue, currency),
+      details: `Raw amount: ${Number(data.summary.totalValue || 0).toFixed(2)} ${currency}`,
+    },
+    {
+      section: 'Structure',
+      metric: 'Branches',
+      value: data.summary.branchesCount,
+      details: 'Configured locations',
+    },
+    {
+      section: 'Structure',
+      metric: 'Departments',
+      value: data.summary.departmentsCount,
+      details: 'Configured organisational units',
+    },
+    {
+      section: 'Structure',
+      metric: 'Asset Categories',
+      value: data.summary.categoriesCount,
+      details: 'Active classification groups',
+    },
+  ];
+
+  for (const [status, count] of Object.entries(data.statusBreakdown || {})) {
+    const pct = totalAssets > 0 ? Math.round((count / totalAssets) * 100) : 0;
+    rows.push({
+      section: 'Status Distribution',
+      metric: statusLabels.get(status) || status,
+      value: count,
+      details: `${pct}% of registered assets`,
+    });
+  }
+
+  for (const [condition, count] of Object.entries(data.conditionBreakdown || {})) {
+    const pct = totalAssets > 0 ? Math.round((count / totalAssets) * 100) : 0;
+    rows.push({
+      section: 'Condition Breakdown',
+      metric: conditionLabels.get(condition) || condition,
+      value: count,
+      details: `${pct}% of registered assets`,
+    });
+  }
+
+  for (const cat of data.categoryBreakdown || []) {
+    const pct = totalAssets > 0 ? Math.round((cat.count / totalAssets) * 100) : 0;
+    rows.push({
+      section: 'Assets by Category',
+      metric: `${cat.name} (${cat.code})`,
+      value: cat.count,
+      details: `${pct}% share | Value: ${formatExportMoney(cat.value, currency)}`,
+    });
+  }
+
+  if ((data.expiringWarranties || []).length === 0) {
+    rows.push({
+      section: 'Warranty Expiry Watchlist (90 Days)',
+      metric: 'No expiring warranties',
+      value: 0,
+      details: 'No assets expiring within the next 90 days',
+    });
+  } else {
+    for (const item of data.expiringWarranties) {
+      const statusText =
+        item.daysRemaining < 0
+          ? `Expired (${Math.abs(item.daysRemaining)}d ago)`
+          : `${item.daysRemaining}d left`;
+      rows.push({
+        section: 'Warranty Expiry Watchlist (90 Days)',
+        metric: `${item.assetCode} - ${item.name}`,
+        value: statusText,
+        details: `Expiry date: ${item.warrantyExpiryDate}`,
+      });
+    }
+  }
+
+  for (const ev of data.recentEvents || []) {
+    const eventDate = ev.createdAt ? ev.createdAt.slice(0, 10) : '';
+    rows.push({
+      section: 'Recent Asset Activity',
+      metric: `${ev.assetCode} - ${ev.assetName}`,
+      value: eventDate,
+      details: `${ev.summary} (by ${ev.actorName})`,
+    });
+  }
+
+  return rows;
+}
+
+export const DASHBOARD_EXPORT_COLUMNS: Array<ExportColumn<DashboardExportRow>> = [
+  { header: 'Section', accessor: (r) => r.section },
+  { header: 'Metric / Item', accessor: (r) => r.metric },
+  { header: 'Value', accessor: (r) => r.value },
+  { header: 'Details', accessor: (r) => r.details },
+];
+
+export function exportDashboardSummaryCsv(
+  data: DashboardPayload,
+  options: DashboardExportOptions
+): string {
+  const generatedAt = options.generatedAt ?? new Date();
+  const filename = makeExportFilename(
+    'asetra-dashboard-summary',
+    options.organisationName,
+    'csv',
+    generatedAt.toISOString().slice(0, 10)
+  );
+  const rows = buildDashboardExportRows(data, { ...options, generatedAt });
+  exportToCsv(filename, DASHBOARD_EXPORT_COLUMNS, rows);
+  return filename;
+}
+
+export async function exportDashboardSummaryPdf(
+  data: DashboardPayload,
+  options: DashboardExportOptions
+): Promise<string> {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+
+  const generatedAt = options.generatedAt ?? new Date();
+  const dateStamp = generatedAt.toISOString().slice(0, 10);
+  const currency = options.currency || 'USD';
+  const totalAssets = data.summary.totalAssets || 0;
+  const availabilityPct =
+    totalAssets > 0 ? Math.round((data.summary.activeAssets / totalAssets) * 100) : 0;
+  const statusLabels = new Map<string, string>(ASSET_STATUSES.map((s) => [s.value, s.label]));
+  const conditionLabels = new Map<string, string>(
+    ASSET_CONDITIONS.map((c) => [c.value, c.label])
+  );
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'pt',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 32;
+  const contentWidth = pageWidth - marginX * 2;
+
+  // Header banner
+  doc.setFillColor(15, 30, 54);
+  doc.rect(0, 0, pageWidth, 68, 'F');
+  doc.setFillColor(13, 148, 136);
+  doc.rect(0, 68, pageWidth, 3, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(15);
+  doc.setFont('helvetica', 'bold');
+  doc.text('ASETRA — Dashboard Summary Report', marginX, 29);
+
+  doc.setFontSize(9);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(203, 213, 225);
+  doc.text(
+    `${options.organisationName} · ${data.summary.branchesCount} branches · ${data.summary.departmentsCount} departments · ${data.summary.categoriesCount} categories`,
+    marginX,
+    46
+  );
+  doc.text(`Currency: ${currency} · Generated: ${dateStamp}`, marginX, 59);
+
+  // 4 KPI Summary Cards
+  const cardY = 88;
+  const cardGap = 10;
+  const cardWidth = (contentWidth - cardGap * 3) / 4;
+  const cardHeight = 58;
+  const kpis = [
+    {
+      label: 'REGISTERED ASSETS',
+      value: String(data.summary.totalAssets),
+      sub: `${data.summary.categoriesCount} active categories`,
+      color: [15, 30, 54] as [number, number, number],
+    },
+    {
+      label: 'ACTIVE & IN USE',
+      value: String(data.summary.activeAssets),
+      sub: totalAssets > 0 ? `${availabilityPct}% availability` : 'No assets yet',
+      color: [4, 120, 87] as [number, number, number],
+    },
+    {
+      label: 'NEEDS ATTENTION',
+      value: String(data.summary.maintenanceOrAttention),
+      sub: 'Maint. / missing / poor',
+      color: [180, 83, 9] as [number, number, number],
+    },
+    {
+      label: 'ACQUISITION VALUE',
+      value: formatExportMoney(data.summary.totalValue, currency),
+      sub: `Purchase cost (${currency})`,
+      color: [15, 30, 54] as [number, number, number],
+    },
+  ];
+
+  kpis.forEach((kpi, idx) => {
+    const x = marginX + idx * (cardWidth + cardGap);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(x, cardY, cardWidth, cardHeight, 4, 4, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(kpi.label, x + 8, cardY + 14);
+
+    doc.setFontSize(kpi.value.length > 12 ? 9.5 : 13);
+    doc.setTextColor(kpi.color[0], kpi.color[1], kpi.color[2]);
+    doc.text(kpi.value, x + 8, cardY + 34, { maxWidth: cardWidth - 16 });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(kpi.sub, x + 8, cardY + 49, { maxWidth: cardWidth - 16 });
+  });
+
+  let cursorY = cardY + cardHeight + 18;
+
+  const drawSectionHeading = (title: string, minRemaining = 90) => {
+    if (cursorY > pageHeight - minRemaining) {
+      doc.addPage();
+      cursorY = 40;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 30, 54);
+    doc.text(title, marginX, cursorY);
+    cursorY += 6;
+  };
+
+  const getLastTableEndY = (): number => {
+    const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    return (last?.finalY ?? cursorY) + 18;
+  };
+
+  const commonTableStyles = {
+    styles: {
+      fontSize: 8,
+      cellPadding: 4.5,
+      textColor: [30, 41, 59] as [number, number, number],
+      lineColor: [226, 232, 240] as [number, number, number],
+      lineWidth: 0.5,
+    },
+    headStyles: {
+      fillColor: [15, 30, 54] as [number, number, number],
+      textColor: [255, 255, 255] as [number, number, number],
+      fontStyle: 'bold' as const,
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252] as [number, number, number],
+    },
+    margin: { left: marginX, right: marginX, bottom: 38 },
+  };
+
+  // Status Distribution
+  const statusEntries = Object.entries(data.statusBreakdown || {});
+  if (statusEntries.length > 0) {
+    drawSectionHeading('Status Distribution');
+    autoTable(doc, {
+      ...commonTableStyles,
+      startY: cursorY,
+      head: [['Status', 'Asset Count', 'Share']],
+      body: statusEntries.map(([status, count]) => [
+        statusLabels.get(status) || status,
+        String(count),
+        totalAssets > 0 ? `${Math.round((count / totalAssets) * 100)}%` : '0%',
+      ]),
+      columnStyles: {
+        1: { halign: 'right' },
+        2: { halign: 'right' },
+      },
+    });
+    cursorY = getLastTableEndY();
+  }
+
+  // Condition Breakdown
+  const conditionEntries = Object.entries(data.conditionBreakdown || {});
+  if (conditionEntries.length > 0) {
+    drawSectionHeading('Condition Breakdown');
+    autoTable(doc, {
+      ...commonTableStyles,
+      startY: cursorY,
+      head: [['Condition', 'Asset Count', 'Share']],
+      body: conditionEntries.map(([condition, count]) => [
+        conditionLabels.get(condition) || condition,
+        String(count),
+        totalAssets > 0 ? `${Math.round((count / totalAssets) * 100)}%` : '0%',
+      ]),
+      columnStyles: {
+        1: { halign: 'right' },
+        2: { halign: 'right' },
+      },
+    });
+    cursorY = getLastTableEndY();
+  }
+
+  // Assets by Category
+  drawSectionHeading('Assets by Category');
+  autoTable(doc, {
+    ...commonTableStyles,
+    startY: cursorY,
+    head: [['Category', 'Code', 'Count', 'Share', `Value (${currency})`]],
+    body:
+      (data.categoryBreakdown || []).length > 0
+        ? data.categoryBreakdown.map((cat) => [
+            cat.name,
+            cat.code,
+            String(cat.count),
+            totalAssets > 0 ? `${Math.round((cat.count / totalAssets) * 100)}%` : '0%',
+            formatExportMoney(cat.value, currency),
+          ])
+        : [['No category data available', '—', '0', '0%', formatExportMoney(0, currency)]],
+    columnStyles: {
+      2: { halign: 'right' },
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+    },
+  });
+  cursorY = getLastTableEndY();
+
+  // Warranty Expiry Watchlist
+  drawSectionHeading('Warranty Expiry Watchlist (90 Days)');
+  autoTable(doc, {
+    ...commonTableStyles,
+    startY: cursorY,
+    head: [['Asset Code', 'Asset Name', 'Expiry Date', 'Status']],
+    body:
+      (data.expiringWarranties || []).length > 0
+        ? data.expiringWarranties.map((item) => [
+            item.assetCode,
+            item.name,
+            item.warrantyExpiryDate,
+            item.daysRemaining < 0
+              ? `Expired (${Math.abs(item.daysRemaining)}d ago)`
+              : `${item.daysRemaining}d left`,
+          ])
+        : [['—', 'No warranties expiring within 90 days', '—', 'OK']],
+  });
+  cursorY = getLastTableEndY();
+
+  // Recent Asset Activity
+  if ((data.recentEvents || []).length > 0) {
+    drawSectionHeading('Recent Asset Activity');
+    autoTable(doc, {
+      ...commonTableStyles,
+      startY: cursorY,
+      head: [['Date', 'Asset Code', 'Asset', 'Activity', 'Actor']],
+      body: data.recentEvents.map((ev) => [
+        ev.createdAt ? ev.createdAt.slice(0, 10) : '—',
+        ev.assetCode,
+        ev.assetName,
+        ev.summary,
+        ev.actorName,
+      ]),
+    });
+  }
+
+  // Stamp consistent page footers across all pages
+  const totalPages = doc.getNumberOfPages();
+  for (let page = 1; page <= totalPages; page += 1) {
+    doc.setPage(page);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `ASETRA · ${options.organisationName} · Generated ${dateStamp}`,
+      marginX,
+      pageHeight - 16
+    );
+    doc.text(`Page ${page} of ${totalPages}`, pageWidth - marginX, pageHeight - 16, {
+      align: 'right',
+    });
+  }
+
+  const filename = makeExportFilename(
+    'asetra-dashboard-summary',
+    options.organisationName,
+    'pdf',
+    dateStamp
+  );
+  doc.save(filename);
+  return filename;
 }

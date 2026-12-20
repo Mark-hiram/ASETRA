@@ -52,7 +52,10 @@ import {
   hasPermission,
   isSafeAssetPhotoValue,
 } from '../../shared/asetra.ts';
-import { enforceSubscriptionQuotaInTx } from '../billing/subscriptions.ts';
+import {
+  enforceSubscriptionQuotaInTx,
+  requirePlanFeature,
+} from '../billing/subscriptions.ts';
 
 const safePhotoUrlSchema = z
   .string()
@@ -181,6 +184,7 @@ export interface OfflineSyncResult {
 export interface OfflineRouterDeps {
   requireAuthMiddleware: typeof requireAuth;
   requireOrgContextMiddleware: typeof requireOrgContext;
+  requirePlanFeatureMiddleware: typeof requirePlanFeature;
   assertAssetInOrg: typeof assertAssetInOrg;
   assertBranchInOrg: typeof assertBranchInOrg;
   assertBuildingInOrg: typeof assertBuildingInOrg;
@@ -254,6 +258,7 @@ export interface OfflineRouterDeps {
 const defaultOfflineDeps: OfflineRouterDeps = {
   requireAuthMiddleware: requireAuth,
   requireOrgContextMiddleware: requireOrgContext,
+  requirePlanFeatureMiddleware: requirePlanFeature,
   assertAssetInOrg,
   assertBranchInOrg,
   assertBuildingInOrg,
@@ -1053,6 +1058,7 @@ export function createOfflineRouter(overrides: Partial<OfflineRouterDeps> = {}) 
   const deps: OfflineRouterDeps = { ...defaultOfflineDeps, ...overrides };
   const authGuard = deps.requireAuthMiddleware;
   const orgGuard = deps.requireOrgContextMiddleware;
+  const featureGuard = deps.requirePlanFeatureMiddleware;
   const router = Router();
 
   router.get(
@@ -1060,6 +1066,7 @@ export function createOfflineRouter(overrides: Partial<OfflineRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('assets:read'),
+    featureGuard('offlineSync'),
     async (req: AuthRequest, res: Response) => {
       try {
         const org = req.orgContext!.organisation;
@@ -1088,6 +1095,7 @@ export function createOfflineRouter(overrides: Partial<OfflineRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('org:read'),
+    featureGuard('offlineSync'),
     async (req: AuthRequest, res: Response) => {
       const parsed = syncBatchSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1189,6 +1197,7 @@ export function createOfflineRouter(overrides: Partial<OfflineRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('org:read'),
+    featureGuard('offlineSync'),
     async (req: AuthRequest, res: Response) => {
       const parsed = resolveConflictSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1224,6 +1233,7 @@ export function createOfflineRouter(overrides: Partial<OfflineRouterDeps> = {}) 
     authGuard,
     orgGuard,
     requirePermission('org:read'),
+    featureGuard('offlineSync'),
     async (req: AuthRequest, res: Response) => {
       try {
         const orgId = req.orgContext!.organisation.id;

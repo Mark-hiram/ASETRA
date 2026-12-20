@@ -36,6 +36,7 @@ import {
   requirePermission,
 } from '../../middleware/auth.ts';
 import type { AuthRequest } from '../../middleware/auth.ts';
+import { requirePlanFeature } from '../billing/subscriptions.ts';
 import {
   FAULT_SEVERITIES,
   FAULT_STATUSES,
@@ -303,6 +304,7 @@ function handleDomainError(res: Response, error: unknown, fallbackMessage: strin
 export interface MaintenanceRouterDeps {
   requireAuthMiddleware: typeof requireAuth;
   requireOrgContextMiddleware: typeof requireOrgContext;
+  requirePlanFeatureMiddleware: typeof requirePlanFeature;
   assertAssetInOrg: typeof assertAssetInOrg;
   assertCategoryInOrg: typeof assertCategoryInOrg;
   assertMembershipInOrg: typeof assertMembershipInOrg;
@@ -647,6 +649,7 @@ async function resolveAssetLocationLabel(organisationId: number, asset: typeof a
 export const defaultMaintenanceDeps: MaintenanceRouterDeps = {
   requireAuthMiddleware: requireAuth,
   requireOrgContextMiddleware: requireOrgContext,
+  requirePlanFeatureMiddleware: requirePlanFeature,
   assertAssetInOrg,
   assertCategoryInOrg,
   assertMembershipInOrg,
@@ -2124,6 +2127,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
   const deps: MaintenanceRouterDeps = { ...defaultMaintenanceDeps, ...overrides };
   const authGuard = deps.requireAuthMiddleware;
   const orgGuard = deps.requireOrgContextMiddleware;
+  const featureGuard = deps.requirePlanFeatureMiddleware;
   const router = Router();
 
   // ========================
@@ -3738,6 +3742,7 @@ export function createMaintenanceRouter(overrides: Partial<MaintenanceRouterDeps
     authGuard,
     orgGuard,
     requirePermission('reports:maintenance'),
+    featureGuard('advancedReports'),
     async (req: AuthRequest, res: Response) => {
       try {
         const orgId = req.orgContext!.organisation.id;

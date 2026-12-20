@@ -5,7 +5,10 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { apiRouter } from './src/server/routes/api.ts';
-import { runSubscriptionLifecycleJob } from './src/server/billing/subscriptions.ts';
+import {
+  backfillMissingOrganisationSubscriptions,
+  runSubscriptionLifecycleJob,
+} from './src/server/billing/subscriptions.ts';
 import { auditProductionRevocationStartup } from './src/server/routes/platform.ts';
 import { platformTelemetryMiddleware } from './src/server/platformTelemetry.ts';
 
@@ -93,6 +96,22 @@ async function startServer() {
   }
 
   await auditProductionRevocationStartup();
+
+  if (process.env.NODE_ENV !== 'test' && (process.env.SQL_HOST || process.env.DATABASE_URL)) {
+    try {
+      const backfill = await backfillMissingOrganisationSubscriptions();
+      if (backfill.createdCount > 0) {
+        console.log(
+          `Provisioned default subscriptions (${backfill.defaultPlanCode}/${backfill.defaultStatus}) for ${backfill.createdCount} organisation(s).`
+        );
+      }
+    } catch (err) {
+      console.warn(
+        'Startup subscription backfill skipped:',
+        (err as Error)?.message || err
+      );
+    }
+  }
 
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`ASETRA server listening on port ${port}`);

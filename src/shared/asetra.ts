@@ -1134,9 +1134,23 @@ export interface SubscriptionPlanFeatures {
   offlineSync: boolean;
   financialReports: boolean;
   assetIntelligence: boolean;
+  advancedReports: boolean;
+  apiAccess: boolean;
   customExports: boolean;
   prioritySupport: boolean;
 }
+
+export type PlanFeatureKey = keyof SubscriptionPlanFeatures;
+
+export const PLAN_FEATURE_LABELS: Record<PlanFeatureKey, string> = {
+  offlineSync: 'Offline Sync',
+  financialReports: 'Financial Management & Reports',
+  assetIntelligence: 'AI Asset Intelligence & Insights',
+  advancedReports: 'Advanced Reports',
+  apiAccess: 'API Access',
+  customExports: 'Custom Exports',
+  prioritySupport: 'Priority Support',
+};
 
 export interface SubscriptionPlanDefinition {
   code: SubscriptionPlan;
@@ -1174,6 +1188,8 @@ export const SUBSCRIPTION_PLAN_CATALOG: Record<SubscriptionPlan, SubscriptionPla
       offlineSync: true,
       financialReports: false,
       assetIntelligence: false,
+      advancedReports: false,
+      apiAccess: false,
       customExports: true,
       prioritySupport: false,
     },
@@ -1196,6 +1212,8 @@ export const SUBSCRIPTION_PLAN_CATALOG: Record<SubscriptionPlan, SubscriptionPla
       offlineSync: true,
       financialReports: true,
       assetIntelligence: true,
+      advancedReports: true,
+      apiAccess: false,
       customExports: true,
       prioritySupport: false,
     },
@@ -1218,6 +1236,8 @@ export const SUBSCRIPTION_PLAN_CATALOG: Record<SubscriptionPlan, SubscriptionPla
       offlineSync: true,
       financialReports: true,
       assetIntelligence: true,
+      advancedReports: true,
+      apiAccess: true,
       customExports: true,
       prioritySupport: true,
     },
@@ -1228,6 +1248,34 @@ export function getSubscriptionPlanDefinition(planCode?: string | null): Subscri
   if (planCode === 'professional') return SUBSCRIPTION_PLAN_CATALOG.professional;
   if (planCode === 'enterprise') return SUBSCRIPTION_PLAN_CATALOG.enterprise;
   return SUBSCRIPTION_PLAN_CATALOG.starter;
+}
+
+export function mergeSubscriptionPlanFeatures(
+  planCode?: string | null,
+  featuresJson?: string | null
+): SubscriptionPlanFeatures {
+  const defaults = getSubscriptionPlanDefinition(planCode).features;
+  if (!featuresJson) return { ...defaults };
+  try {
+    const parsed = JSON.parse(featuresJson);
+    if (!parsed || typeof parsed !== 'object') return { ...defaults };
+    const record = parsed as Partial<Record<PlanFeatureKey, unknown>>;
+    return {
+      offlineSync: typeof record.offlineSync === 'boolean' ? record.offlineSync : defaults.offlineSync,
+      financialReports:
+        typeof record.financialReports === 'boolean' ? record.financialReports : defaults.financialReports,
+      assetIntelligence:
+        typeof record.assetIntelligence === 'boolean' ? record.assetIntelligence : defaults.assetIntelligence,
+      advancedReports:
+        typeof record.advancedReports === 'boolean' ? record.advancedReports : defaults.advancedReports,
+      apiAccess: typeof record.apiAccess === 'boolean' ? record.apiAccess : defaults.apiAccess,
+      customExports: typeof record.customExports === 'boolean' ? record.customExports : defaults.customExports,
+      prioritySupport:
+        typeof record.prioritySupport === 'boolean' ? record.prioritySupport : defaults.prioritySupport,
+    };
+  } catch {
+    return { ...defaults };
+  }
 }
 
 export function estimateAttachmentBytes(value?: string | null): number {

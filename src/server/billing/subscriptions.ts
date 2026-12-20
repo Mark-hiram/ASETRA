@@ -1,3 +1,4 @@
+import type { NextFunction, RequestHandler, Response } from 'express';
 import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
@@ -26,23 +27,29 @@ import {
   recordBackgroundJob,
   recordPlatformAuditLog,
 } from '../../db/queries.ts';
+import type { AuthRequest } from '../../middleware/auth.ts';
 import {
+  PLAN_FEATURE_LABELS,
   SUBSCRIPTION_PLAN_CATALOG,
   estimateAttachmentBytes,
   formatStorageBytes,
   getSubscriptionPlanDefinition,
+  mergeSubscriptionPlanFeatures,
 } from '../../shared/asetra.ts';
 import type {
   BillingCycle,
   InvoiceStatus,
+  PlanFeatureKey,
   SubscriptionPlan,
+  SubscriptionPlanFeatures,
   SubscriptionStatus,
 } from '../../shared/asetra.ts';
 
 export type SubscriptionErrorCode =
   | 'SUBSCRIPTION_LIMIT_REACHED'
   | 'SUBSCRIPTION_WRITE_LOCKED'
-  | 'STORAGE_LIMIT_REACHED';
+  | 'STORAGE_LIMIT_REACHED'
+  | 'PLAN_FEATURE_NOT_INCLUDED';
 
 export class SubscriptionQuotaError extends TenantOwnershipError {
   code: SubscriptionErrorCode;
@@ -56,6 +63,47 @@ export class SubscriptionQuotaError extends TenantOwnershipError {
     this.name = 'SubscriptionQuotaError';
     this.code = code;
   }
+}
+
+export class SubscriptionFeatureError extends SubscriptionQuotaError {
+  feature: PlanFeatureKey;
+  planCode: SubscriptionPlan;
+
+  constructor(
+    feature: PlanFeatureKey,
+    planCode: SubscriptionPlan,
+    planName: string
+  ) {
+    const label = PLAN_FEATURE_LABELS[feature];
+    super(
+      'PLAN_FEATURE_NOT_INCLUDED',
+      `Not included in your plan: ${label} is not available on the ${planName} plan. Upgrade your subscription to access this feature.`,
+      { feature, planCode, planName }
+    );
+    this.name = 'SubscriptionFeatureError';
+    this.feature = feature;
+    this.planCode = planCode;
+  }
+}
+
+export function isValidSubscriptionPlanCode(
+  value?: string | null
+): value is SubscriptionPlan {
+  return value === 'starter' || value === 'professional' || value === 'enterprise';
+}
+
+export function getDefaultExistingOrgPlanCode(): SubscriptionPlan {
+  const configured = (process.env.DEFAULT_EXISTING_ORG_PLAN || '').trim().toLowerCase();
+  if (isValidSubscriptionPlanCode(configured)) return configured;
+  return 'professional';
+}
+
+export function getDefaultExistingOrgSubscriptionStatus(): 'trial' | 'active' {
+  const configured = (process.env.DEFAULT_EXISTING_ORG_SUBSCRIPTION_STATUS || '')
+    .trim()
+    .toLowerCase();
+  if (configured === 'trial' || configured === 'active') return configured;
+  return 'active';
 }
 
 export interface EffectiveSubscriptionLimits {
@@ -190,15 +238,18 @@ export async function ensureOrganisationSubscription(
     .where(eq(organisations.id, organisationId))
     .limit(1);
 
-  const planCode = getSubscriptionPlanDefinition(
-    options.planCode ?? org?.subscriptionPlan
-  ).code;
+  const requestedPlan = options.planCode;
+  const planCode = isValidSubscriptionPlanCode(requestedPlan)
+    ? requestedPlan
+    : isValidSubscriptionPlanCode(org?.subscriptionPlan)
+      ? org.subscriptionPlan
+      : getDefaultExistingOrgPlanCode();
   const planDef = getSubscriptionPlanDefinition(planCode);
   const now = new Date();
   const isSuspendedOrg = org?.status === 'suspended';
   const status: SubscriptionStatus = isSuspendedOrg
     ? 'suspended'
-    : options.initialStatus ?? 'active';
+    : options.initialStatus ?? getDefaultExistingOrgSubscriptionStatus();
 
   const trialDays = options.trialDays ?? planDef.trialDays;
   const trialEndsAt =
@@ -235,6 +286,214 @@ export async function ensureOrganisationSubscription(
     .limit(1);
   return fallback;
 }
+
+export interface BackfillMissingSubscriptionsResult {
+  checkedCount: number;
+  createdCount: number;
+  skippedCount: number;
+  defaultPlanCode: SubscriptionPlan;
+  defaultStatus: 'trial' | 'active';
+  createdOrganisationIds: number[];
+}
+
+export async function backfillMissingOrganisationSubscriptions(
+  options: {
+    defaultPlanCode?: SubscriptionPlan;
+    defaultStatus?: 'trial' | 'active';
+    overrideOrgPlan?: boolean;
+    executor?: DbExecutor;
+  } = {}
+): Promise<BackfillMissingSubscriptionsResult> {
+  const executor = options.executor ?? db;
+  const defaultPlanCode =
+    options.defaultPlanCode && isValidSubscriptionPlanCode(options.defaultPlanCode)
+      ? options.defaultPlanCode
+      : getDefaultExistingOrgPlanCode();
+  const defaultStatus =
+    options.defaultStatus === 'trial' || options.defaultStatus === 'active'
+      ? options.defaultStatus
+      : getDefaultExistingOrgSubscriptionStatus();
+
+  await ensureSubscriptionPlansSeeded(executor);
+
+  const allOrgs = await executor
+    .select({
+      id: organisations.id,
+      name: organisations.name,
+      status: organisations.status,
+      subscriptionPlan: organisations.subscriptionPlan,
+      maxUsersLimit: organisations.maxUsersLimit,
+      maxAssetsLimit: organisations.maxAssetsLimit,
+      existingSubId: organisationSubscriptions.id,
+    })
+    .from(organisations)
+    .leftJoin(
+      organisationSubscriptions,
+      eq(organisationSubscriptions.organisationId, organisations.id)
+    )
+    .orderBy(organisations.id);
+
+  const missingOrgs = allOrgs.filter((row) => row.existingSubId === null);
+  const createdOrganisationIds: number[] = [];
+
+  for (const org of missingOrgs) {
+    const planCode: SubscriptionPlan =
+      !options.overrideOrgPlan && isValidSubscriptionPlanCode(org.subscriptionPlan)
+        ? org.subscriptionPlan
+        : defaultPlanCode;
+    const planDef = getSubscriptionPlanDefinition(planCode);
+    const now = new Date();
+    const initialStatus: SubscriptionStatus =
+      org.status === 'suspended' ? 'suspended' : defaultStatus;
+    const trialEndsAt =
+      initialStatus === 'trial'
+        ? new Date(now.getTime() + planDef.trialDays * 24 * 60 * 60 * 1000)
+        : null;
+    const currentPeriodEnd =
+      initialStatus === 'trial' && trialEndsAt
+        ? trialEndsAt
+        : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+    // Strictly insert-only: never alters existing organisation_subscriptions or organisations rows.
+    const [inserted] = await executor
+      .insert(organisationSubscriptions)
+      .values({
+        organisationId: org.id,
+        planCode,
+        status: initialStatus,
+        billingCycle: 'monthly',
+        trialEndsAt,
+        currentPeriodStart: now,
+        currentPeriodEnd,
+        customMaxUsers: org.maxUsersLimit ?? null,
+        customMaxAssets: org.maxAssetsLimit ?? null,
+      })
+      .onConflictDoNothing({ target: organisationSubscriptions.organisationId })
+      .returning();
+
+    if (inserted) {
+      createdOrganisationIds.push(org.id);
+      await recordSubscriptionHistoryEntry(
+        {
+          organisationId: org.id,
+          eventType: 'subscription_backfilled',
+          newPlanCode: inserted.planCode,
+          newStatus: inserted.status,
+          reason: `Default subscription (${inserted.planCode}/${inserted.status}) provisioned for organisation without a subscription record.`,
+          actorEmail: 'system@asetra.local',
+          metadata: { defaultPlanCode, defaultStatus },
+        },
+        executor
+      );
+    }
+  }
+
+  return {
+    checkedCount: allOrgs.length,
+    createdCount: createdOrganisationIds.length,
+    skippedCount: allOrgs.length - createdOrganisationIds.length,
+    defaultPlanCode,
+    defaultStatus,
+    createdOrganisationIds,
+  };
+}
+
+export interface ResolvedOrganisationPlanFeatures {
+  planCode: SubscriptionPlan;
+  planName: string;
+  features: SubscriptionPlanFeatures;
+}
+
+export type PlanFeatureResolver = (
+  organisationId: number,
+  fallbackPlanCode?: string | null
+) => Promise<ResolvedOrganisationPlanFeatures>;
+
+export async function resolveOrganisationPlanFeatures(
+  organisationId: number,
+  fallbackPlanCode?: string | null,
+  executor: DbExecutor = db
+): Promise<ResolvedOrganisationPlanFeatures> {
+  const [sub] = await executor
+    .select({
+      planCode: organisationSubscriptions.planCode,
+    })
+    .from(organisationSubscriptions)
+    .where(eq(organisationSubscriptions.organisationId, organisationId))
+    .limit(1);
+
+  let effectivePlanCode = sub?.planCode ?? null;
+  if (!effectivePlanCode && isValidSubscriptionPlanCode(fallbackPlanCode)) {
+    effectivePlanCode = fallbackPlanCode;
+  }
+  if (!effectivePlanCode) {
+    const [org] = await executor
+      .select({ subscriptionPlan: organisations.subscriptionPlan })
+      .from(organisations)
+      .where(eq(organisations.id, organisationId))
+      .limit(1);
+    effectivePlanCode = isValidSubscriptionPlanCode(org?.subscriptionPlan)
+      ? org.subscriptionPlan
+      : getDefaultExistingOrgPlanCode();
+  }
+
+  const [planRow] = await executor
+    .select({
+      code: subscriptionPlans.code,
+      name: subscriptionPlans.name,
+      featuresJson: subscriptionPlans.featuresJson,
+    })
+    .from(subscriptionPlans)
+    .where(eq(subscriptionPlans.code, effectivePlanCode))
+    .limit(1);
+
+  const def = getSubscriptionPlanDefinition(effectivePlanCode);
+  return {
+    planCode: def.code,
+    planName: planRow?.name || def.label,
+    features: mergeSubscriptionPlanFeatures(def.code, planRow?.featuresJson),
+  };
+}
+
+export function createRequirePlanFeature(
+  resolver: PlanFeatureResolver = (orgId, fallbackPlanCode) =>
+    resolveOrganisationPlanFeatures(orgId, fallbackPlanCode)
+): (feature: PlanFeatureKey) => RequestHandler {
+  return (feature: PlanFeatureKey): RequestHandler => {
+    return async (req: AuthRequest, res: Response, next: NextFunction) => {
+      const org = req.orgContext?.organisation;
+      if (!org) {
+        res.status(403).json({ error: 'Organisation context is required.' });
+        return;
+      }
+
+      try {
+        const resolved = await resolver(org.id, org.subscriptionPlan);
+        if (!resolved.features[feature]) {
+          const err = new SubscriptionFeatureError(
+            feature,
+            resolved.planCode,
+            resolved.planName
+          );
+          res.status(403).json({
+            error: err.message,
+            code: err.code,
+            feature: err.feature,
+            planCode: err.planCode,
+            planName: resolved.planName,
+          });
+          return;
+        }
+        next();
+      } catch (error) {
+        console.error(`Failed to verify plan feature (${feature}):`, error);
+        res.status(500).json({ error: 'Failed to verify organisation plan entitlements.' });
+      }
+    };
+  };
+}
+
+export const requirePlanFeature = createRequirePlanFeature();
 
 export async function calculateOrganisationStorageBytes(
   organisationId: number,
@@ -548,7 +807,12 @@ export async function enforceSubscriptionQuotaInTx(
   }
 
   const plans = await ensureSubscriptionPlansSeeded(tx);
+  const defaultPlanCode = isValidSubscriptionPlanCode(org.subscriptionPlan)
+    ? org.subscriptionPlan
+    : getDefaultExistingOrgPlanCode();
   const sub = await ensureOrganisationSubscription(check.organisationId, {
+    planCode: defaultPlanCode,
+    initialStatus: getDefaultExistingOrgSubscriptionStatus(),
     executor: tx,
     forUpdate: true,
   });
@@ -889,12 +1153,7 @@ export async function getOrganisationBillingSummary(organisationId: number) {
     subscription: state,
     plans: plans.map((p) => {
       const def = getSubscriptionPlanDefinition(p.code);
-      let features = def.features;
-      try {
-        features = { ...def.features, ...JSON.parse(p.featuresJson || '{}') };
-      } catch {
-        features = def.features;
-      }
+      const features = mergeSubscriptionPlanFeatures(p.code, p.featuresJson);
       return {
         id: p.id,
         code: p.code as SubscriptionPlan,
@@ -1967,6 +2226,7 @@ export async function getPlatformBillingOverview() {
         maxAssets: p.maxAssets,
         maxBranches: p.maxBranches,
         maxStorageBytes: p.maxStorageBytes,
+        features: mergeSubscriptionPlanFeatures(p.code, p.featuresJson),
       };
     }),
     tenants: tenantRows,
