@@ -29,6 +29,7 @@ import {
   resolvePlatformShortcut,
 } from '../lib/platformShortcuts';
 import { BackButton } from './BackButton';
+import { HeaderCircuitBand } from './DashboardMotionPrimitives';
 import { IctBackground } from './IctBackground';
 import { MobileBottomNav, ResponsiveModal } from './MobilePrimitives';
 import type {
@@ -1202,15 +1203,22 @@ export const PlatformAdminView: React.FC<Props> = ({
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2">
-            <div>
+          <div
+            className={`relative overflow-hidden rounded-lg flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2 ${
+              section === 'overview'
+                ? 'px-4 py-3 sm:px-5 sm:py-4 bg-[#0C182B]/70 border border-slate-800/80'
+                : ''
+            }`}
+          >
+            {section === 'overview' && <HeaderCircuitBand />}
+            <div className="relative z-10">
               <h1 className="text-xl font-bold text-white font-display tracking-tight">
                 {meta.title}
               </h1>
               <p className="text-xs text-slate-300 mt-1">{meta.subtitle}</p>
             </div>
             {overview && (
-              <div className="text-[11px] font-mono text-slate-300 tabular-nums">
+              <div className="relative z-10 text-[11px] font-mono text-slate-300 tabular-nums">
                 Snapshot {formatDateTime(overview.health.serverTimestamp)}
               </div>
             )}

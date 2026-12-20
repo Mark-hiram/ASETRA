@@ -66,6 +66,157 @@
   }
 }
 
+/* Dashboard restrained animations (transform & opacity only) */
+@keyframes asetra-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes asetra-pulse-dot {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+@keyframes asetra-heartbeat {
+  0%, 100% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  14% {
+    opacity: 1;
+    transform: scale(1.32);
+  }
+  28% {
+    opacity: 0.75;
+    transform: scale(1);
+  }
+  42% {
+    opacity: 1;
+    transform: scale(1.22);
+  }
+  70% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+}
+
+@keyframes asetra-limit-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.52;
+  }
+}
+
+@keyframes asetra-flash-teal {
+  0% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes asetra-circuit-pulse {
+  0% {
+    transform: translateX(-35%);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.55;
+  }
+  85% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translateX(135%);
+    opacity: 0;
+  }
+}
+
+.asetra-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(148, 163, 184, 0.16) 50%,
+    transparent 100%
+  );
+  animation: asetra-shimmer 1.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.asetra-shimmer-dark::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(45, 212, 191, 0.08) 50%,
+    transparent 100%
+  );
+  animation: asetra-shimmer 1.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.asetra-pulse-dot {
+  animation: asetra-pulse-dot 1.9s ease-in-out infinite;
+}
+
+.asetra-heartbeat-dot {
+  animation: asetra-heartbeat 2.4s ease-in-out infinite;
+}
+
+.asetra-limit-pulse-twice {
+  animation: asetra-limit-pulse 0.85s ease-in-out 2;
+}
+
+.asetra-flash-overlay {
+  animation: asetra-flash-teal 0.75s ease-out forwards;
+}
+
+.asetra-circuit-beam {
+  animation: asetra-circuit-pulse 6.5s ease-in-out infinite;
+}
+
+.asetra-motion-paused,
+.asetra-motion-paused::after,
+[data-motion-paused='true'] .asetra-shimmer::after,
+[data-motion-paused='true'] .asetra-shimmer-dark::after,
+[data-motion-paused='true'] .asetra-pulse-dot,
+[data-motion-paused='true'] .asetra-heartbeat-dot,
+[data-motion-paused='true'] .asetra-circuit-beam {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .asetra-shimmer::after,
+  .asetra-shimmer-dark::after,
+  .asetra-pulse-dot,
+  .asetra-heartbeat-dot,
+  .asetra-limit-pulse-twice,
+  .asetra-flash-overlay,
+  .asetra-circuit-beam {
+    animation: none !important;
+  }
+}
+
 @media print {
   .no-print {
     display: none !important;

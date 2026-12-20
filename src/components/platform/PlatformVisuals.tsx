@@ -1,5 +1,12 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, XCircle } from 'lucide-react';
+import {
+  isUrgentStatusLabel,
+  useDashboardReducedMotion,
+  useIsMobileViewport,
+} from '../../lib/dashboardMotion';
+import { LiveStatusDot } from '../DashboardMotionPrimitives';
 import type { PlatformGrowthPoint } from '../../types/client';
 
 export function formatDateTime(iso: string | null | undefined): string {
@@ -38,7 +45,9 @@ export const StatusLabel: React.FC<{
   tone: Tone;
   label: string;
   icon?: 'ok' | 'warn' | 'bad' | 'info';
-}> = ({ tone, label, icon }) => {
+  pulseDot?: boolean;
+  heartbeat?: boolean;
+}> = ({ tone, label, icon, pulseDot, heartbeat }) => {
   const styles: Record<Tone, string> = {
     teal: 'bg-teal-500/10 text-teal-300 border-teal-500/30',
     cyan: 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30',
@@ -48,14 +57,32 @@ export const StatusLabel: React.FC<{
     slate: 'bg-slate-700/40 text-slate-300 border-slate-600/50',
   };
 
+  const showPulse = Boolean(pulseDot) || isUrgentStatusLabel(label);
+  const dotTone: 'emerald' | 'teal' | 'amber' | 'rose' =
+    tone === 'rose'
+      ? 'rose'
+      : tone === 'amber'
+      ? 'amber'
+      : tone === 'teal' || tone === 'cyan'
+      ? 'teal'
+      : 'emerald';
+
   return (
     <span
       className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap ${styles[tone]}`}
     >
-      {icon === 'ok' && <CheckCircle2 className="w-3 h-3 shrink-0" />}
-      {icon === 'warn' && <AlertTriangle className="w-3 h-3 shrink-0" />}
-      {icon === 'bad' && <XCircle className="w-3 h-3 shrink-0" />}
-      {icon === 'info' && <Info className="w-3 h-3 shrink-0" />}
+      {heartbeat ? (
+        <LiveStatusDot tone={dotTone} mode="heartbeat" />
+      ) : showPulse ? (
+        <LiveStatusDot tone={dotTone} mode="pulse" />
+      ) : (
+        <>
+          {icon === 'ok' && <CheckCircle2 className="w-3 h-3 shrink-0" />}
+          {icon === 'warn' && <AlertTriangle className="w-3 h-3 shrink-0" />}
+          {icon === 'bad' && <XCircle className="w-3 h-3 shrink-0" />}
+          {icon === 'info' && <Info className="w-3 h-3 shrink-0" />}
+        </>
+      )}
       <span>{label}</span>
     </span>
   );
@@ -66,7 +93,9 @@ export const QuotaMeter: React.FC<{
   used: number;
   limit: number | null;
 }> = ({ label, used, limit }) => {
+  const prefersReducedMotion = useDashboardReducedMotion();
   const ratio = limit && limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  const isNearOrOver = limit != null && ratio >= 80;
   const barTone =
     limit == null
       ? 'bg-teal-400'
@@ -75,6 +104,8 @@ export const QuotaMeter: React.FC<{
       : ratio >= 80
       ? 'bg-amber-400'
       : 'bg-teal-400';
+
+  const targetScale = limit != null ? Math.max(ratio, used > 0 ? 4 : 0) / 100 : 1;
 
   return (
     <div>
@@ -86,9 +117,22 @@ export const QuotaMeter: React.FC<{
         </span>
       </div>
       <div className="h-1.5 w-full rounded bg-[#060D1A] border border-slate-800 overflow-hidden">
-        <div
-          className={`h-full transition-all duration-300 ${barTone}`}
-          style={{ width: limit != null ? `${Math.max(ratio, used > 0 ? 4 : 0)}%` : '100%', opacity: limit == null ? 0.3 : 1 }}
+        <motion.div
+          className={`h-full w-full origin-left ${barTone} ${
+            isNearOrOver && !prefersReducedMotion ? 'asetra-limit-pulse-twice' : ''
+          }`}
+          initial={
+            prefersReducedMotion
+              ? { scaleX: targetScale, opacity: limit == null ? 0.3 : 1 }
+              : { scaleX: 0, opacity: limit == null ? 0.3 : 1 }
+          }
+          whileInView={{ scaleX: targetScale, opacity: limit == null ? 0.3 : 1 }}
+          viewport={{ once: true, amount: 0.25 }}
+          transition={
+            prefersReducedMotion
+              ? { duration: 0 }
+              : { duration: 0.65, ease: [0.22, 1, 0.36, 1] }
+          }
         />
       </div>
     </div>
@@ -96,6 +140,8 @@ export const QuotaMeter: React.FC<{
 };
 
 export const PlatformGrowthChart: React.FC<{ data: PlatformGrowthPoint[] }> = ({ data }) => {
+  const prefersReducedMotion = useDashboardReducedMotion();
+  const isMobile = useIsMobileViewport();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const points = data.length > 0 ? data : [];
   const maxVal = Math.max(
@@ -190,9 +236,49 @@ export const PlatformGrowthChart: React.FC<{ data: PlatformGrowthPoint[] }> = ({
             );
           })}
 
-          <path d={toPath('assets')} fill="none" stroke="#94A3B8" strokeWidth="1.75" strokeDasharray="4 3" />
-          <path d={toPath('users')} fill="none" stroke="#22D3EE" strokeWidth="2" />
-          <path d={toPath('organisations')} fill="none" stroke="#14B8A6" strokeWidth="2.25" />
+          <motion.path
+            d={toPath('assets')}
+            fill="none"
+            stroke="#94A3B8"
+            strokeWidth="1.75"
+            strokeDasharray="4 3"
+            initial={prefersReducedMotion ? { opacity: 1 } : { pathLength: 0, opacity: 0.4 }}
+            whileInView={{ pathLength: 1, opacity: 1 }}
+            viewport={{ once: true, amount: 0.25 }}
+            transition={
+              prefersReducedMotion
+                ? { duration: 0 }
+                : { duration: isMobile ? 0.5 : 0.85, delay: 0.12, ease: [0.22, 1, 0.36, 1] }
+            }
+          />
+          <motion.path
+            d={toPath('users')}
+            fill="none"
+            stroke="#22D3EE"
+            strokeWidth="2"
+            initial={prefersReducedMotion ? { pathLength: 1, opacity: 1 } : { pathLength: 0, opacity: 0.5 }}
+            whileInView={{ pathLength: 1, opacity: 1 }}
+            viewport={{ once: true, amount: 0.25 }}
+            transition={
+              prefersReducedMotion
+                ? { duration: 0 }
+                : { duration: isMobile ? 0.5 : 0.85, delay: 0.06, ease: [0.22, 1, 0.36, 1] }
+            }
+          />
+          <motion.path
+            d={toPath('organisations')}
+            fill="none"
+            stroke="#14B8A6"
+            strokeWidth="2.25"
+            initial={prefersReducedMotion ? { pathLength: 1, opacity: 1 } : { pathLength: 0, opacity: 0.5 }}
+            whileInView={{ pathLength: 1, opacity: 1 }}
+            viewport={{ once: true, amount: 0.25 }}
+            transition={
+              prefersReducedMotion
+                ? { duration: 0 }
+                : { duration: isMobile ? 0.5 : 0.85, ease: [0.22, 1, 0.36, 1] }
+            }
+          />
 
           {points.map((p, idx) => {
             const x = xFor(idx);
@@ -243,6 +329,8 @@ export const PlanDistributionVisual: React.FC<{
   planBreakdown: Record<string, number>;
   totalOrganisations: number;
 }> = ({ planBreakdown, totalOrganisations }) => {
+  const prefersReducedMotion = useDashboardReducedMotion();
+  const isMobile = useIsMobileViewport();
   const tiers = [
     { key: 'starter', label: 'Starter', color: 'bg-slate-400', stroke: '#94A3B8' },
     { key: 'professional', label: 'Professional', color: 'bg-teal-400', stroke: '#14B8A6' },
@@ -254,15 +342,27 @@ export const PlanDistributionVisual: React.FC<{
   return (
     <div className="space-y-4">
       <div className="h-3 w-full rounded bg-[#060D1A] border border-slate-800 overflow-hidden flex">
-        {tiers.map((t) => {
+        {tiers.map((t, idx) => {
           const cnt = planBreakdown[t.key] || 0;
           const pct = (cnt / denom) * 100;
           if (pct <= 0) return null;
           return (
-            <div
+            <motion.div
               key={t.key}
-              className={`${t.color} h-full transition-all duration-300`}
+              className={`${t.color} h-full origin-left hover:opacity-90 transition-opacity duration-150`}
               style={{ width: `${pct}%` }}
+              initial={prefersReducedMotion ? { scaleX: 1 } : { scaleX: 0 }}
+              whileInView={{ scaleX: 1 }}
+              viewport={{ once: true, amount: 0.25 }}
+              transition={
+                prefersReducedMotion
+                  ? { duration: 0 }
+                  : {
+                      duration: isMobile ? 0.35 : 0.55,
+                      delay: idx * 0.08,
+                      ease: [0.22, 1, 0.36, 1],
+                    }
+              }
               title={`${t.label}: ${cnt}`}
             />
           );

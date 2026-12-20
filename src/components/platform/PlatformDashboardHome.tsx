@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -26,6 +26,11 @@ import {
   Users,
 } from 'lucide-react';
 import { SUBSCRIPTION_PLANS } from '../../shared/asetra';
+import {
+  computeRowChangeIds,
+  useDashboardFirstEntrance,
+  useDashboardReducedMotion,
+} from '../../lib/dashboardMotion';
 import type {
   PlatformAuditLogRecord,
   PlatformCommandSection,
@@ -34,8 +39,20 @@ import type {
   PlatformSupportInspectionPayload,
   PlatformSupportSessionRecord,
 } from '../../types/client';
+import {
+  AnimatedListRow,
+  AnimatedNumber,
+  AnimatedProgressBar,
+  DashboardEntranceCard,
+  DashboardEntranceSection,
+  SkeletonShimmer,
+} from '../DashboardMotionPrimitives';
 import { MobileRecordCard, ResponsiveModal } from '../MobilePrimitives';
 import { StatusLabel, formatDateTime } from './PlatformVisuals';
+
+const LazyAnimatedPlanDonut = React.lazy(() =>
+  import('../DashboardMotionCharts').then((m) => ({ default: m.AnimatedPlanDonut }))
+);
 
 export interface PlatformDashboardHomeProps {
   overview: PlatformOverviewPayload | null;
@@ -98,10 +115,7 @@ function SectionSkeleton({ rows = 3 }: { rows?: number }) {
   return (
     <div className="p-5 space-y-3" aria-busy="true" aria-label="Loading section">
       {Array.from({ length: rows }).map((_, i) => (
-        <div
-          key={i}
-          className="h-9 rounded bg-[#081221] border border-slate-800/80 animate-pulse motion-reduce:animate-none"
-        />
+        <SkeletonShimmer key={i} dark className="h-9 w-full border border-slate-800/80" />
       ))}
     </div>
   );
@@ -174,6 +188,42 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
   const [planModalOrg, setPlanModalOrg] = useState<PlatformOrganisationSummary | null>(null);
   const [nextPlanValue, setNextPlanValue] = useState<string>('starter');
   const [updatingPlan, setUpdatingPlan] = useState(false);
+
+  const prefersReducedMotion = useDashboardReducedMotion();
+  const shouldAnimateEntrance = useDashboardFirstEntrance(
+    'platform-dashboard',
+    Boolean(overview)
+  );
+
+  // Track previous org row fingerprints to briefly highlight added/changed rows on refetch.
+  const prevOrgMapRef = useRef<Map<string | number, string>>(new Map());
+  const [changedOrgIds, setChangedOrgIds] = useState<Set<string | number>>(() => new Set());
+
+  useEffect(() => {
+    const nextRows = organisations.map((row) => ({
+      id: row.organisation.id,
+      fingerprint: `${row.organisation.name}|${row.organisation.subscriptionPlan}|${
+        row.organisation.status || 'active'
+      }|${row.membersCount}|${row.assetsCount}|${row.lastActivityAt ?? ''}`,
+    }));
+
+    const changedIds = computeRowChangeIds(prevOrgMapRef.current, nextRows);
+    const nextMap = new Map<string | number, string>();
+    for (const row of nextRows) {
+      nextMap.set(row.id, row.fingerprint);
+    }
+    prevOrgMapRef.current = nextMap;
+
+    if (changedIds.size === 0 || prefersReducedMotion) {
+      return;
+    }
+
+    setChangedOrgIds(changedIds);
+    const timer = window.setTimeout(() => {
+      setChangedOrgIds(new Set());
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [organisations, prefersReducedMotion]);
 
   const handleSort = (key: OrgSortKey) => {
     setPage(1);
@@ -373,7 +423,12 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
       )}
 
       {/* 1. Summary Cards */}
-      <section aria-labelledby="platform-summary-heading" className="space-y-3">
+      <DashboardEntranceSection
+        index={0}
+        enabled={shouldAnimateEntrance}
+        ariaLabelledBy="platform-summary-heading"
+        className="space-y-3"
+      >
         <div className="flex items-center justify-between">
           <h2 id="platform-summary-heading" className="text-sm font-semibold text-white font-display">
             Platform Summary
@@ -390,37 +445,62 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
             <SectionErrorBox message={overviewError} onRetry={onRetryCore} />
           </div>
         ) : loadingOverview && !overview ? (
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-3.5">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-3.5" aria-busy="true" aria-label="Loading summary metrics">
             {Array.from({ length: 5 }).map((_, i) => (
               <div
                 key={i}
-                className="h-28 bg-[#0C182B] border border-slate-800 rounded-lg p-4 animate-pulse motion-reduce:animate-none"
-              />
+                className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <SkeletonShimmer dark className="h-3.5 w-24" />
+                  <SkeletonShimmer dark className="h-4 w-4 rounded-sm" />
+                </div>
+                <SkeletonShimmer dark className="h-7 w-16" />
+                <SkeletonShimmer dark className="h-3 w-28" />
+              </div>
             ))}
           </div>
         ) : overview ? (
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-3.5">
-            <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4">
+            <DashboardEntranceCard
+              index={0}
+              enabled={shouldAnimateEntrance}
+              dark
+              className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4"
+            >
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span>Total Organisations</span>
                 <Building2 className="w-4 h-4 text-amber-400 shrink-0" />
               </div>
               <div className="mt-2 text-xl sm:text-2xl font-bold font-mono tabular-nums text-white">
-                {overview.stats.totalOrganisations.toLocaleString()}
+                <AnimatedNumber
+                  value={overview.stats.totalOrganisations}
+                  counterKey="platform:total-orgs"
+                  loading={loadingOverview}
+                />
               </div>
               <div className="mt-1 text-xs text-slate-300 font-mono tabular-nums">
                 {overview.stats.onboardingOrganisations} onboarding
               </div>
-            </div>
+            </DashboardEntranceCard>
 
-            <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4">
+            <DashboardEntranceCard
+              index={1}
+              enabled={shouldAnimateEntrance}
+              dark
+              className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4"
+            >
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span>Active vs Suspended</span>
                 <Activity className="w-4 h-4 text-teal-400 shrink-0" />
               </div>
               <div className="mt-2 flex items-baseline gap-2 font-mono tabular-nums">
                 <span className="text-xl sm:text-2xl font-bold text-emerald-300">
-                  {overview.stats.activeOrganisations}
+                  <AnimatedNumber
+                    value={overview.stats.activeOrganisations}
+                    counterKey="platform:active-orgs"
+                    loading={loadingOverview}
+                  />
                 </span>
                 <span className="text-slate-400 text-sm">/</span>
                 <span
@@ -428,57 +508,92 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                     overview.stats.suspendedOrganisations > 0 ? 'text-rose-300' : 'text-slate-200'
                   }`}
                 >
-                  {overview.stats.suspendedOrganisations}
+                  <AnimatedNumber
+                    value={overview.stats.suspendedOrganisations}
+                    counterKey="platform:suspended-orgs"
+                    loading={loadingOverview}
+                    flashTone={overview.stats.suspendedOrganisations > 0 ? 'amber' : 'teal'}
+                  />
                 </span>
               </div>
               <div className="mt-1 text-xs text-slate-300">Active / Suspended orgs</div>
-            </div>
+            </DashboardEntranceCard>
 
-            <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4">
+            <DashboardEntranceCard
+              index={2}
+              enabled={shouldAnimateEntrance}
+              dark
+              className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4"
+            >
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span>Total Users</span>
                 <Users className="w-4 h-4 text-teal-400 shrink-0" />
               </div>
               <div className="mt-2 text-xl sm:text-2xl font-bold font-mono tabular-nums text-white">
-                {overview.stats.totalUsers.toLocaleString()}
+                <AnimatedNumber
+                  value={overview.stats.totalUsers}
+                  counterKey="platform:total-users"
+                  loading={loadingOverview}
+                />
               </div>
               <div className="mt-1 text-xs text-slate-300">Registered accounts</div>
-            </div>
+            </DashboardEntranceCard>
 
-            <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4">
+            <DashboardEntranceCard
+              index={3}
+              enabled={shouldAnimateEntrance}
+              dark
+              className="bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4"
+            >
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span>Total Assets</span>
                 <Package className="w-4 h-4 text-teal-400 shrink-0" />
               </div>
               <div className="mt-2 text-xl sm:text-2xl font-bold font-mono tabular-nums text-white">
-                {overview.stats.totalAssets.toLocaleString()}
+                <AnimatedNumber
+                  value={overview.stats.totalAssets}
+                  counterKey="platform:total-assets"
+                  loading={loadingOverview}
+                />
               </div>
               <div className="mt-1 text-xs text-slate-300 font-mono tabular-nums">
                 {overview.stats.totalWorkOrders.toLocaleString()} work orders
               </div>
-            </div>
+            </DashboardEntranceCard>
 
-            <div className="col-span-2 lg:col-span-1 bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4">
+            <DashboardEntranceCard
+              index={4}
+              enabled={shouldAnimateEntrance}
+              dark
+              className="col-span-2 lg:col-span-1 bg-[#0C182B] border border-slate-800 rounded-lg p-3.5 sm:p-4"
+            >
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span>Added This Month</span>
                 <CalendarPlus className="w-4 h-4 text-amber-400 shrink-0" />
               </div>
               <div className="mt-2 text-xl sm:text-2xl font-bold font-mono tabular-nums text-amber-300">
-                {(overview.stats.assetsAddedThisMonth ?? 0).toLocaleString()}
+                <AnimatedNumber
+                  value={overview.stats.assetsAddedThisMonth ?? 0}
+                  counterKey="platform:assets-this-month"
+                  loading={loadingOverview}
+                  flashTone="amber"
+                />
               </div>
               <div className="mt-1 text-xs text-slate-300">New assets (UTC month)</div>
-            </div>
+            </DashboardEntranceCard>
           </div>
         ) : (
           <div className="bg-[#0C182B] border border-slate-800 rounded-lg p-6 text-center text-xs text-slate-300">
             No platform summary telemetry returned.
           </div>
         )}
-      </section>
+      </DashboardEntranceSection>
 
       {/* 2. Organisations Table */}
-      <section
-        aria-labelledby="platform-orgs-heading"
+      <DashboardEntranceSection
+        index={1}
+        enabled={shouldAnimateEntrance}
+        ariaLabelledBy="platform-orgs-heading"
         className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-slate-800 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
@@ -524,13 +639,19 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
           <>
             {/* Mobile stacked card directory (< md) */}
             <div className="md:hidden divide-y divide-slate-800/80">
-              {pagedOrgs.map((row) => {
+              {pagedOrgs.map((row, idx) => {
                 const org = row.organisation;
                 const isSuspended = org.status === 'suspended';
                 return (
-                  <MobileRecordCard
+                  <AnimatedListRow
                     key={org.id}
-                    dark
+                    index={idx}
+                    enabled={shouldAnimateEntrance}
+                    page={safePage}
+                    flashing={changedOrgIds.has(org.id)}
+                  >
+                    <MobileRecordCard
+                      dark
                     code={`${org.slug}${org.country ? ` · ${org.country}` : ''}`}
                     title={org.name}
                     subtitle={
@@ -596,7 +717,8 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                         </button>
                       </>
                     }
-                  />
+                    />
+                  </AnimatedListRow>
                 );
               })}
             </div>
@@ -670,11 +792,19 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
-                  {pagedOrgs.map((row) => {
+                  {pagedOrgs.map((row, idx) => {
                     const org = row.organisation;
                     const isSuspended = org.status === 'suspended';
                     return (
-                      <tr key={org.id} className="hover:bg-[#102038]/55 transition-colors motion-reduce:transition-none">
+                      <AnimatedListRow
+                        key={org.id}
+                        as="tr"
+                        index={idx}
+                        enabled={shouldAnimateEntrance}
+                        page={safePage}
+                        flashing={changedOrgIds.has(org.id)}
+                        className="hover:bg-[#102038]/55 transition-colors motion-reduce:transition-none"
+                      >
                         <td className="px-4 py-3">
                           <div className="font-semibold text-white">{org.name}</div>
                           <div className="text-[11px] font-mono text-slate-300 mt-0.5">
@@ -731,7 +861,7 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                             Change Plan
                           </button>
                         </td>
-                      </tr>
+                      </AnimatedListRow>
                     );
                   })}
                 </tbody>
@@ -778,13 +908,15 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
             )}
           </>
         )}
-      </section>
+      </DashboardEntranceSection>
 
       {/* 3. Subscription & Usage + 4. System Health */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Subscription & Usage */}
-        <section
-          aria-labelledby="platform-sub-usage-heading"
+        <DashboardEntranceSection
+          index={2}
+          enabled={shouldAnimateEntrance}
+          ariaLabelledBy="platform-sub-usage-heading"
           className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden flex flex-col"
         >
           <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
@@ -815,16 +947,42 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                   return (
                     <div
                       key={plan.value}
-                      className="bg-[#081221] border border-slate-800 rounded-md p-3"
+                      className="bg-[#081221] border border-slate-800 rounded-md p-3 transition-transform duration-150 ease-out hover:-translate-y-0.5 hover:border-teal-500/40"
                     >
                       <div className="text-xs font-medium text-slate-300">{plan.label}</div>
                       <div className="mt-1 text-xl font-bold font-mono tabular-nums text-white">
-                        {cnt}
+                        <AnimatedNumber
+                          value={cnt}
+                          counterKey={`platform:plan:${plan.value}`}
+                          loading={loadingOverview || loadingOrganisations}
+                        />
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">{plan.assetLimit}</div>
                     </div>
                   );
                 })}
+              </div>
+
+              <div className="bg-[#081221] border border-slate-800 rounded-md p-3.5">
+                <Suspense
+                  fallback={
+                    <div className="flex items-center gap-4">
+                      <SkeletonShimmer dark className="w-24 h-24 rounded-full shrink-0" />
+                      <div className="flex-1 space-y-2">
+                        <SkeletonShimmer dark className="h-4 w-full" />
+                        <SkeletonShimmer dark className="h-4 w-full" />
+                        <SkeletonShimmer dark className="h-4 w-full" />
+                      </div>
+                    </div>
+                  }
+                >
+                  <LazyAnimatedPlanDonut
+                    planBreakdown={planCounts}
+                    totalOrganisations={
+                      overview?.stats.totalOrganisations ?? organisations.length
+                    }
+                  />
+                </Suspense>
               </div>
 
               <div className="space-y-2.5">
@@ -847,7 +1005,7 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                     {nearLimitOrganisations.map(({ row, warnings }) => (
                       <div
                         key={row.organisation.id}
-                        className="bg-[#081221] border border-slate-800 rounded-md p-3 space-y-1.5"
+                        className="bg-[#081221] border border-slate-800 rounded-md p-3 space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-semibold text-white">
@@ -857,16 +1015,25 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                             {row.organisation.subscriptionPlan}
                           </span>
                         </div>
-                        <div className="flex flex-wrap gap-3 text-[11px] font-mono tabular-nums text-slate-200">
+                        <div className="space-y-1.5 text-[11px] font-mono tabular-nums text-slate-200">
                           {warnings.map((w) => (
-                            <span key={w.resource}>
-                              {w.resource}:{' '}
-                              <strong className={w.pct >= 95 ? 'text-rose-300' : 'text-amber-300'}>
-                                {w.used}/{w.limit} ({w.pct}%)
-                              </strong>
-                            </span>
+                            <div key={w.resource} className="space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span>{w.resource}</span>
+                                <strong className={w.pct >= 95 ? 'text-rose-300' : 'text-amber-300'}>
+                                  {w.used}/{w.limit} ({w.pct}%)
+                                </strong>
+                              </div>
+                              <AnimatedProgressBar
+                                pct={w.pct}
+                                tone={w.pct >= 95 ? 'rose' : 'amber'}
+                                limitAlert={w.pct >= 80}
+                                heightClass="h-1.5"
+                                trackClass="bg-slate-800"
+                              />
+                            </div>
                           ))}
-                          <span className="text-slate-400">Storage: Not configured</span>
+                          <div className="text-slate-400">Storage: Not configured</div>
                         </div>
                       </div>
                     ))}
@@ -875,11 +1042,13 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
               </div>
             </div>
           )}
-        </section>
+        </DashboardEntranceSection>
 
         {/* System Health */}
-        <section
-          aria-labelledby="platform-health-heading"
+        <DashboardEntranceSection
+          index={3}
+          enabled={shouldAnimateEntrance}
+          ariaLabelledBy="platform-health-heading"
           className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden flex flex-col"
         >
           <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
@@ -920,6 +1089,8 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                         : 'Operational'
                     }
                     icon="ok"
+                    heartbeat={!(overview.apiTelemetry && overview.apiTelemetry.status5xx > 0)}
+                    pulseDot={Boolean(overview.apiTelemetry && overview.apiTelemetry.status5xx > 0)}
                   />
                   {overview.apiTelemetry && (
                     <div className="text-[11px] text-slate-300 mt-1">
@@ -942,6 +1113,8 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                       overview.health.databaseStatus === 'healthy' ? 'Healthy' : 'Degraded'
                     }
                     icon={overview.health.databaseStatus === 'healthy' ? 'ok' : 'bad'}
+                    heartbeat={overview.health.databaseStatus === 'healthy'}
+                    pulseDot={overview.health.databaseStatus !== 'healthy'}
                   />
                   <div className="text-[11px] text-slate-300 mt-1">
                     Latency {overview.health.databaseLatencyMs} ms
@@ -967,6 +1140,8 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                         }
                         label={`${latestJob.jobType} (${latestJob.status})`}
                         icon={latestJob.status === 'failed' ? 'bad' : 'ok'}
+                        heartbeat={latestJob.status !== 'failed' && latestJob.status !== 'warning'}
+                        pulseDot={latestJob.status === 'failed' || latestJob.status === 'warning'}
                       />
                       <div className="text-[11px] font-mono text-slate-300 mt-1">
                         {formatDateTime(latestJob.createdAt)}
@@ -1012,6 +1187,7 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                         : 'Disabled'
                     }
                     icon={overview.health.firebaseTokenRevocationChecked ? 'ok' : 'warn'}
+                    heartbeat={Boolean(overview.health.firebaseTokenRevocationChecked)}
                   />
                 </div>
               </div>
@@ -1021,14 +1197,16 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
               System health data unavailable.
             </div>
           )}
-        </section>
+        </DashboardEntranceSection>
       </div>
 
       {/* 5. Recent Platform Audit Log + 6. Support Access & 7. Ownership/Recovery */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Recent Platform Audit Log (Last 20 entries) */}
-        <section
-          aria-labelledby="platform-recent-audit-heading"
+        <DashboardEntranceSection
+          index={4}
+          enabled={shouldAnimateEntrance}
+          ariaLabelledBy="platform-recent-audit-heading"
           className="lg:col-span-2 bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden"
         >
           <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
@@ -1057,9 +1235,11 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-slate-800/80 max-h-[420px] overflow-y-auto">
-              {recentAuditLogs.slice(0, 20).map((entry) => (
-                <div
+              {recentAuditLogs.slice(0, 20).map((entry, idx) => (
+                <AnimatedListRow
                   key={entry.id}
+                  index={idx}
+                  enabled={shouldAnimateEntrance}
                   className="px-5 py-3 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 text-xs hover:bg-[#102038]/40"
                 >
                   <div className="min-w-0 space-y-0.5">
@@ -1078,17 +1258,19 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                   <div className="text-[11px] font-mono text-slate-300 whitespace-nowrap shrink-0">
                     {formatDateTime(entry.createdAt)}
                   </div>
-                </div>
+                </AnimatedListRow>
               ))}
             </div>
           )}
-        </section>
+        </DashboardEntranceSection>
 
         {/* Right Column: 6. Support Access + 7. Ownership and Recovery */}
         <div className="space-y-5">
           {/* Support Access */}
-          <section
-            aria-labelledby="platform-support-access-heading"
+          <DashboardEntranceSection
+            index={5}
+            enabled={shouldAnimateEntrance}
+            ariaLabelledBy="platform-support-access-heading"
             className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden"
           >
             <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
@@ -1159,11 +1341,13 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                 })}
               </div>
             )}
-          </section>
+          </DashboardEntranceSection>
 
           {/* Ownership and Recovery */}
-          <section
-            aria-labelledby="platform-recovery-heading"
+          <DashboardEntranceSection
+            index={6}
+            enabled={shouldAnimateEntrance}
+            ariaLabelledBy="platform-recovery-heading"
             className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden"
           >
             <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
@@ -1233,7 +1417,7 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
                 Recovery configuration status unavailable.
               </div>
             )}
-          </section>
+          </DashboardEntranceSection>
         </div>
       </div>
 
