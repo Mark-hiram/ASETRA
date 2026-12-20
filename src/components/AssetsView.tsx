@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ClipboardCheck, Download, Edit3, ExternalLink, Printer, QrCode, Search, UserCheck, X } from 'lucide-react';
+import { AlertTriangle, ClipboardCheck, Download, Edit3, ExternalLink, Printer, QrCode, ScanBarcode, Search, UserCheck, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { ASSET_CONDITIONS, ASSET_STATUSES, hasPermission } from '../shared/asetra';
+import { useBarcodeScanner } from '../lib/useBarcodeScanner';
+import { ASSET_CONDITIONS, ASSET_STATUSES, extractQrVerifyToken, hasPermission } from '../shared/asetra';
 import { BackButton } from './BackButton';
 import { MobileFilterSheet, MobileRecordCard } from './MobilePrimitives';
 import { PhotoCaptureField, PhotoEvidencePreview } from './PhotoCaptureField';
@@ -94,6 +95,9 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
     useState<AssetAccountabilityHistoryPayload | null>(null);
   const [qrPayload, setQrPayload] = useState<QrPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [scannerGunEnabled, setScannerGunEnabled] = useState(true);
+  const [searchInputEl, setSearchInputEl] = useState<HTMLInputElement | null>(null);
+  const [scanStatusNotice, setScanStatusNotice] = useState<string | null>(null);
 
   const orgId = activeOrg?.organisation.id;
   const currency = activeOrg?.organisation.currency || 'USD';
@@ -211,6 +215,47 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
     }
   }, [selectedAssetIdExternal, openAssetDetail, onClearExternalSelection]);
 
+  const handleHardwareScan = useCallback(
+    async (rawCode: string) => {
+      if (!orgId) return;
+      const cleaned = extractQrVerifyToken(rawCode) || rawCode.trim();
+      if (!cleaned) return;
+      setSearch(cleaned);
+      setScanStatusNotice(`Scanned: ${cleaned}`);
+      try {
+        const token = await getToken();
+        const params = new URLSearchParams({ search: cleaned });
+        const res = await apiRequest<{ assets: AssetListRow[] }>(
+          `/api/assets?${params.toString()}`,
+          { token, organisationId: orgId }
+        );
+        setRows(res.assets);
+        const lower = cleaned.toLowerCase();
+        const exact = res.assets.find(
+          (row) =>
+            row.asset.assetCode.toLowerCase() === lower ||
+            row.asset.qrToken.toLowerCase() === lower ||
+            (row.asset.serialNumber && row.asset.serialNumber.toLowerCase() === lower)
+        );
+        if (exact) {
+          setScanStatusNotice(`Matched ${exact.asset.assetCode} — opening record`);
+          openAssetDetail(exact.asset.id);
+        } else if (res.assets.length === 0) {
+          setScanStatusNotice(`No asset matched "${cleaned}"`);
+        }
+      } catch {
+        setScanStatusNotice(`Unable to look up "${cleaned}"`);
+      }
+    },
+    [orgId, getToken, openAssetDetail]
+  );
+
+  const { lastScan, scanCount } = useBarcodeScanner({
+    enabled: scannerGunEnabled && !showFormModal,
+    onScan: handleHardwareScan,
+    allowInInputElement: searchInputEl,
+  });
+
   const handleDownloadQr = () => {
     if (!qrPayload) return;
     const link = document.createElement('a');
@@ -248,6 +293,7 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
         <div className="flex-1 relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
+            ref={setSearchInputEl}
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -255,6 +301,30 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
             className="w-full min-h-[44px] sm:min-h-0 pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
           />
         </div>
+
+        <button
+          type="button"
+          onClick={() => setScannerGunEnabled((v) => !v)}
+          title={
+            lastScan
+              ? `Last scan #${scanCount}: ${lastScan}`
+              : 'Toggle continuous hardware barcode scanner input'
+          }
+          className={`min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border rounded-md whitespace-nowrap cursor-pointer ${
+            scannerGunEnabled
+              ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+              : 'bg-slate-50 border-slate-300 text-slate-600'
+          }`}
+        >
+          <ScanBarcode className="w-3.5 h-3.5" />
+          <span>{scannerGunEnabled ? 'Scanner Gun' : 'Scanner Off'}</span>
+        </button>
+
+        {scanStatusNotice && (
+          <span className="text-[11px] font-mono text-emerald-700 truncate max-w-[220px]">
+            {scanStatusNotice}
+          </span>
+        )}
 
         <MobileFilterSheet
           activeFilterCount={[categoryFilter, branchFilter, statusFilter].filter(Boolean).length}

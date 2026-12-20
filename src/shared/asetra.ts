@@ -1114,12 +1114,42 @@ export const BILLING_CYCLES = [
 export type BillingCycle = (typeof BILLING_CYCLES)[number]['value'];
 
 export const INVOICE_STATUSES = [
-  { value: 'pending', label: 'Pending' },
-  { value: 'recorded_paid', label: 'Recorded Paid (Manual)' },
+  { value: 'pending', label: 'Unpaid / Pending' },
+  { value: 'recorded_paid', label: 'Paid (Manual)' },
   { value: 'void', label: 'Void' },
 ] as const;
 
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number]['value'];
+
+export const ALLOWED_INVOICE_CURRENCIES = [
+  'USD',
+  'KES',
+  'EUR',
+  'GBP',
+  'UGX',
+  'TZS',
+  'ZAR',
+  'NGN',
+  'CAD',
+  'AUD',
+] as const;
+
+export type InvoiceCurrency = (typeof ALLOWED_INVOICE_CURRENCIES)[number];
+
+export const INVOICE_PAYMENT_METHODS = [
+  { value: 'bank_transfer', label: 'Bank Transfer' },
+  { value: 'mpesa', label: 'M-Pesa' },
+  { value: 'cash', label: 'Cash' },
+  { value: 'other', label: 'Other' },
+] as const;
+
+export type InvoicePaymentMethod = (typeof INVOICE_PAYMENT_METHODS)[number]['value'];
+
+export function getPaymentMethodLabel(method?: string | null): string {
+  return (
+    INVOICE_PAYMENT_METHODS.find((m) => m.value === method)?.label ?? 'Bank Transfer'
+  );
+}
 
 export const UPGRADE_REQUEST_STATUSES = [
   { value: 'pending', label: 'Pending Review' },

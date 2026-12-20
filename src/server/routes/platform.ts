@@ -26,6 +26,7 @@ import {
   faultReports,
   financialTransactions,
   insurancePolicies,
+  invoiceRevisions,
   maintenanceSchedules,
   notifications,
   offlineSyncOperations,
@@ -73,20 +74,30 @@ import {
   SUBSCRIPTION_STATUSES,
   getTodayIsoDate,
 } from '../../shared/asetra.ts';
+import {
+  ALLOWED_INVOICE_CURRENCIES,
+  INVOICE_PAYMENT_METHODS,
+} from '../../shared/asetra.ts';
 import type {
   BillingCycle,
+  InvoiceCurrency,
+  InvoicePaymentMethod,
   InvoiceStatus,
   SubscriptionPlan,
   SubscriptionStatus,
 } from '../../shared/asetra.ts';
 import {
+  InvoiceEditError,
   createManualSubscriptionInvoice,
+  editManualSubscriptionInvoice,
   ensureOrganisationSubscription,
+  getInvoiceRevisions,
   getPlatformBillingOverview,
   resolvePlatformUpgradeRequest,
   runSubscriptionLifecycleJob,
   updateManualSubscriptionInvoiceStatus,
   updatePlatformOrganisationSubscription,
+  voidManualSubscriptionInvoice,
 } from '../billing/subscriptions.ts';
 import { getPlatformTelemetrySnapshot } from '../platformTelemetry.ts';
 import type { ApiTelemetrySnapshot } from '../platformTelemetry.ts';
@@ -97,6 +108,10 @@ const planValues = SUBSCRIPTION_PLANS.map((p) => p.value) as [string, ...string[
 const subStatusValues = SUBSCRIPTION_STATUSES.map((s) => s.value) as [string, ...string[]];
 const billingCycleValues = BILLING_CYCLES.map((b) => b.value) as [string, ...string[]];
 const invoiceStatusValues = INVOICE_STATUSES.map((i) => i.value) as [string, ...string[]];
+const invoiceCurrencyValues = [...ALLOWED_INVOICE_CURRENCIES] as [string, ...string[]];
+const paymentMethodValues = INVOICE_PAYMENT_METHODS.map((m) => m.value) as [string, ...string[]];
+const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
+const decimalAmountRegex = /^\d+(?:\.\d{1,2})?$/;
 const PLATFORM_REAUTH_MAX_AGE_SECONDS = 15 * 60;
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
@@ -259,28 +274,125 @@ const resolveUpgradeRequestSchema = z
   })
   .strict();
 
+function parseDecimalAmountToCents(raw: string): number {
+  const [whole, frac = ''] = raw.trim().split('.');
+  return Number(whole) * 100 + Number(frac.padEnd(2, '0'));
+}
+
 const createManualInvoiceSchema = z
   .object({
     organisationId: z.number().int().positive(),
     planCode: z.enum(planValues),
     billingCycle: z.enum(billingCycleValues).default('monthly'),
-    amountCents: z.number().int().min(0).max(1000000000).optional(),
-    periodStart: z.string().trim().min(4).max(30),
-    periodEnd: z.string().trim().min(4).max(30),
+    amountCents: z.number().int().min(1, 'Amount must be positive').max(1000000000).optional(),
+    amount: z
+      .string()
+      .trim()
+      .regex(decimalAmountRegex, 'Amount must be a positive number with at most 2 decimals')
+      .optional(),
+    currency: z.enum(invoiceCurrencyValues).default('USD'),
+    periodStart: z.string().trim().regex(isoDateRegex, 'Period start must be YYYY-MM-DD'),
+    periodEnd: z.string().trim().regex(isoDateRegex, 'Period end must be YYYY-MM-DD'),
+    dueDate: z
+      .union([z.literal(''), z.string().trim().regex(isoDateRegex, 'Due date must be YYYY-MM-DD')])
+      .optional(),
     status: z.enum(invoiceStatusValues).default('pending'),
+    paymentMethod: z.enum(paymentMethodValues).default('bank_transfer'),
     paymentMethodNote: z.string().trim().max(240).optional(),
+    paymentReference: z.string().trim().max(160).optional(),
     notes: z.string().trim().max(500).optional(),
-    issuedDate: z.string().trim().max(30).optional(),
-    paidDate: z.string().trim().max(30).optional(),
+    issuedDate: z
+      .union([z.literal(''), z.string().trim().regex(isoDateRegex, 'Issued date must be YYYY-MM-DD')])
+      .optional(),
+    paidDate: z
+      .union([z.literal(''), z.string().trim().regex(isoDateRegex, 'Payment date must be YYYY-MM-DD')])
+      .optional(),
+    replacesInvoiceId: z.number().int().positive().nullable().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.periodEnd <= data.periodStart) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['periodEnd'],
+        message: 'Billing period end must be after period start.',
+      });
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (data.paidDate && data.paidDate > today) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['paidDate'],
+        message: 'Payment date cannot be in the future.',
+      });
+    }
+    if (data.amount !== undefined && parseDecimalAmountToCents(data.amount) <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['amount'],
+        message: 'Amount must be greater than zero.',
+      });
+    }
+  });
 
-const updateManualInvoiceStatusSchema = z
+const editManualInvoiceSchema = z
   .object({
-    status: z.enum(invoiceStatusValues),
-    paidDate: z.string().trim().max(30).optional(),
+    planCode: z.enum(planValues).optional(),
+    billingCycle: z.enum(billingCycleValues).optional(),
+    amountCents: z.number().int().min(1, 'Amount must be positive').max(1000000000).optional(),
+    amount: z
+      .string()
+      .trim()
+      .regex(decimalAmountRegex, 'Amount must be a positive number with at most 2 decimals')
+      .optional(),
+    currency: z.enum(invoiceCurrencyValues).optional(),
+    periodStart: z.string().trim().regex(isoDateRegex, 'Period start must be YYYY-MM-DD').optional(),
+    periodEnd: z.string().trim().regex(isoDateRegex, 'Period end must be YYYY-MM-DD').optional(),
+    dueDate: z
+      .union([z.literal(''), z.string().trim().regex(isoDateRegex, 'Due date must be YYYY-MM-DD')])
+      .optional(),
+    status: z.enum(invoiceStatusValues).optional(),
+    paymentMethod: z.enum(paymentMethodValues).optional(),
+    paymentMethodNote: z.string().trim().max(240).optional(),
+    paymentReference: z.string().trim().max(160).optional(),
+    paidDate: z
+      .union([z.literal(''), z.string().trim().regex(isoDateRegex, 'Payment date must be YYYY-MM-DD')])
+      .optional(),
     notes: z.string().trim().max(500).optional(),
-    reason: z.string().trim().min(5, 'Audit justification (min 5 chars) is required').max(300),
+    voidReason: z.string().trim().max(300).optional(),
+    expectedVersion: z.number().int().positive().optional(),
+    reason: z.string().trim().min(5, 'Written reason (min 5 chars) is required').max(500),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.periodStart && data.periodEnd && data.periodEnd <= data.periodStart) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['periodEnd'],
+        message: 'Billing period end must be after period start.',
+      });
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (data.paidDate && data.paidDate > today) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['paidDate'],
+        message: 'Payment date cannot be in the future.',
+      });
+    }
+    if (data.amount !== undefined && parseDecimalAmountToCents(data.amount) <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['amount'],
+        message: 'Amount must be greater than zero.',
+      });
+    }
+  });
+
+const voidManualInvoiceSchema = z
+  .object({
+    reason: z.string().trim().min(5, 'Written void reason (min 5 chars) is required').max(500),
+    expectedVersion: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -727,6 +839,9 @@ export interface PlatformRouterDeps {
   updatePlatformOrganisationSubscription: typeof updatePlatformOrganisationSubscription;
   resolvePlatformUpgradeRequest: typeof resolvePlatformUpgradeRequest;
   createManualSubscriptionInvoice: typeof createManualSubscriptionInvoice;
+  editManualSubscriptionInvoice: typeof editManualSubscriptionInvoice;
+  voidManualSubscriptionInvoice: typeof voidManualSubscriptionInvoice;
+  getInvoiceRevisions: typeof getInvoiceRevisions;
   updateManualSubscriptionInvoiceStatus: typeof updateManualSubscriptionInvoiceStatus;
   runSubscriptionLifecycleJob: typeof runSubscriptionLifecycleJob;
 }
@@ -971,6 +1086,7 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       await tx.delete(notifications).where(eq(notifications.organisationId, org.id));
       await tx.delete(backgroundJobs).where(eq(backgroundJobs.organisationId, org.id));
       await tx.delete(platformSupportSessions).where(eq(platformSupportSessions.organisationId, org.id));
+      await tx.delete(invoiceRevisions).where(eq(invoiceRevisions.organisationId, org.id));
       await tx.delete(subscriptionInvoices).where(eq(subscriptionInvoices.organisationId, org.id));
       await tx.delete(subscriptionUpgradeRequests).where(eq(subscriptionUpgradeRequests.organisationId, org.id));
       await tx.delete(subscriptionHistory).where(eq(subscriptionHistory.organisationId, org.id));
@@ -2218,6 +2334,9 @@ const defaultPlatformDeps: PlatformRouterDeps = {
   updatePlatformOrganisationSubscription,
   resolvePlatformUpgradeRequest,
   createManualSubscriptionInvoice,
+  editManualSubscriptionInvoice,
+  voidManualSubscriptionInvoice,
+  getInvoiceRevisions,
   updateManualSubscriptionInvoiceStatus,
   runSubscriptionLifecycleJob,
 };
@@ -3332,19 +3451,29 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
         return;
       }
 
+      const resolvedAmountCents =
+        parsed.data.amount !== undefined
+          ? parseDecimalAmountToCents(parsed.data.amount)
+          : parsed.data.amountCents;
+
       try {
         const invoice = await deps.createManualSubscriptionInvoice({
           organisationId: parsed.data.organisationId,
           planCode: parsed.data.planCode as SubscriptionPlan,
           billingCycle: parsed.data.billingCycle as BillingCycle,
-          amountCents: parsed.data.amountCents,
+          amountCents: resolvedAmountCents,
+          currency: parsed.data.currency as InvoiceCurrency,
           periodStart: parsed.data.periodStart,
           periodEnd: parsed.data.periodEnd,
+          dueDate: parsed.data.dueDate,
           status: parsed.data.status as InvoiceStatus,
+          paymentMethod: parsed.data.paymentMethod as InvoicePaymentMethod,
           paymentMethodNote: parsed.data.paymentMethodNote,
+          paymentReference: parsed.data.paymentReference,
           notes: parsed.data.notes,
           issuedDate: parsed.data.issuedDate,
           paidDate: parsed.data.paidDate,
+          replacesInvoiceId: parsed.data.replacesInvoiceId,
           actorUserId: req.authUser!.id,
           actorEmail: req.authUser!.email,
         });
@@ -3354,11 +3483,39 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
         }
         res.status(201).json({ invoice });
       } catch (error) {
+        if (error instanceof InvoiceEditError) {
+          res.status(error.statusCode).json({
+            error: error.message,
+            code: error.code,
+            ...(error.details || {}),
+          });
+          return;
+        }
         console.error('Manual invoice creation failed:', error);
         res.status(500).json({ error: 'Failed to record manual invoice.' });
       }
     }
   );
+
+  router.get('/billing/invoices/:id/revisions', async (req: AuthRequest, res: Response) => {
+    const invoiceId = Number(req.params.id);
+    if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+      res.status(400).json({ error: 'Invalid invoice ID.' });
+      return;
+    }
+
+    try {
+      const payload = await deps.getInvoiceRevisions(invoiceId);
+      if (!payload) {
+        res.status(404).json({ error: 'Manual invoice not found.' });
+        return;
+      }
+      res.json(payload);
+    } catch (error) {
+      console.error('Invoice revision history lookup failed:', error);
+      res.status(500).json({ error: 'Failed to load invoice revision history.' });
+    }
+  });
 
   router.patch(
     '/billing/invoices/:id',
@@ -3371,30 +3528,194 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
         return;
       }
 
-      const parsed = updateManualInvoiceStatusSchema.safeParse(req.body);
+      const parsed = editManualInvoiceSchema.safeParse(req.body);
       if (!parsed.success) {
         sendZodError(res, parsed.error);
         return;
       }
 
+      const resolvedAmountCents =
+        parsed.data.amount !== undefined
+          ? parseDecimalAmountToCents(parsed.data.amount)
+          : parsed.data.amountCents;
+
+      const authTime = req.authUser?.authTime;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const hasRecentAuth =
+        typeof authTime === 'number' &&
+        Number.isFinite(authTime) &&
+        nowSec - authTime <= PLATFORM_REAUTH_MAX_AGE_SECONDS;
+
       try {
-        const invoice = await deps.updateManualSubscriptionInvoiceStatus({
+        const result = await deps.editManualSubscriptionInvoice({
           invoiceId,
-          status: parsed.data.status as InvoiceStatus,
+          planCode: parsed.data.planCode as SubscriptionPlan | undefined,
+          billingCycle: parsed.data.billingCycle as BillingCycle | undefined,
+          amountCents: resolvedAmountCents,
+          currency: parsed.data.currency as InvoiceCurrency | undefined,
+          periodStart: parsed.data.periodStart,
+          periodEnd: parsed.data.periodEnd,
+          dueDate: parsed.data.dueDate,
+          status: parsed.data.status as InvoiceStatus | undefined,
+          paymentMethod: parsed.data.paymentMethod as InvoicePaymentMethod | undefined,
+          paymentMethodNote: parsed.data.paymentMethodNote,
+          paymentReference: parsed.data.paymentReference,
           paidDate: parsed.data.paidDate,
           notes: parsed.data.notes,
+          voidReason: parsed.data.voidReason,
+          expectedVersion: parsed.data.expectedVersion,
           reason: parsed.data.reason,
+          hasRecentAuth,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+        });
+        if (result.status === 'not_found') {
+          res.status(404).json({ error: 'Manual invoice not found.' });
+          return;
+        }
+        res.json({
+          invoice: result.invoice,
+          noChange: result.status === 'no_change',
+          ...(result.status === 'updated'
+            ? { revision: result.revision, changedFields: result.changedFields }
+            : {}),
+        });
+      } catch (error) {
+        if (error instanceof InvoiceEditError) {
+          res.status(error.statusCode).json({
+            error: error.message,
+            code: error.code,
+            ...(error.details || {}),
+          });
+          return;
+        }
+        console.error('Manual invoice update failed:', error);
+        res.status(500).json({ error: 'Failed to update manual invoice.' });
+      }
+    }
+  );
+
+  router.post(
+    '/billing/invoices/:id/void',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const invoiceId = Number(req.params.id);
+      if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+        res.status(400).json({ error: 'Invalid invoice ID.' });
+        return;
+      }
+
+      const parsed = voidManualInvoiceSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      const authTime = req.authUser?.authTime;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const hasRecentAuth =
+        typeof authTime === 'number' &&
+        Number.isFinite(authTime) &&
+        nowSec - authTime <= PLATFORM_REAUTH_MAX_AGE_SECONDS;
+
+      try {
+        const result = await deps.voidManualSubscriptionInvoice({
+          invoiceId,
+          reason: parsed.data.reason,
+          expectedVersion: parsed.data.expectedVersion,
+          hasRecentAuth,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+        });
+        if (result.status === 'not_found') {
+          res.status(404).json({ error: 'Manual invoice not found.' });
+          return;
+        }
+        res.json({
+          invoice: result.invoice,
+          noChange: result.status === 'no_change',
+          ...(result.status === 'updated'
+            ? { revision: result.revision, changedFields: result.changedFields }
+            : {}),
+        });
+      } catch (error) {
+        if (error instanceof InvoiceEditError) {
+          res.status(error.statusCode).json({
+            error: error.message,
+            code: error.code,
+            ...(error.details || {}),
+          });
+          return;
+        }
+        console.error('Manual invoice void failed:', error);
+        res.status(500).json({ error: 'Failed to void manual invoice.' });
+      }
+    }
+  );
+
+  router.post(
+    '/billing/invoices/:id/replace',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const originalId = Number(req.params.id);
+      if (!Number.isInteger(originalId) || originalId <= 0) {
+        res.status(400).json({ error: 'Invalid original invoice ID.' });
+        return;
+      }
+
+      const parsed = createManualInvoiceSchema.safeParse({
+        ...(req.body || {}),
+        replacesInvoiceId: originalId,
+      });
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      const resolvedAmountCents =
+        parsed.data.amount !== undefined
+          ? parseDecimalAmountToCents(parsed.data.amount)
+          : parsed.data.amountCents;
+
+      try {
+        const invoice = await deps.createManualSubscriptionInvoice({
+          organisationId: parsed.data.organisationId,
+          planCode: parsed.data.planCode as SubscriptionPlan,
+          billingCycle: parsed.data.billingCycle as BillingCycle,
+          amountCents: resolvedAmountCents,
+          currency: parsed.data.currency as InvoiceCurrency,
+          periodStart: parsed.data.periodStart,
+          periodEnd: parsed.data.periodEnd,
+          dueDate: parsed.data.dueDate,
+          status: parsed.data.status as InvoiceStatus,
+          paymentMethod: parsed.data.paymentMethod as InvoicePaymentMethod,
+          paymentMethodNote: parsed.data.paymentMethodNote,
+          paymentReference: parsed.data.paymentReference,
+          notes: parsed.data.notes,
+          issuedDate: parsed.data.issuedDate,
+          paidDate: parsed.data.paidDate,
+          replacesInvoiceId: originalId,
           actorUserId: req.authUser!.id,
           actorEmail: req.authUser!.email,
         });
         if (!invoice) {
-          res.status(404).json({ error: 'Manual invoice not found.' });
+          res.status(404).json({ error: 'Organisation not found.' });
           return;
         }
-        res.json({ invoice });
+        res.status(201).json({ invoice });
       } catch (error) {
-        console.error('Manual invoice update failed:', error);
-        res.status(500).json({ error: 'Failed to update manual invoice status.' });
+        if (error instanceof InvoiceEditError) {
+          res.status(error.statusCode).json({
+            error: error.message,
+            code: error.code,
+            ...(error.details || {}),
+          });
+          return;
+        }
+        console.error('Replacement invoice creation failed:', error);
+        res.status(500).json({ error: 'Failed to create replacement invoice.' });
       }
     }
   );

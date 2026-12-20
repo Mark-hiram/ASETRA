@@ -32,6 +32,8 @@ import { BackButton } from './BackButton';
 import { IctBackground } from './IctBackground';
 import { MobileBottomNav, ResponsiveModal } from './MobilePrimitives';
 import type {
+  EditManualInvoiceInput,
+  InvoiceRevisionItem,
   InvoiceStatusType,
   PlatformAuditLogRecord,
   PlatformBillingOverviewPayload,
@@ -734,7 +736,7 @@ export const PlatformAdminView: React.FC<Props> = ({
 
   const handleUpdateInvoiceStatus = async (
     invoiceId: number,
-    payload: { status: InvoiceStatusType; paidDate?: string; reason: string }
+    payload: { status: InvoiceStatusType; paidDate?: string; reason: string; expectedVersion?: number }
   ): Promise<boolean> => {
     setError(null);
     setMessage(null);
@@ -745,12 +747,116 @@ export const PlatformAdminView: React.FC<Props> = ({
         token,
         body: payload,
       });
-      setMessage('Manual invoice status updated.');
+      setMessage('Manual invoice updated.');
       await Promise.all([loadCore(), loadSectionData('subscriptions')]);
       return true;
     } catch (err) {
       handleActionError(err, 'Unable to update manual invoice status.');
       return false;
+    }
+  };
+
+  const handleEditInvoice = async (
+    invoiceId: number,
+    payload: EditManualInvoiceInput
+  ): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      const res = await apiRequest<{ invoice?: { invoiceNumber?: string }; noChange?: boolean }>(
+        `/api/platform/billing/invoices/${invoiceId}`,
+        {
+          method: 'PATCH',
+          token,
+          body: payload,
+        }
+      );
+      setMessage(
+        res.noChange
+          ? 'No invoice fields were changed.'
+          : res.invoice?.invoiceNumber
+          ? `Saved revision for invoice ${res.invoice.invoiceNumber}.`
+          : 'Invoice revision saved.'
+      );
+      await Promise.all([loadCore(), loadSectionData('subscriptions')]);
+      return true;
+    } catch (err) {
+      handleActionError(err, 'Unable to save invoice changes.');
+      return false;
+    }
+  };
+
+  const handleVoidInvoice = async (
+    invoiceId: number,
+    payload: { reason: string; expectedVersion?: number }
+  ): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      const res = await apiRequest<{ invoice?: { invoiceNumber?: string } }>(
+        `/api/platform/billing/invoices/${invoiceId}/void`,
+        {
+          method: 'POST',
+          token,
+          body: payload,
+        }
+      );
+      setMessage(
+        res.invoice?.invoiceNumber
+          ? `Voided invoice ${res.invoice.invoiceNumber}.`
+          : 'Invoice voided.'
+      );
+      await Promise.all([loadCore(), loadSectionData('subscriptions')]);
+      return true;
+    } catch (err) {
+      handleActionError(err, 'Unable to void invoice.');
+      return false;
+    }
+  };
+
+  const handleReplaceInvoice = async (
+    originalInvoiceId: number,
+    payload: CreateManualInvoiceInput
+  ): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      const res = await apiRequest<{ invoice?: { invoiceNumber?: string } }>(
+        `/api/platform/billing/invoices/${originalInvoiceId}/replace`,
+        {
+          method: 'POST',
+          token,
+          body: payload,
+        }
+      );
+      setMessage(
+        res.invoice?.invoiceNumber
+          ? `Created replacement invoice ${res.invoice.invoiceNumber}.`
+          : 'Replacement invoice created.'
+      );
+      await Promise.all([loadCore(), loadSectionData('subscriptions')]);
+      return true;
+    } catch (err) {
+      handleActionError(err, 'Unable to create replacement invoice.');
+      return false;
+    }
+  };
+
+  const handleFetchInvoiceRevisions = async (
+    invoiceId: number
+  ): Promise<{ invoiceNumber: string; revisions: InvoiceRevisionItem[] } | null> => {
+    try {
+      const token = await getToken();
+      return await apiRequest<{ invoiceNumber: string; revisions: InvoiceRevisionItem[] }>(
+        `/api/platform/billing/invoices/${invoiceId}/revisions`,
+        { token }
+      );
+    } catch (err) {
+      handleActionError(err, 'Unable to load invoice revision history.');
+      return null;
     }
   };
 
@@ -1183,6 +1289,10 @@ export const PlatformAdminView: React.FC<Props> = ({
               onResolveUpgradeRequest={handleResolveUpgradeRequest}
               onCreateManualInvoice={handleCreateManualInvoice}
               onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
+              onEditInvoice={handleEditInvoice}
+              onVoidInvoice={handleVoidInvoice}
+              onReplaceInvoice={handleReplaceInvoice}
+              onFetchInvoiceRevisions={handleFetchInvoiceRevisions}
               onNavigateOrganisations={() => navigateSection('organisations')}
             />
           )}

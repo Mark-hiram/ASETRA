@@ -715,30 +715,33 @@ export const BillingView: React.FC<{
           <>
             <div className="md:hidden divide-y divide-slate-200 border border-slate-200 rounded-md overflow-hidden">
               {invoices.map((inv) => (
-                <MobileRecordCard
-                  key={inv.id}
-                  code={inv.invoiceNumber}
-                  title={`${inv.planCode.toUpperCase()} (${inv.billingCycle})`}
-                  subtitle={`${inv.periodStart} → ${inv.periodEnd}`}
-                  badge={
-                    <span
-                      className={`inline-flex px-2 py-0.5 text-[10px] font-semibold uppercase border rounded ${statusBadgeStyle(
-                        inv.status
-                      )}`}
-                    >
-                      {inv.status.replace('_', ' ')}
-                    </span>
-                  }
-                  summaryFields={[
-                    { label: 'Amount', value: formatCentsUsd(inv.amountCents) },
-                    { label: 'Issued', value: inv.issuedDate },
-                  ]}
-                  detailFields={[
-                    { label: 'Paid Date', value: inv.paidDate || '—' },
-                    { label: 'Record Mode', value: inv.paymentMethodNote },
-                    { label: 'Notes', value: inv.notes || '—' },
-                  ]}
-                  actions={
+                <div key={inv.id} className={inv.status === 'void' ? 'opacity-60 bg-slate-50' : ''}>
+                  <MobileRecordCard
+                    code={inv.invoiceNumber}
+                    title={`${inv.planCode.toUpperCase()} (${inv.billingCycle})`}
+                    subtitle={`${inv.periodStart} → ${inv.periodEnd}${
+                      inv.lastEditedAt ? ` · Updated on ${formatDateLabel(inv.lastEditedAt)}` : ''
+                    }`}
+                    badge={
+                      <span
+                        className={`inline-flex px-2 py-0.5 text-[10px] font-semibold uppercase border rounded ${statusBadgeStyle(
+                          inv.status
+                        )}`}
+                      >
+                        {inv.status.replace('_', ' ')}
+                      </span>
+                    }
+                    summaryFields={[
+                      { label: 'Amount', value: formatCentsUsd(inv.amountCents, inv.currency) },
+                      { label: 'Issued', value: inv.issuedDate },
+                    ]}
+                    detailFields={[
+                      { label: 'Due Date', value: inv.dueDate || '—' },
+                      { label: 'Paid Date', value: inv.paidDate || '—' },
+                      { label: 'Reference', value: inv.paymentReference || '—' },
+                      { label: 'Record Mode', value: inv.paymentMethodNote },
+                    ]}
+                    actions={
                     <button
                       type="button"
                       onClick={() => setPreviewInvoice(inv)}
@@ -748,7 +751,8 @@ export const BillingView: React.FC<{
                       <span>View Receipt</span>
                     </button>
                   }
-                />
+                  />
+                </div>
               ))}
             </div>
 
@@ -767,18 +771,39 @@ export const BillingView: React.FC<{
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {invoices.map((inv) => (
-                    <tr key={inv.id} className="hover:bg-slate-50/70">
+                    <tr
+                      key={inv.id}
+                      className={
+                        inv.status === 'void'
+                          ? 'bg-slate-50/80 text-slate-400 opacity-65'
+                          : 'hover:bg-slate-50/70'
+                      }
+                    >
                       <td className="px-3 py-2.5 font-mono font-semibold text-[#0F1E36]">
-                        {inv.invoiceNumber}
+                        <div>{inv.invoiceNumber}</div>
+                        {inv.lastEditedAt && (
+                          <div className="text-[10px] font-sans font-normal text-slate-500 mt-0.5">
+                            Updated on {formatDateLabel(inv.lastEditedAt)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 capitalize">
                         {inv.planCode} · {inv.billingCycle}
                       </td>
                       <td className="px-3 py-2.5 font-mono text-slate-600">
-                        {inv.periodStart} → {inv.periodEnd}
+                        <div>
+                          {inv.periodStart} → {inv.periodEnd}
+                        </div>
+                        {inv.dueDate && (
+                          <div className="text-[10px] text-slate-500">Due {inv.dueDate}</div>
+                        )}
                       </td>
-                      <td className="px-3 py-2.5 font-mono font-semibold text-[#0F1E36]">
-                        {formatCentsUsd(inv.amountCents)}
+                      <td
+                        className={`px-3 py-2.5 font-mono font-semibold ${
+                          inv.status === 'void' ? 'line-through text-slate-500' : 'text-[#0F1E36]'
+                        }`}
+                      >
+                        {formatCentsUsd(inv.amountCents, inv.currency)}
                       </td>
                       <td className="px-3 py-2.5">
                         <span
@@ -996,7 +1021,7 @@ export const BillingView: React.FC<{
                 <div>
                   <div className="text-slate-500">Amount ({previewInvoice.currency})</div>
                   <div className="font-mono font-bold text-base text-[#0F1E36]">
-                    {formatCentsUsd(previewInvoice.amountCents)}
+                    {formatCentsUsd(previewInvoice.amountCents, previewInvoice.currency)}
                   </div>
                 </div>
                 <div>
@@ -1007,15 +1032,29 @@ export const BillingView: React.FC<{
                   <div className="text-slate-500">Paid Date</div>
                   <div className="font-mono">{previewInvoice.paidDate || 'Unpaid / Pending'}</div>
                 </div>
+                {previewInvoice.dueDate && (
+                  <div>
+                    <div className="text-slate-500">Due Date</div>
+                    <div className="font-mono">{previewInvoice.dueDate}</div>
+                  </div>
+                )}
+                {previewInvoice.paymentReference && (
+                  <div>
+                    <div className="text-slate-500">Payment Reference</div>
+                    <div className="font-mono">{previewInvoice.paymentReference}</div>
+                  </div>
+                )}
               </div>
 
               <div className="pt-2 border-t border-slate-100 space-y-1">
-                <div className="text-slate-500">Settlement Method / Note</div>
+                <div className="text-slate-500">Settlement Method</div>
                 <div className="font-medium text-[#0F1E36]">
                   {previewInvoice.paymentMethodNote}
                 </div>
-                {previewInvoice.notes && (
-                  <div className="text-slate-600 pt-1">{previewInvoice.notes}</div>
+                {previewInvoice.lastEditedAt && (
+                  <div className="text-[11px] text-slate-500 pt-1">
+                    Updated on {formatDateLabel(previewInvoice.lastEditedAt)}
+                  </div>
                 )}
               </div>
 

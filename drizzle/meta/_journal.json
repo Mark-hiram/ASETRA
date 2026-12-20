@@ -22,6 +22,13 @@
       "when": 1797343708527,
       "tag": "0002_outgoing_shadow_king",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797781966259,
+      "tag": "0003_invoice_revisions_and_editing",
+      "breakpoints": true
     }
   ]
 }

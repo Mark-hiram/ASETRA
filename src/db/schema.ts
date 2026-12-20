@@ -1448,12 +1448,24 @@ export const subscriptionInvoices = pgTable(
     currency: text('currency').notNull().default('USD'),
     periodStart: text('period_start').notNull(), // YYYY-MM-DD
     periodEnd: text('period_end').notNull(), // YYYY-MM-DD
+    dueDate: text('due_date').notNull().default(''), // YYYY-MM-DD
     status: text('status').notNull().default('pending'), // pending | recorded_paid | void
     recordedManually: boolean('recorded_manually').notNull().default(true),
+    paymentMethod: text('payment_method').notNull().default('bank_transfer'), // bank_transfer | mpesa | cash | other
     paymentMethodNote: text('payment_method_note')
       .notNull()
       .default('Manual / Offline Record — No Online Payment Provider'),
+    paymentReference: text('payment_reference').notNull().default(''),
     notes: text('notes').notNull().default(''),
+    voidReason: text('void_reason').notNull().default(''),
+    replacedByInvoiceId: integer('replaced_by_invoice_id'),
+    replacesInvoiceId: integer('replaces_invoice_id'),
+    version: integer('version').notNull().default(1),
+    previousSubscriptionStatus: text('previous_subscription_status').notNull().default(''),
+    previousSubscriptionPeriodEnd: text('previous_subscription_period_end').notNull().default(''),
+    appliedToSubscription: boolean('applied_to_subscription').notNull().default(false),
+    lastEditedAt: timestamp('last_edited_at'),
+    lastEditedByEmail: text('last_edited_by_email').notNull().default(''),
     issuedDate: text('issued_date').notNull(), // YYYY-MM-DD
     paidDate: text('paid_date').notNull().default(''),
     recordedByUserId: integer('recorded_by_user_id').references(() => users.id, {
@@ -1466,6 +1478,35 @@ export const subscriptionInvoices = pgTable(
   (table) => [
     index('subscription_invoices_org_created_idx').on(table.organisationId, table.createdAt),
     check('subscription_invoices_amount_non_negative', sql`${table.amountCents} >= 0`),
+    check('subscription_invoices_version_positive', sql`${table.version} >= 1`),
   ]
 );
+
+export const invoiceRevisions = pgTable(
+  'invoice_revisions',
+  {
+    id: serial('id').primaryKey(),
+    invoiceId: integer('invoice_id')
+      .references(() => subscriptionInvoices.id, { onDelete: 'restrict' })
+      .notNull(),
+    organisationId: integer('organisation_id')
+      .references(() => organisations.id, { onDelete: 'cascade' })
+      .notNull(),
+    revisionNumber: integer('revision_number').notNull(),
+    oldValuesJson: text('old_values_json').notNull(),
+    newValuesJson: text('new_values_json').notNull(),
+    changedFieldsJson: text('changed_fields_json').notNull(),
+    actorUserId: integer('actor_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    actorEmail: text('actor_email').notNull().default(''),
+    reason: text('reason').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('invoice_revisions_invoice_rev_idx').on(table.invoiceId, table.revisionNumber),
+    index('invoice_revisions_org_created_idx').on(table.organisationId, table.createdAt),
+  ]
+);
+
 

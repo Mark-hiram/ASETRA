@@ -15,6 +15,7 @@ import {
   auditLogs,
   backgroundJobs,
   branches,
+  invoiceRevisions,
   notifications,
   organisationMemberships,
   organisationSubscriptions,
@@ -240,6 +241,7 @@ describe('ASETRA Subscriptions, Hard Quotas, Storage Metering & Manual Billing',
 
     const orgIds = [testOrgId, lifecycleOrgId].filter((id) => id > 0);
     if (orgIds.length > 0) {
+      await db.delete(invoiceRevisions).where(inArray(invoiceRevisions.organisationId, orgIds));
       await db.delete(subscriptionInvoices).where(inArray(subscriptionInvoices.organisationId, orgIds));
       await db
         .delete(subscriptionUpgradeRequests)
@@ -262,6 +264,7 @@ describe('ASETRA Subscriptions, Hard Quotas, Storage Metering & Manual Billing',
     }
 
     if (createdInvoiceIds.length > 0) {
+      await db.delete(invoiceRevisions).where(inArray(invoiceRevisions.invoiceId, createdInvoiceIds));
       await db.delete(subscriptionInvoices).where(inArray(subscriptionInvoices.id, createdInvoiceIds));
     }
     if (createdJobIds.length > 0) {

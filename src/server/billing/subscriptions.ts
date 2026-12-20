@@ -8,6 +8,7 @@ import {
   auditLogs,
   branches,
   faultReports,
+  invoiceRevisions,
   notifications,
   organisationMemberships,
   organisationSubscriptions,
@@ -29,6 +30,8 @@ import {
 } from '../../db/queries.ts';
 import type { AuthRequest } from '../../middleware/auth.ts';
 import {
+  ALLOWED_INVOICE_CURRENCIES,
+  INVOICE_PAYMENT_METHODS,
   PLAN_FEATURE_LABELS,
   SUBSCRIPTION_PLAN_CATALOG,
   estimateAttachmentBytes,
@@ -38,6 +41,8 @@ import {
 } from '../../shared/asetra.ts';
 import type {
   BillingCycle,
+  InvoiceCurrency,
+  InvoicePaymentMethod,
   InvoiceStatus,
   PlanFeatureKey,
   SubscriptionPlan,
@@ -1128,7 +1133,7 @@ export async function getOrganisationBillingSummary(organisationId: number) {
   const state = await getOrganisationSubscriptionState(organisationId, db);
   if (!state) return null;
 
-  const [history, upgradeRequests, invoices] = await Promise.all([
+  const [history, upgradeRequests, rawInvoices] = await Promise.all([
     db
       .select()
       .from(subscriptionHistory)
@@ -1148,6 +1153,33 @@ export async function getOrganisationBillingSummary(organisationId: number) {
       .orderBy(desc(subscriptionInvoices.createdAt), desc(subscriptionInvoices.id))
       .limit(30),
   ]);
+
+  // Organisation admins never see internal notes, void reasons, actor edit emails, or revisions.
+  const invoices = rawInvoices.map((inv) => ({
+    id: inv.id,
+    organisationId: inv.organisationId,
+    invoiceNumber: inv.invoiceNumber,
+    planCode: inv.planCode,
+    billingCycle: inv.billingCycle as BillingCycle,
+    amountCents: inv.amountCents,
+    currency: inv.currency,
+    periodStart: inv.periodStart,
+    periodEnd: inv.periodEnd,
+    dueDate: inv.dueDate,
+    status: inv.status as InvoiceStatus,
+    recordedManually: inv.recordedManually,
+    paymentMethod: inv.paymentMethod as InvoicePaymentMethod,
+    paymentMethodNote: inv.paymentMethodNote,
+    paymentReference: inv.paymentReference,
+    replacedByInvoiceId: inv.replacedByInvoiceId,
+    replacesInvoiceId: inv.replacesInvoiceId,
+    lastEditedAt: inv.lastEditedAt ? inv.lastEditedAt.toISOString() : null,
+    issuedDate: inv.issuedDate,
+    paidDate: inv.paidDate,
+    recordedByEmail: inv.recordedByEmail,
+    createdAt: inv.createdAt.toISOString(),
+    updatedAt: inv.updatedAt.toISOString(),
+  }));
 
   return {
     subscription: state,
@@ -1653,21 +1685,136 @@ export async function resolvePlatformUpgradeRequest(input: {
   });
 }
 
+export class InvoiceEditError extends Error {
+  statusCode: number;
+  code: string;
+  details?: Record<string, unknown>;
+
+  constructor(
+    statusCode: number,
+    code: string,
+    message: string,
+    details?: Record<string, unknown>
+  ) {
+    super(message);
+    this.name = 'InvoiceEditError';
+    this.statusCode = statusCode;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const EDITABLE_INVOICE_FIELDS = [
+  'planCode',
+  'billingCycle',
+  'amountCents',
+  'currency',
+  'periodStart',
+  'periodEnd',
+  'dueDate',
+  'status',
+  'paymentMethod',
+  'paymentMethodNote',
+  'paymentReference',
+  'paidDate',
+  'notes',
+  'voidReason',
+] as const;
+
+type EditableInvoiceSnapshot = {
+  planCode: string;
+  billingCycle: string;
+  amountCents: number;
+  currency: string;
+  periodStart: string;
+  periodEnd: string;
+  dueDate: string;
+  status: string;
+  paymentMethod: string;
+  paymentMethodNote: string;
+  paymentReference: string;
+  paidDate: string;
+  notes: string;
+  voidReason: string;
+};
+
+function toEditableInvoiceSnapshot(
+  row: typeof subscriptionInvoices.$inferSelect
+): EditableInvoiceSnapshot {
+  return {
+    planCode: row.planCode,
+    billingCycle: row.billingCycle,
+    amountCents: row.amountCents,
+    currency: row.currency,
+    periodStart: row.periodStart,
+    periodEnd: row.periodEnd,
+    dueDate: row.dueDate,
+    status: row.status,
+    paymentMethod: row.paymentMethod,
+    paymentMethodNote: row.paymentMethodNote,
+    paymentReference: row.paymentReference,
+    paidDate: row.paidDate,
+    notes: row.notes,
+    voidReason: row.voidReason,
+  };
+}
+
+function isInvoiceOlderThan90Days(
+  row: typeof subscriptionInvoices.$inferSelect,
+  now: Date
+): boolean {
+  const ninetyDaysMs = 90 * 24 * 60 * 60 * 1000;
+  const issuedMs = /^\d{4}-\d{2}-\d{2}$/.test(row.issuedDate)
+    ? Date.parse(`${row.issuedDate}T00:00:00.000Z`)
+    : row.createdAt.getTime();
+  return Number.isFinite(issuedMs) && now.getTime() - issuedMs > ninetyDaysMs;
+}
+
+function isLargeAmountChange(oldAmountCents: number, newAmountCents: number): boolean {
+  if (oldAmountCents === newAmountCents) return false;
+  if (oldAmountCents <= 0) return newAmountCents > 0;
+  return Math.abs(newAmountCents - oldAmountCents) / oldAmountCents > 0.5;
+}
+
+function normalizeCurrency(currency?: string | null): InvoiceCurrency {
+  const upper = (currency || 'USD').trim().toUpperCase();
+  if ((ALLOWED_INVOICE_CURRENCIES as readonly string[]).includes(upper)) {
+    return upper as InvoiceCurrency;
+  }
+  return 'USD';
+}
+
+function normalizePaymentMethod(method?: string | null): InvoicePaymentMethod {
+  const val = (method || 'bank_transfer').trim().toLowerCase();
+  if (INVOICE_PAYMENT_METHODS.some((m) => m.value === val)) {
+    return val as InvoicePaymentMethod;
+  }
+  return 'bank_transfer';
+}
+
 export async function createManualSubscriptionInvoice(input: {
   organisationId: number;
   planCode: SubscriptionPlan;
   billingCycle: BillingCycle;
   amountCents?: number;
+  currency?: InvoiceCurrency;
   periodStart: string;
   periodEnd: string;
+  dueDate?: string;
   status: InvoiceStatus;
+  paymentMethod?: InvoicePaymentMethod;
   paymentMethodNote?: string;
+  paymentReference?: string;
   notes?: string;
   issuedDate?: string;
   paidDate?: string;
+  replacesInvoiceId?: number | null;
   actorUserId: number;
   actorEmail: string;
+  recordPlatformAuditLogFn?: typeof recordPlatformAuditLog;
 }) {
+  const writePlatformAudit = input.recordPlatformAuditLogFn ?? recordPlatformAuditLog;
+
   return await db.transaction(async (tx) => {
     const [org] = await tx
       .select()
@@ -1676,6 +1823,38 @@ export async function createManualSubscriptionInvoice(input: {
       .limit(1);
     if (!org) return null;
 
+    let originalVoidedInvoice: typeof subscriptionInvoices.$inferSelect | null = null;
+    if (input.replacesInvoiceId) {
+      const [orig] = await (tx
+        .select()
+        .from(subscriptionInvoices)
+        .where(eq(subscriptionInvoices.id, input.replacesInvoiceId)) as any)
+        .for('update')
+        .limit(1);
+      if (!orig || orig.organisationId !== input.organisationId) {
+        throw new InvoiceEditError(
+          404,
+          'ORIGINAL_INVOICE_NOT_FOUND',
+          'Original invoice to replace was not found for this organisation.'
+        );
+      }
+      if (orig.status !== 'void') {
+        throw new InvoiceEditError(
+          409,
+          'ORIGINAL_NOT_VOID',
+          'Only a voided invoice can be replaced with a new invoice.'
+        );
+      }
+      if (orig.replacedByInvoiceId) {
+        throw new InvoiceEditError(
+          409,
+          'ALREADY_REPLACED',
+          'This voided invoice already has a replacement invoice linked.'
+        );
+      }
+      originalVoidedInvoice = orig;
+    }
+
     const planDef = getSubscriptionPlanDefinition(input.planCode);
     const resolvedAmountCents =
       input.amountCents !== undefined
@@ -1683,11 +1862,24 @@ export async function createManualSubscriptionInvoice(input: {
         : input.billingCycle === 'annual'
         ? planDef.annualPriceCents
         : planDef.monthlyPriceCents;
+    const currency = normalizeCurrency(input.currency ?? planDef.currency);
+    const paymentMethod = normalizePaymentMethod(input.paymentMethod);
     const invoiceNumber = await generateNextInvoiceNumber(tx);
     const today = new Date().toISOString().slice(0, 10);
     const issuedDate = input.issuedDate || today;
     const paidDate =
-      input.status === 'recorded_paid' ? input.paidDate || today : input.paidDate || '';
+      input.status === 'recorded_paid' ? input.paidDate || today : '';
+
+    const sub = await ensureOrganisationSubscription(input.organisationId, {
+      executor: tx,
+      forUpdate: true,
+    });
+
+    const willApplyToSub = input.status === 'recorded_paid';
+    const prevSubStatus = willApplyToSub ? sub.status : '';
+    const prevSubPeriodEnd = willApplyToSub
+      ? sub.currentPeriodEnd?.toISOString() || ''
+      : '';
 
     const [created] = await tx
       .insert(subscriptionInvoices)
@@ -1697,15 +1889,23 @@ export async function createManualSubscriptionInvoice(input: {
         planCode: planDef.code,
         billingCycle: input.billingCycle,
         amountCents: resolvedAmountCents,
-        currency: planDef.currency,
+        currency,
         periodStart: input.periodStart,
         periodEnd: input.periodEnd,
+        dueDate: input.dueDate?.trim() || '',
         status: input.status,
         recordedManually: true,
+        paymentMethod,
         paymentMethodNote:
           input.paymentMethodNote?.trim() ||
           'Manual / Offline Record — No Online Payment Provider',
+        paymentReference: input.paymentReference?.trim() || '',
         notes: input.notes?.trim() || '',
+        replacesInvoiceId: originalVoidedInvoice ? originalVoidedInvoice.id : null,
+        version: 1,
+        previousSubscriptionStatus: prevSubStatus,
+        previousSubscriptionPeriodEnd: prevSubPeriodEnd,
+        appliedToSubscription: willApplyToSub,
         issuedDate,
         paidDate,
         recordedByUserId: input.actorUserId,
@@ -1713,32 +1913,88 @@ export async function createManualSubscriptionInvoice(input: {
       })
       .returning();
 
-    const sub = await ensureOrganisationSubscription(input.organisationId, {
-      executor: tx,
-      forUpdate: true,
-    });
+    if (originalVoidedInvoice) {
+      const oldSnap = toEditableInvoiceSnapshot(originalVoidedInvoice);
+      await tx
+        .update(subscriptionInvoices)
+        .set({
+          replacedByInvoiceId: created.id,
+          version: originalVoidedInvoice.version + 1,
+          lastEditedAt: new Date(),
+          lastEditedByEmail: input.actorEmail,
+          updatedAt: new Date(),
+        })
+        .where(eq(subscriptionInvoices.id, originalVoidedInvoice.id));
+
+      const [{ maxRev }] = await tx
+        .select({
+          maxRev: sql<number>`COALESCE(MAX(${invoiceRevisions.revisionNumber}), 0)::int`,
+        })
+        .from(invoiceRevisions)
+        .where(eq(invoiceRevisions.invoiceId, originalVoidedInvoice.id));
+
+      await tx.insert(invoiceRevisions).values({
+        invoiceId: originalVoidedInvoice.id,
+        organisationId: input.organisationId,
+        revisionNumber: Number(maxRev) + 1,
+        oldValuesJson: JSON.stringify({ ...oldSnap, replacedByInvoiceId: null }),
+        newValuesJson: JSON.stringify({ ...oldSnap, replacedByInvoiceId: created.id }),
+        changedFieldsJson: JSON.stringify(['replacedByInvoiceId']),
+        actorUserId: input.actorUserId,
+        actorEmail: input.actorEmail,
+        reason: `Replaced by corrected invoice ${created.invoiceNumber}`,
+      });
+    }
+
+    if (willApplyToSub) {
+      await tx
+        .update(organisationSubscriptions)
+        .set({
+          planCode: planDef.code,
+          status: 'active',
+          billingCycle: input.billingCycle,
+          trialEndsAt: null,
+          graceEndsAt: null,
+          currentPeriodStart: new Date(`${input.periodStart}T00:00:00.000Z`),
+          currentPeriodEnd: new Date(`${input.periodEnd}T23:59:59.000Z`),
+          updatedAt: new Date(),
+        })
+        .where(eq(organisationSubscriptions.id, sub.id));
+
+      await tx
+        .update(organisations)
+        .set({ subscriptionPlan: planDef.code })
+        .where(eq(organisations.id, input.organisationId));
+    }
 
     await recordSubscriptionHistoryEntry(
       {
         organisationId: input.organisationId,
-        eventType: 'invoice_recorded',
+        eventType: willApplyToSub ? 'invoice_payment_applied' : 'invoice_recorded',
         previousPlanCode: sub.planCode,
-        newPlanCode: sub.planCode,
+        newPlanCode: willApplyToSub ? planDef.code : sub.planCode,
         previousStatus: sub.status,
-        newStatus: sub.status,
-        reason: `Manual invoice ${created.invoiceNumber} (${created.status})`,
+        newStatus: willApplyToSub ? 'active' : sub.status,
+        reason: originalVoidedInvoice
+          ? `Replacement invoice ${created.invoiceNumber} issued for ${originalVoidedInvoice.invoiceNumber}`
+          : `Manual invoice ${created.invoiceNumber} (${created.status})`,
         actorUserId: input.actorUserId,
         actorEmail: input.actorEmail,
         metadata: {
           invoiceId: created.id,
           invoiceNumber: created.invoiceNumber,
           amountCents: created.amountCents,
+          currency: created.currency,
+          replacesInvoiceId: originalVoidedInvoice?.id ?? null,
         },
       },
       tx
     );
 
-    const summary = `Recorded manual invoice ${created.invoiceNumber} for "${org.name}" (${created.status}, ${created.currency} ${(created.amountCents / 100).toFixed(2)}).`;
+    const summary = originalVoidedInvoice
+      ? `Recorded replacement invoice ${created.invoiceNumber} (replaces ${originalVoidedInvoice.invoiceNumber}) for "${org.name}" (${created.status}, ${created.currency} ${(created.amountCents / 100).toFixed(2)}).`
+      : `Recorded manual invoice ${created.invoiceNumber} for "${org.name}" (${created.status}, ${created.currency} ${(created.amountCents / 100).toFixed(2)}).`;
+
     await recordAuditLog(
       {
         organisationId: input.organisationId,
@@ -1751,7 +2007,7 @@ export async function createManualSubscriptionInvoice(input: {
       },
       tx
     );
-    await recordPlatformAuditLog(
+    await writePlatformAudit(
       {
         actorUserId: input.actorUserId,
         actorEmail: input.actorEmail,
@@ -1769,15 +2025,75 @@ export async function createManualSubscriptionInvoice(input: {
   });
 }
 
-export async function updateManualSubscriptionInvoiceStatus(input: {
+export async function getInvoiceRevisions(invoiceId: number) {
+  const [invoice] = await db
+    .select()
+    .from(subscriptionInvoices)
+    .where(eq(subscriptionInvoices.id, invoiceId))
+    .limit(1);
+  if (!invoice) return null;
+
+  const rows = await db
+    .select()
+    .from(invoiceRevisions)
+    .where(eq(invoiceRevisions.invoiceId, invoiceId))
+    .orderBy(desc(invoiceRevisions.revisionNumber), desc(invoiceRevisions.id));
+
+  return {
+    invoiceId,
+    invoiceNumber: invoice.invoiceNumber,
+    revisions: rows.map((r) => ({
+      id: r.id,
+      invoiceId: r.invoiceId,
+      organisationId: r.organisationId,
+      revisionNumber: r.revisionNumber,
+      oldValues: JSON.parse(r.oldValuesJson || '{}') as Record<string, unknown>,
+      newValues: JSON.parse(r.newValuesJson || '{}') as Record<string, unknown>,
+      changedFields: JSON.parse(r.changedFieldsJson || '[]') as string[],
+      actorUserId: r.actorUserId,
+      actorEmail: r.actorEmail,
+      reason: r.reason,
+      createdAt: r.createdAt.toISOString(),
+    })),
+  };
+}
+
+export async function editManualSubscriptionInvoice(input: {
   invoiceId: number;
-  status: InvoiceStatus;
+  planCode?: SubscriptionPlan;
+  billingCycle?: BillingCycle;
+  amountCents?: number;
+  currency?: InvoiceCurrency;
+  periodStart?: string;
+  periodEnd?: string;
+  dueDate?: string;
+  status?: InvoiceStatus;
+  paymentMethod?: InvoicePaymentMethod;
+  paymentMethodNote?: string;
+  paymentReference?: string;
   paidDate?: string;
   notes?: string;
+  voidReason?: string;
   reason: string;
+  expectedVersion?: number;
+  hasRecentAuth?: boolean;
   actorUserId: number;
   actorEmail: string;
+  recordPlatformAuditLogFn?: typeof recordPlatformAuditLog;
+  recordAuditLogFn?: typeof recordAuditLog;
 }) {
+  const trimmedReason = (input.reason || '').trim();
+  if (trimmedReason.length < 5) {
+    throw new InvoiceEditError(
+      400,
+      'REASON_REQUIRED',
+      'A written reason of at least 5 characters is required for every invoice edit.'
+    );
+  }
+
+  const writePlatformAudit = input.recordPlatformAuditLogFn ?? recordPlatformAuditLog;
+  const writeOrgAudit = input.recordAuditLogFn ?? recordAuditLog;
+
   return await db.transaction(async (tx) => {
     const [existing] = await (tx
       .select()
@@ -1785,54 +2101,484 @@ export async function updateManualSubscriptionInvoiceStatus(input: {
       .where(eq(subscriptionInvoices.id, input.invoiceId)) as any)
       .for('update')
       .limit(1);
-    if (!existing) return null;
 
-    const today = new Date().toISOString().slice(0, 10);
+    if (!existing) {
+      return { status: 'not_found' as const };
+    }
+
+    if (
+      input.expectedVersion !== undefined &&
+      existing.version !== input.expectedVersion
+    ) {
+      throw new InvoiceEditError(
+        409,
+        'INVOICE_VERSION_CONFLICT',
+        `This invoice was modified by someone else (current version ${existing.version}, your version ${input.expectedVersion}). Refresh and try again.`,
+        {
+          currentVersion: existing.version,
+          expectedVersion: input.expectedVersion,
+        }
+      );
+    }
+
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
+
+    const nextPlanCode = input.planCode
+      ? getSubscriptionPlanDefinition(input.planCode).code
+      : (existing.planCode as SubscriptionPlan);
+    const nextBillingCycle = input.billingCycle ?? (existing.billingCycle as BillingCycle);
+    const nextAmountCents =
+      input.amountCents !== undefined ? input.amountCents : existing.amountCents;
+    const nextCurrency = input.currency
+      ? normalizeCurrency(input.currency)
+      : existing.currency;
+    const nextPeriodStart = input.periodStart ?? existing.periodStart;
+    const nextPeriodEnd = input.periodEnd ?? existing.periodEnd;
+    const nextDueDate = input.dueDate !== undefined ? input.dueDate.trim() : existing.dueDate;
+    const nextStatus = input.status ?? (existing.status as InvoiceStatus);
+    const nextPaymentMethod = input.paymentMethod
+      ? normalizePaymentMethod(input.paymentMethod)
+      : existing.paymentMethod;
+    const nextPaymentMethodNote =
+      input.paymentMethodNote !== undefined
+        ? input.paymentMethodNote.trim()
+        : existing.paymentMethodNote;
+    const nextPaymentReference =
+      input.paymentReference !== undefined
+        ? input.paymentReference.trim()
+        : existing.paymentReference;
+    const nextNotes = input.notes !== undefined ? input.notes.trim() : existing.notes;
     const nextPaidDate =
-      input.status === 'recorded_paid'
-        ? input.paidDate || existing.paidDate || today
-        : existing.paidDate;
+      nextStatus === 'recorded_paid'
+        ? input.paidDate !== undefined
+          ? input.paidDate.trim()
+          : existing.paidDate || today
+        : input.paidDate !== undefined
+        ? input.paidDate.trim()
+        : '';
+    const nextVoidReason =
+      nextStatus === 'void'
+        ? (input.voidReason?.trim() || trimmedReason)
+        : '';
+
+    if (nextAmountCents <= 0) {
+      throw new InvoiceEditError(
+        400,
+        'INVALID_AMOUNT',
+        'Invoice amount must be greater than zero.'
+      );
+    }
+    if (nextPeriodEnd <= nextPeriodStart) {
+      throw new InvoiceEditError(
+        400,
+        'INVALID_PERIOD',
+        'Billing period end date must be after period start date.'
+      );
+    }
+    if (nextPaidDate && nextPaidDate > today) {
+      throw new InvoiceEditError(
+        400,
+        'FUTURE_PAYMENT_DATE',
+        'Payment date cannot be in the future.'
+      );
+    }
+
+    // Large amount change (>50%) or invoice older than 90 days requires recent authentication
+    const requiresReauth =
+      isLargeAmountChange(existing.amountCents, nextAmountCents) ||
+      isInvoiceOlderThan90Days(existing, now);
+    if (requiresReauth && input.hasRecentAuth === false) {
+      throw new InvoiceEditError(
+        403,
+        'REAUTH_REQUIRED',
+        'Recent authentication required within the last 15 minutes for amount changes over 50% or invoices older than 90 days.'
+      );
+    }
+
+    const oldSnapshot = toEditableInvoiceSnapshot(existing);
+    const newSnapshot: EditableInvoiceSnapshot = {
+      planCode: nextPlanCode,
+      billingCycle: nextBillingCycle,
+      amountCents: nextAmountCents,
+      currency: nextCurrency,
+      periodStart: nextPeriodStart,
+      periodEnd: nextPeriodEnd,
+      dueDate: nextDueDate,
+      status: nextStatus,
+      paymentMethod: nextPaymentMethod,
+      paymentMethodNote: nextPaymentMethodNote,
+      paymentReference: nextPaymentReference,
+      paidDate: nextPaidDate,
+      notes: nextNotes,
+      voidReason: nextVoidReason,
+    };
+
+    const changedFields = EDITABLE_INVOICE_FIELDS.filter(
+      (field) => oldSnapshot[field] !== newSnapshot[field]
+    );
+
+    if (changedFields.length === 0) {
+      return { status: 'no_change' as const, invoice: existing };
+    }
+
+    // Maintain consistent organisation subscription state when payment status or period changes
+    const sub = await ensureOrganisationSubscription(existing.organisationId, {
+      executor: tx,
+      forUpdate: true,
+    });
+
+    const wasPaid = existing.status === 'recorded_paid';
+    const willBePaid = nextStatus === 'recorded_paid';
+    let appliedToSubscription = existing.appliedToSubscription;
+    let previousSubscriptionStatus = existing.previousSubscriptionStatus;
+    let previousSubscriptionPeriodEnd = existing.previousSubscriptionPeriodEnd;
+
+    if (!wasPaid && willBePaid) {
+      previousSubscriptionStatus = sub.status;
+      previousSubscriptionPeriodEnd = sub.currentPeriodEnd?.toISOString() || '';
+      appliedToSubscription = true;
+
+      await tx
+        .update(organisationSubscriptions)
+        .set({
+          planCode: nextPlanCode,
+          status: 'active',
+          billingCycle: nextBillingCycle,
+          trialEndsAt: null,
+          graceEndsAt: null,
+          currentPeriodStart: new Date(`${nextPeriodStart}T00:00:00.000Z`),
+          currentPeriodEnd: new Date(`${nextPeriodEnd}T23:59:59.000Z`),
+          updatedAt: now,
+        })
+        .where(eq(organisationSubscriptions.id, sub.id));
+
+      await tx
+        .update(organisations)
+        .set({ subscriptionPlan: nextPlanCode })
+        .where(eq(organisations.id, existing.organisationId));
+
+      await recordSubscriptionHistoryEntry(
+        {
+          organisationId: existing.organisationId,
+          eventType: 'invoice_payment_applied',
+          previousPlanCode: sub.planCode,
+          newPlanCode: nextPlanCode,
+          previousStatus: sub.status,
+          newStatus: 'active',
+          reason: `Invoice ${existing.invoiceNumber} marked paid (${nextPeriodStart} to ${nextPeriodEnd}).`,
+          actorUserId: input.actorUserId,
+          actorEmail: input.actorEmail,
+          metadata: {
+            invoiceId: existing.id,
+            invoiceNumber: existing.invoiceNumber,
+            amountCents: nextAmountCents,
+            currency: nextCurrency,
+          },
+        },
+        tx
+      );
+    } else if (
+      wasPaid &&
+      willBePaid &&
+      (changedFields.includes('periodStart') ||
+        changedFields.includes('periodEnd') ||
+        changedFields.includes('planCode') ||
+        changedFields.includes('billingCycle') ||
+        changedFields.includes('amountCents'))
+    ) {
+      await tx
+        .update(organisationSubscriptions)
+        .set({
+          planCode: nextPlanCode,
+          billingCycle: nextBillingCycle,
+          currentPeriodStart: new Date(`${nextPeriodStart}T00:00:00.000Z`),
+          currentPeriodEnd: new Date(`${nextPeriodEnd}T23:59:59.000Z`),
+          updatedAt: now,
+        })
+        .where(eq(organisationSubscriptions.id, sub.id));
+
+      await tx
+        .update(organisations)
+        .set({ subscriptionPlan: nextPlanCode })
+        .where(eq(organisations.id, existing.organisationId));
+
+      await recordSubscriptionHistoryEntry(
+        {
+          organisationId: existing.organisationId,
+          eventType: 'invoice_payment_adjusted',
+          previousPlanCode: sub.planCode,
+          newPlanCode: nextPlanCode,
+          previousStatus: sub.status,
+          newStatus: sub.status,
+          reason: `Paid invoice ${existing.invoiceNumber} updated (${changedFields.join(', ')}).`,
+          actorUserId: input.actorUserId,
+          actorEmail: input.actorEmail,
+          metadata: {
+            invoiceId: existing.id,
+            invoiceNumber: existing.invoiceNumber,
+            changedFields,
+            amountCents: nextAmountCents,
+            currency: nextCurrency,
+          },
+        },
+        tx
+      );
+    } else if (wasPaid && !willBePaid) {
+      const otherPaidInvoices = await tx
+        .select()
+        .from(subscriptionInvoices)
+        .where(
+          and(
+            eq(subscriptionInvoices.organisationId, existing.organisationId),
+            eq(subscriptionInvoices.status, 'recorded_paid')
+          )
+        );
+      const remainingPaid = otherPaidInvoices
+        .filter((inv) => inv.id !== existing.id)
+        .sort((a, b) => b.periodEnd.localeCompare(a.periodEnd));
+
+      if (remainingPaid.length > 0) {
+        const latest = remainingPaid[0];
+        await tx
+          .update(organisationSubscriptions)
+          .set({
+            planCode: latest.planCode,
+            billingCycle: latest.billingCycle,
+            currentPeriodStart: new Date(`${latest.periodStart}T00:00:00.000Z`),
+            currentPeriodEnd: new Date(`${latest.periodEnd}T23:59:59.000Z`),
+            updatedAt: now,
+          })
+          .where(eq(organisationSubscriptions.id, sub.id));
+
+        await recordSubscriptionHistoryEntry(
+          {
+            organisationId: existing.organisationId,
+            eventType: 'invoice_payment_reversed',
+            previousPlanCode: sub.planCode,
+            newPlanCode: latest.planCode,
+            previousStatus: sub.status,
+            newStatus: sub.status,
+            reason: `Invoice ${existing.invoiceNumber} changed to ${nextStatus}; subscription synced to latest paid invoice ${latest.invoiceNumber}.`,
+            actorUserId: input.actorUserId,
+            actorEmail: input.actorEmail,
+            metadata: {
+              invoiceId: existing.id,
+              invoiceNumber: existing.invoiceNumber,
+              newStatus: nextStatus,
+            },
+          },
+          tx
+        );
+      } else {
+        const candidatePrevStatus = existing.previousSubscriptionStatus;
+        const restoredStatus: SubscriptionStatus =
+          candidatePrevStatus === 'trial' ||
+          candidatePrevStatus === 'grace' ||
+          candidatePrevStatus === 'suspended'
+            ? candidatePrevStatus
+            : 'grace';
+        const graceEndsAt =
+          restoredStatus === 'grace'
+            ? new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000)
+            : null;
+        const restoredPeriodEnd = existing.previousSubscriptionPeriodEnd
+          ? new Date(existing.previousSubscriptionPeriodEnd)
+          : sub.currentPeriodEnd;
+
+        await tx
+          .update(organisationSubscriptions)
+          .set({
+            status: restoredStatus,
+            graceEndsAt,
+            currentPeriodEnd: restoredPeriodEnd,
+            updatedAt: now,
+          })
+          .where(eq(organisationSubscriptions.id, sub.id));
+
+        await recordSubscriptionHistoryEntry(
+          {
+            organisationId: existing.organisationId,
+            eventType: 'invoice_payment_reversed',
+            previousPlanCode: sub.planCode,
+            newPlanCode: sub.planCode,
+            previousStatus: sub.status,
+            newStatus: restoredStatus,
+            reason: `Paid invoice ${existing.invoiceNumber} reversed to ${nextStatus}; subscription reverted to ${restoredStatus}.`,
+            actorUserId: input.actorUserId,
+            actorEmail: input.actorEmail,
+            metadata: {
+              invoiceId: existing.id,
+              invoiceNumber: existing.invoiceNumber,
+              newStatus: nextStatus,
+              restoredStatus,
+            },
+          },
+          tx
+        );
+      }
+      appliedToSubscription = false;
+    }
 
     const [updated] = await tx
       .update(subscriptionInvoices)
       .set({
-        status: input.status,
+        planCode: nextPlanCode,
+        billingCycle: nextBillingCycle,
+        amountCents: nextAmountCents,
+        currency: nextCurrency,
+        periodStart: nextPeriodStart,
+        periodEnd: nextPeriodEnd,
+        dueDate: nextDueDate,
+        status: nextStatus,
+        paymentMethod: nextPaymentMethod,
+        paymentMethodNote: nextPaymentMethodNote,
+        paymentReference: nextPaymentReference,
         paidDate: nextPaidDate,
-        notes: input.notes !== undefined ? input.notes : existing.notes,
-        updatedAt: new Date(),
+        notes: nextNotes,
+        voidReason: nextVoidReason,
+        version: existing.version + 1,
+        previousSubscriptionStatus,
+        previousSubscriptionPeriodEnd,
+        appliedToSubscription,
+        lastEditedAt: now,
+        lastEditedByEmail: input.actorEmail,
+        updatedAt: now,
       })
-      .where(eq(subscriptionInvoices.id, existing.id))
+      .where(
+        and(
+          eq(subscriptionInvoices.id, existing.id),
+          eq(subscriptionInvoices.version, existing.version)
+        )
+      )
       .returning();
 
-    const summary = `Updated manual invoice ${updated.invoiceNumber} status ${existing.status} -> ${updated.status}. Reason: ${input.reason}`;
-    await recordAuditLog(
+    if (!updated) {
+      throw new InvoiceEditError(
+        409,
+        'INVOICE_VERSION_CONFLICT',
+        'This invoice was modified concurrently. Refresh and try again.'
+      );
+    }
+
+    const [{ maxRev }] = await tx
+      .select({
+        maxRev: sql<number>`COALESCE(MAX(${invoiceRevisions.revisionNumber}), 0)::int`,
+      })
+      .from(invoiceRevisions)
+      .where(eq(invoiceRevisions.invoiceId, existing.id));
+
+    const [revision] = await tx
+      .insert(invoiceRevisions)
+      .values({
+        invoiceId: updated.id,
+        organisationId: updated.organisationId,
+        revisionNumber: Number(maxRev) + 1,
+        oldValuesJson: JSON.stringify(oldSnapshot),
+        newValuesJson: JSON.stringify(newSnapshot),
+        changedFieldsJson: JSON.stringify(changedFields),
+        actorUserId: input.actorUserId,
+        actorEmail: input.actorEmail,
+        reason: trimmedReason,
+      })
+      .returning();
+
+    const actionName =
+      nextStatus === 'void' && existing.status !== 'void'
+        ? 'platform.invoice_voided'
+        : 'platform.invoice_updated';
+
+    const platformSummary =
+      nextStatus === 'void' && existing.status !== 'void'
+        ? `Voided manual invoice ${updated.invoiceNumber} (rev ${revision.revisionNumber}). Reason: ${trimmedReason}`
+        : `Edited manual invoice ${updated.invoiceNumber} (rev ${revision.revisionNumber}; changed: ${changedFields.join(', ')}). Reason: ${trimmedReason}`;
+
+    // Org-facing audit summary intentionally omits internal edit reason and internal notes
+    const orgSummary =
+      nextStatus === 'void' && existing.status !== 'void'
+        ? `Invoice ${updated.invoiceNumber} was voided by Platform Administration.`
+        : `Invoice ${updated.invoiceNumber} record was updated by Platform Administration.`;
+
+    await writeOrgAudit(
       {
         organisationId: updated.organisationId,
         actorUserId: input.actorUserId,
         actorEmail: input.actorEmail,
-        action: 'platform.invoice_updated',
+        action: actionName,
         entityType: 'subscription',
         entityId: String(updated.id),
-        summary,
-      },
-      tx
-    );
-    await recordPlatformAuditLog(
-      {
-        actorUserId: input.actorUserId,
-        actorEmail: input.actorEmail,
-        action: 'platform.invoice_updated',
-        targetOrganisationId: updated.organisationId,
-        targetEntityType: 'subscription',
-        targetEntityId: String(updated.id),
-        reason: input.reason,
-        summary,
+        summary: orgSummary,
       },
       tx
     );
 
-    return updated;
+    await writePlatformAudit(
+      {
+        actorUserId: input.actorUserId,
+        actorEmail: input.actorEmail,
+        action: actionName,
+        targetOrganisationId: updated.organisationId,
+        targetEntityType: 'subscription',
+        targetEntityId: String(updated.id),
+        reason: trimmedReason,
+        summary: platformSummary,
+      },
+      tx
+    );
+
+    return {
+      status: 'updated' as const,
+      invoice: updated,
+      revision,
+      changedFields,
+    };
   });
+}
+
+export async function voidManualSubscriptionInvoice(input: {
+  invoiceId: number;
+  reason: string;
+  expectedVersion?: number;
+  hasRecentAuth?: boolean;
+  actorUserId: number;
+  actorEmail: string;
+}) {
+  return editManualSubscriptionInvoice({
+    invoiceId: input.invoiceId,
+    status: 'void',
+    voidReason: input.reason,
+    reason: input.reason,
+    expectedVersion: input.expectedVersion,
+    hasRecentAuth: input.hasRecentAuth,
+    actorUserId: input.actorUserId,
+    actorEmail: input.actorEmail,
+  });
+}
+
+export async function updateManualSubscriptionInvoiceStatus(input: {
+  invoiceId: number;
+  status: InvoiceStatus;
+  paidDate?: string;
+  notes?: string;
+  reason: string;
+  expectedVersion?: number;
+  hasRecentAuth?: boolean;
+  actorUserId: number;
+  actorEmail: string;
+}) {
+  const result = await editManualSubscriptionInvoice({
+    invoiceId: input.invoiceId,
+    status: input.status,
+    paidDate: input.paidDate,
+    notes: input.notes,
+    reason: input.reason,
+    expectedVersion: input.expectedVersion,
+    hasRecentAuth: input.hasRecentAuth,
+    actorUserId: input.actorUserId,
+    actorEmail: input.actorEmail,
+  });
+  if (result.status === 'not_found') return null;
+  return result.invoice;
 }
 
 export async function runSubscriptionLifecycleJob(options: {
@@ -2197,6 +2943,32 @@ export async function getPlatformBillingOverview() {
     .filter((i) => i.status === 'recorded_paid')
     .reduce((sum, i) => sum + Number(i.amountCents || 0), 0);
 
+  const totalPendingInvoicesCents = allInvoices
+    .filter((i) => i.status === 'pending')
+    .reduce((sum, i) => sum + Number(i.amountCents || 0), 0);
+
+  const voidedInvoicesCount = allInvoices.filter((i) => i.status === 'void').length;
+
+  const revisionCountRows =
+    allInvoices.length > 0
+      ? await db
+          .select({
+            invoiceId: invoiceRevisions.invoiceId,
+            cnt: count(),
+          })
+          .from(invoiceRevisions)
+          .where(
+            inArray(
+              invoiceRevisions.invoiceId,
+              allInvoices.map((i) => i.id)
+            )
+          )
+          .groupBy(invoiceRevisions.invoiceId)
+      : [];
+  const revisionCountByInvoice = new Map<number, number>(
+    revisionCountRows.map((r) => [r.invoiceId, Number(r.cnt)])
+  );
+
   return {
     summary: {
       totalOrganisations: allOrgs.length,
@@ -2209,6 +2981,8 @@ export async function getPlatformBillingOverview() {
       pendingUpgradeRequests: allRequests.filter((r) => r.status === 'pending').length,
       estimatedManualMrrCents,
       totalRecordedPaidInvoicesCents,
+      totalPendingInvoicesCents,
+      voidedInvoicesCount,
       onlinePaymentsConnected: false as const,
       billingModeLabel: 'Manual / Offline Billing Only (No Online Payment Provider Connected)',
     },
@@ -2236,6 +3010,7 @@ export async function getPlatformBillingOverview() {
     })),
     invoices: allInvoices.map((inv) => ({
       ...inv,
+      revisionCount: revisionCountByInvoice.get(inv.id) ?? 0,
       organisationName: orgMap.get(inv.organisationId)?.name || `Org #${inv.organisationId}`,
     })),
     history: recentHistory.map((h) => ({

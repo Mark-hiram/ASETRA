@@ -1611,16 +1611,59 @@ export interface SubscriptionInvoiceItem {
   currency: string;
   periodStart: string;
   periodEnd: string;
+  dueDate?: string;
   status: InvoiceStatusType;
   recordedManually: boolean;
+  paymentMethod?: 'bank_transfer' | 'mpesa' | 'cash' | 'other';
   paymentMethodNote: string;
-  notes: string;
+  paymentReference?: string;
+  notes?: string;
+  voidReason?: string;
+  replacedByInvoiceId?: number | null;
+  replacesInvoiceId?: number | null;
+  version?: number;
+  revisionCount?: number;
+  lastEditedAt?: string | null;
+  lastEditedByEmail?: string;
   issuedDate: string;
   paidDate: string;
-  recordedByUserId: number | null;
+  recordedByUserId?: number | null;
   recordedByEmail: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface InvoiceRevisionItem {
+  id: number;
+  invoiceId: number;
+  organisationId: number;
+  revisionNumber: number;
+  oldValues: Record<string, unknown>;
+  newValues: Record<string, unknown>;
+  changedFields: string[];
+  actorUserId: number | null;
+  actorEmail: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface EditManualInvoiceInput {
+  planCode?: 'starter' | 'professional' | 'enterprise';
+  billingCycle?: BillingCycleType;
+  amountCents?: number;
+  currency?: string;
+  periodStart?: string;
+  periodEnd?: string;
+  dueDate?: string;
+  status?: InvoiceStatusType;
+  paymentMethod?: 'bank_transfer' | 'mpesa' | 'cash' | 'other';
+  paymentMethodNote?: string;
+  paymentReference?: string;
+  paidDate?: string;
+  notes?: string;
+  voidReason?: string;
+  reason: string;
+  expectedVersion?: number;
 }
 
 export interface BillingSummaryResponse {
@@ -1651,6 +1694,8 @@ export interface PlatformBillingOverviewPayload {
     pendingUpgradeRequests: number;
     estimatedManualMrrCents: number;
     totalRecordedPaidInvoicesCents: number;
+    totalPendingInvoicesCents?: number;
+    voidedInvoicesCount?: number;
     onlinePaymentsConnected: false;
     billingModeLabel: string;
   };

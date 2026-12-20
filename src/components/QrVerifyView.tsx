@@ -5,12 +5,14 @@ import {
   CheckCircle2,
   CloudOff,
   QrCode,
+  ScanBarcode,
   Search,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useOfflineSync } from '../context/OfflineSyncContext';
 import { apiRequest } from '../lib/api';
+import { useBarcodeScanner } from '../lib/useBarcodeScanner';
 import {
   ASSET_CONDITIONS,
   ASSET_STATUSES,
@@ -60,6 +62,8 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
   const [offlineDraftNotice, setOfflineDraftNotice] = useState<string | null>(null);
   const [result, setResult] = useState<VerificationResult | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [scannerGunEnabled, setScannerGunEnabled] = useState(true);
+  const [queryInputEl, setQueryInputEl] = useState<HTMLInputElement | null>(null);
 
   const verifyCode = useCallback(
     async (rawInput: string) => {
@@ -132,6 +136,21 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
     }
   }, [autoStartScanNonce]);
 
+  const handleHardwareScan = useCallback(
+    (code: string) => {
+      setCameraActive(false);
+      setQuery(code);
+      verifyCode(code);
+    },
+    [verifyCode]
+  );
+
+  const { lastScan, scanCount } = useBarcodeScanner({
+    enabled: scannerGunEnabled && !cameraActive,
+    onScan: handleHardwareScan,
+    allowInInputElement: queryInputEl,
+  });
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     verifyCode(query);
@@ -154,6 +173,7 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
+              ref={setQueryInputEl}
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -180,6 +200,28 @@ export const QrVerifyView: React.FC<QrVerifyViewProps> = ({
             <span>{cameraActive ? 'Stop Camera' : 'Scan QR'}</span>
           </button>
         </form>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setScannerGunEnabled((v) => !v)}
+            className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1 rounded-md border font-medium cursor-pointer transition-colors ${
+              scannerGunEnabled
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : 'bg-slate-50 border-slate-300 text-slate-600'
+            }`}
+          >
+            <ScanBarcode className="w-3.5 h-3.5" />
+            <span>
+              {scannerGunEnabled ? 'Scanner Gun Ready (Continuous)' : 'Scanner Gun Paused'}
+            </span>
+          </button>
+          {lastScan && (
+            <span className="font-mono text-slate-500">
+              Last scan #{scanCount}: <strong className="text-[#0F1E36]">{lastScan}</strong>
+            </span>
+          )}
+        </div>
 
         {cameraActive && (
           <div className="mt-4 max-w-md">

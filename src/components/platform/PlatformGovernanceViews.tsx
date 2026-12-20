@@ -1,13 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Ban,
   Building2,
   CheckCircle2,
   Clock,
   FileText,
   Filter,
+  History,
   KeyRound,
   Lock,
+  Pencil,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   ShieldAlert,
@@ -16,7 +20,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  ALLOWED_INVOICE_CURRENCIES,
   BILLING_CYCLES,
+  INVOICE_PAYMENT_METHODS,
   INVOICE_STATUSES,
   ORGANISATION_STATUSES,
   ORGANISATION_TYPES,
@@ -24,10 +30,13 @@ import {
   SUBSCRIPTION_STATUSES,
   formatCentsUsd,
   formatStorageBytes,
+  getPaymentMethodLabel,
   getRoleLabel,
 } from '../../shared/asetra';
 import type {
   BillingCycleType,
+  EditManualInvoiceInput,
+  InvoiceRevisionItem,
   InvoiceStatusType,
   PlatformAuditLogRecord,
   PlatformBillingOverviewPayload,
@@ -1187,13 +1196,50 @@ export interface CreateManualInvoiceInput {
   planCode: 'starter' | 'professional' | 'enterprise';
   billingCycle: BillingCycleType;
   amountCents?: number;
+  currency?: string;
   periodStart: string;
   periodEnd: string;
+  dueDate?: string;
   status: InvoiceStatusType;
+  paymentMethod?: 'bank_transfer' | 'mpesa' | 'cash' | 'other';
   paymentMethodNote?: string;
+  paymentReference?: string;
   notes?: string;
   issuedDate?: string;
   paidDate?: string;
+  replacesInvoiceId?: number;
+}
+
+const INVOICE_FIELD_LABELS: Record<string, string> = {
+  planCode: 'Plan',
+  billingCycle: 'Billing cycle',
+  amountCents: 'Amount',
+  currency: 'Currency',
+  periodStart: 'Period start',
+  periodEnd: 'Period end',
+  dueDate: 'Due date',
+  status: 'Status',
+  paymentMethod: 'Payment method',
+  paymentMethodNote: 'Payment method note',
+  paymentReference: 'Payment reference',
+  paidDate: 'Payment date',
+  notes: 'Internal notes',
+  voidReason: 'Void reason',
+  replacedByInvoiceId: 'Replaced by invoice',
+};
+
+function formatRevisionFieldValue(field: string, value: unknown, currency = 'USD'): string {
+  if (value === null || value === undefined || value === '') return '—';
+  if (field === 'amountCents' && typeof value === 'number') {
+    return formatCentsUsd(value, currency);
+  }
+  if (field === 'paymentMethod') {
+    return getPaymentMethodLabel(String(value));
+  }
+  if (field === 'status') {
+    return INVOICE_STATUSES.find((s) => s.value === value)?.label || String(value);
+  }
+  return String(value);
 }
 
 export const SubscriptionsSection: React.FC<{
@@ -1216,6 +1262,18 @@ export const SubscriptionsSection: React.FC<{
     invoiceId: number,
     payload: { status: InvoiceStatusType; paidDate?: string; reason: string }
   ) => Promise<boolean>;
+  onEditInvoice: (invoiceId: number, payload: EditManualInvoiceInput) => Promise<boolean>;
+  onVoidInvoice: (
+    invoiceId: number,
+    payload: { reason: string; expectedVersion?: number }
+  ) => Promise<boolean>;
+  onReplaceInvoice: (
+    originalInvoiceId: number,
+    payload: CreateManualInvoiceInput
+  ) => Promise<boolean>;
+  onFetchInvoiceRevisions: (
+    invoiceId: number
+  ) => Promise<{ invoiceNumber: string; revisions: InvoiceRevisionItem[] } | null>;
   onNavigateOrganisations: () => void;
 }> = ({
   organisations,
@@ -1227,6 +1285,10 @@ export const SubscriptionsSection: React.FC<{
   onResolveUpgradeRequest,
   onCreateManualInvoice,
   onUpdateInvoiceStatus,
+  onEditInvoice,
+  onVoidInvoice,
+  onReplaceInvoice,
+  onFetchInvoiceRevisions,
 }) => {
   const [tenantQuery, setTenantQuery] = useState('');
   const [tenantPlanFilter, setTenantPlanFilter] = useState('all');
@@ -1261,27 +1323,67 @@ export const SubscriptionsSection: React.FC<{
 
   // Record Manual Invoice Modal
   const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
+  const [replaceSourceInvoice, setReplaceSourceInvoice] = useState<SubscriptionInvoiceItem | null>(
+    null
+  );
   const [invoiceForm, setInvoiceForm] = useState({
     organisationId: '',
     planCode: 'professional' as 'starter' | 'professional' | 'enterprise',
     billingCycle: 'monthly' as BillingCycleType,
     amountUsd: '149.00',
+    currency: 'USD',
     periodStart: new Date().toISOString().slice(0, 10),
     periodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    dueDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
     status: 'recorded_paid' as InvoiceStatusType,
+    paymentMethod: 'bank_transfer' as 'bank_transfer' | 'mpesa' | 'cash' | 'other',
     paymentMethodNote: 'Manual / Offline Bank Transfer — No Online Payment Provider',
+    paymentReference: '',
     notes: '',
     paidDate: new Date().toISOString().slice(0, 10),
   });
   const [creatingInvoice, setCreatingInvoice] = useState(false);
 
-  // Update Invoice Status Modal
+  // Update Invoice Status Modal (quick Mark Paid)
   const [invoiceStatusTarget, setInvoiceStatusTarget] = useState<{
     invoice: SubscriptionInvoiceItem;
     nextStatus: InvoiceStatusType;
   } | null>(null);
   const [invoiceStatusReason, setInvoiceStatusReason] = useState('');
   const [updatingInvoice, setUpdatingInvoice] = useState(false);
+
+  // Edit Manual Invoice Modal (with confirmation step)
+  const [editInvoiceTarget, setEditInvoiceTarget] = useState<SubscriptionInvoiceItem | null>(null);
+  const [editInvoiceStep, setEditInvoiceStep] = useState<'form' | 'confirm'>('form');
+  const [editInvoiceError, setEditInvoiceError] = useState<string | null>(null);
+  const [savingInvoiceEdit, setSavingInvoiceEdit] = useState(false);
+  const [editInvoiceForm, setEditInvoiceForm] = useState({
+    planCode: 'professional' as 'starter' | 'professional' | 'enterprise',
+    billingCycle: 'monthly' as BillingCycleType,
+    amountDecimal: '0.00',
+    currency: 'USD',
+    periodStart: '',
+    periodEnd: '',
+    dueDate: '',
+    status: 'pending' as InvoiceStatusType,
+    paymentMethod: 'bank_transfer' as 'bank_transfer' | 'mpesa' | 'cash' | 'other',
+    paymentMethodNote: '',
+    paymentReference: '',
+    paidDate: '',
+    notes: '',
+    voidReason: '',
+    reason: '',
+  });
+
+  // Void Invoice Modal
+  const [voidInvoiceTarget, setVoidInvoiceTarget] = useState<SubscriptionInvoiceItem | null>(null);
+  const [voidReasonInput, setVoidReasonInput] = useState('');
+  const [voidingInvoice, setVoidingInvoice] = useState(false);
+
+  // Revision History Modal
+  const [historyInvoice, setHistoryInvoice] = useState<SubscriptionInvoiceItem | null>(null);
+  const [revisionRows, setRevisionRows] = useState<InvoiceRevisionItem[]>([]);
+  const [loadingRevisions, setLoadingRevisions] = useState(false);
 
   // Printable Receipt Preview Modal
   const [previewInvoice, setPreviewInvoice] = useState<SubscriptionInvoiceItem | null>(null);
@@ -1363,16 +1465,45 @@ export const SubscriptionsSection: React.FC<{
     const chosenPlan = planCode || 'professional';
     const priceCents =
       chosenPlan === 'enterprise' ? 39900 : chosenPlan === 'professional' ? 14900 : 4900;
+    const today = new Date().toISOString().slice(0, 10);
+    setReplaceSourceInvoice(null);
     setInvoiceForm({
       organisationId: String(defaultOrgId),
       planCode: chosenPlan,
       billingCycle: 'monthly',
       amountUsd: (priceCents / 100).toFixed(2),
-      periodStart: new Date().toISOString().slice(0, 10),
+      currency: 'USD',
+      periodStart: today,
       periodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
-      status: 'recorded_paid',
+      dueDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+      status: 'pending',
+      paymentMethod: 'bank_transfer',
       paymentMethodNote: 'Manual / Offline Bank Transfer — No Online Payment Provider',
+      paymentReference: '',
       notes: '',
+      paidDate: today,
+    });
+    setInvoiceModalOpen(true);
+  };
+
+  const openReplaceInvoiceModal = (original: SubscriptionInvoiceItem) => {
+    setReplaceSourceInvoice(original);
+    setInvoiceForm({
+      organisationId: String(original.organisationId),
+      planCode: (original.planCode === 'enterprise' || original.planCode === 'professional'
+        ? original.planCode
+        : 'starter') as 'starter' | 'professional' | 'enterprise',
+      billingCycle: original.billingCycle,
+      amountUsd: (original.amountCents / 100).toFixed(2),
+      currency: original.currency || 'USD',
+      periodStart: original.periodStart,
+      periodEnd: original.periodEnd,
+      dueDate: original.dueDate || original.periodStart,
+      status: 'pending',
+      paymentMethod: original.paymentMethod || 'bank_transfer',
+      paymentMethodNote: original.paymentMethodNote || '',
+      paymentReference: '',
+      notes: `Replacement for voided invoice ${original.invoiceNumber}`,
       paidDate: new Date().toISOString().slice(0, 10),
     });
     setInvoiceModalOpen(true);
@@ -1382,22 +1513,33 @@ export const SubscriptionsSection: React.FC<{
     e.preventDefault();
     const orgIdNum = Number(invoiceForm.organisationId);
     if (!Number.isInteger(orgIdNum) || orgIdNum <= 0) return;
-    const parsedCents = Math.max(0, Math.round(Number(invoiceForm.amountUsd || 0) * 100));
+    const parsedCents = Math.round(Number(invoiceForm.amountUsd || 0) * 100);
+    if (!Number.isFinite(parsedCents) || parsedCents <= 0) return;
     setCreatingInvoice(true);
-    const ok = await onCreateManualInvoice({
+    const payload: CreateManualInvoiceInput = {
       organisationId: orgIdNum,
       planCode: invoiceForm.planCode,
       billingCycle: invoiceForm.billingCycle,
-      amountCents: Number.isFinite(parsedCents) ? parsedCents : 0,
+      amountCents: parsedCents,
+      currency: invoiceForm.currency,
       periodStart: invoiceForm.periodStart,
       periodEnd: invoiceForm.periodEnd,
+      dueDate: invoiceForm.dueDate || undefined,
       status: invoiceForm.status,
+      paymentMethod: invoiceForm.paymentMethod,
       paymentMethodNote: invoiceForm.paymentMethodNote.trim(),
+      paymentReference: invoiceForm.paymentReference.trim(),
       notes: invoiceForm.notes.trim(),
       paidDate: invoiceForm.status === 'recorded_paid' ? invoiceForm.paidDate : undefined,
-    });
+    };
+    const ok = replaceSourceInvoice
+      ? await onReplaceInvoice(replaceSourceInvoice.id, payload)
+      : await onCreateManualInvoice(payload);
     setCreatingInvoice(false);
-    if (ok) setInvoiceModalOpen(false);
+    if (ok) {
+      setInvoiceModalOpen(false);
+      setReplaceSourceInvoice(null);
+    }
   };
 
   const handleUpdateInvoiceSubmit = async (e: React.FormEvent) => {
@@ -1416,6 +1558,185 @@ export const SubscriptionsSection: React.FC<{
     if (ok) {
       setInvoiceStatusTarget(null);
       setInvoiceStatusReason('');
+    }
+  };
+
+  const openEditInvoiceModal = (inv: SubscriptionInvoiceItem) => {
+    setEditInvoiceTarget(inv);
+    setEditInvoiceStep('form');
+    setEditInvoiceError(null);
+    setEditInvoiceForm({
+      planCode: (inv.planCode === 'enterprise' || inv.planCode === 'professional'
+        ? inv.planCode
+        : 'starter') as 'starter' | 'professional' | 'enterprise',
+      billingCycle: inv.billingCycle,
+      amountDecimal: (inv.amountCents / 100).toFixed(2),
+      currency: inv.currency || 'USD',
+      periodStart: inv.periodStart,
+      periodEnd: inv.periodEnd,
+      dueDate: inv.dueDate || inv.issuedDate || '',
+      status: inv.status,
+      paymentMethod: inv.paymentMethod || 'bank_transfer',
+      paymentMethodNote: inv.paymentMethodNote || '',
+      paymentReference: inv.paymentReference || '',
+      paidDate: inv.paidDate || '',
+      notes: inv.notes || '',
+      voidReason: inv.voidReason || '',
+      reason: '',
+    });
+  };
+
+  const editDiffEntries = useMemo(() => {
+    if (!editInvoiceTarget) return [];
+    const parsedCents = Math.round(Number(editInvoiceForm.amountDecimal || 0) * 100);
+    const candidates: Array<{ field: string; before: unknown; after: unknown }> = [
+      { field: 'planCode', before: editInvoiceTarget.planCode, after: editInvoiceForm.planCode },
+      {
+        field: 'billingCycle',
+        before: editInvoiceTarget.billingCycle,
+        after: editInvoiceForm.billingCycle,
+      },
+      { field: 'amountCents', before: editInvoiceTarget.amountCents, after: parsedCents },
+      {
+        field: 'currency',
+        before: editInvoiceTarget.currency || 'USD',
+        after: editInvoiceForm.currency,
+      },
+      {
+        field: 'periodStart',
+        before: editInvoiceTarget.periodStart,
+        after: editInvoiceForm.periodStart,
+      },
+      { field: 'periodEnd', before: editInvoiceTarget.periodEnd, after: editInvoiceForm.periodEnd },
+      { field: 'dueDate', before: editInvoiceTarget.dueDate || '', after: editInvoiceForm.dueDate },
+      { field: 'status', before: editInvoiceTarget.status, after: editInvoiceForm.status },
+      {
+        field: 'paymentMethod',
+        before: editInvoiceTarget.paymentMethod || 'bank_transfer',
+        after: editInvoiceForm.paymentMethod,
+      },
+      {
+        field: 'paymentMethodNote',
+        before: editInvoiceTarget.paymentMethodNote || '',
+        after: editInvoiceForm.paymentMethodNote.trim(),
+      },
+      {
+        field: 'paymentReference',
+        before: editInvoiceTarget.paymentReference || '',
+        after: editInvoiceForm.paymentReference.trim(),
+      },
+      {
+        field: 'paidDate',
+        before: editInvoiceTarget.paidDate || '',
+        after:
+          editInvoiceForm.status === 'recorded_paid' ? editInvoiceForm.paidDate.trim() : '',
+      },
+      {
+        field: 'notes',
+        before: editInvoiceTarget.notes || '',
+        after: editInvoiceForm.notes.trim(),
+      },
+    ];
+    if (editInvoiceForm.status === 'void') {
+      candidates.push({
+        field: 'voidReason',
+        before: editInvoiceTarget.voidReason || '',
+        after: editInvoiceForm.voidReason.trim() || editInvoiceForm.reason.trim(),
+      });
+    }
+    return candidates.filter((c) => String(c.before ?? '') !== String(c.after ?? ''));
+  }, [editInvoiceTarget, editInvoiceForm]);
+
+  const handleReviewInvoiceEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editInvoiceTarget) return;
+    const rawAmount = Number(editInvoiceForm.amountDecimal);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+      setEditInvoiceError('Amount must be greater than zero.');
+      return;
+    }
+    if (!/^\d+(\.\d{1,2})?$/.test(editInvoiceForm.amountDecimal.trim())) {
+      setEditInvoiceError('Amount can have at most 2 decimal places.');
+      return;
+    }
+    if (editInvoiceForm.periodEnd <= editInvoiceForm.periodStart) {
+      setEditInvoiceError('Billing period end must be after period start.');
+      return;
+    }
+    if (
+      editInvoiceForm.status === 'recorded_paid' &&
+      editInvoiceForm.paidDate &&
+      editInvoiceForm.paidDate > new Date().toISOString().slice(0, 10)
+    ) {
+      setEditInvoiceError('Payment date cannot be in the future.');
+      return;
+    }
+    if (editInvoiceForm.reason.trim().length < 5) {
+      setEditInvoiceError('A written edit reason (minimum 5 characters) is required.');
+      return;
+    }
+    if (editDiffEntries.length === 0) {
+      setEditInvoiceError('No invoice fields were changed.');
+      return;
+    }
+    setEditInvoiceError(null);
+    setEditInvoiceStep('confirm');
+  };
+
+  const handleConfirmInvoiceEdit = async () => {
+    if (!editInvoiceTarget) return;
+    const parsedCents = Math.round(Number(editInvoiceForm.amountDecimal) * 100);
+    setSavingInvoiceEdit(true);
+    const ok = await onEditInvoice(editInvoiceTarget.id, {
+      planCode: editInvoiceForm.planCode,
+      billingCycle: editInvoiceForm.billingCycle,
+      amountCents: parsedCents,
+      currency: editInvoiceForm.currency,
+      periodStart: editInvoiceForm.periodStart,
+      periodEnd: editInvoiceForm.periodEnd,
+      dueDate: editInvoiceForm.dueDate || undefined,
+      status: editInvoiceForm.status,
+      paymentMethod: editInvoiceForm.paymentMethod,
+      paymentMethodNote: editInvoiceForm.paymentMethodNote.trim(),
+      paymentReference: editInvoiceForm.paymentReference.trim(),
+      paidDate: editInvoiceForm.status === 'recorded_paid' ? editInvoiceForm.paidDate : '',
+      notes: editInvoiceForm.notes.trim(),
+      ...(editInvoiceForm.status === 'void'
+        ? { voidReason: editInvoiceForm.voidReason.trim() || editInvoiceForm.reason.trim() }
+        : {}),
+      reason: editInvoiceForm.reason.trim(),
+      expectedVersion: editInvoiceTarget.version ?? 1,
+    });
+    setSavingInvoiceEdit(false);
+    if (ok) {
+      setEditInvoiceTarget(null);
+      setEditInvoiceStep('form');
+    }
+  };
+
+  const handleVoidSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!voidInvoiceTarget) return;
+    setVoidingInvoice(true);
+    const ok = await onVoidInvoice(voidInvoiceTarget.id, {
+      reason: voidReasonInput.trim(),
+      expectedVersion: voidInvoiceTarget.version ?? 1,
+    });
+    setVoidingInvoice(false);
+    if (ok) {
+      setVoidInvoiceTarget(null);
+      setVoidReasonInput('');
+    }
+  };
+
+  const openRevisionHistory = async (inv: SubscriptionInvoiceItem) => {
+    setHistoryInvoice(inv);
+    setRevisionRows([]);
+    setLoadingRevisions(true);
+    const res = await onFetchInvoiceRevisions(inv.id);
+    setLoadingRevisions(false);
+    if (res) {
+      setRevisionRows(res.revisions);
     }
   };
 
@@ -1491,6 +1812,10 @@ export const SubscriptionsSection: React.FC<{
             {
               label: 'Recorded Paid',
               value: formatCentsUsd(summary.totalRecordedPaidInvoicesCents),
+              sub:
+                (summary.voidedInvoicesCount ?? 0) > 0
+                  ? `Excl. ${summary.voidedInvoicesCount} voided`
+                  : 'Voided excluded',
               tone: 'text-emerald-300',
             },
           ].map((card) => (
@@ -1499,6 +1824,9 @@ export const SubscriptionsSection: React.FC<{
               <div className={`mt-1 text-lg font-bold font-mono tabular-nums ${card.tone}`}>
                 {card.value}
               </div>
+              {'sub' in card && card.sub && (
+                <div className="mt-0.5 text-[10px] text-slate-500">{card.sub}</div>
+              )}
             </div>
           ))}
         </div>
@@ -1928,7 +2256,8 @@ export const SubscriptionsSection: React.FC<{
           <div>
             <h3 className="text-sm font-semibold text-white">Manual Invoices Ledger</h3>
             <p className="text-[11px] text-slate-400">
-              Sequential offline billing records (INV-YYYY-XXXX). Zero online gateways connected.
+              Immutable invoice numbers (INV-YYYY-XXXX). Every edit saves a permanent revision with
+              reason. Voided invoices stay visible and are excluded from revenue totals.
             </p>
           </div>
           <button
@@ -1946,48 +2275,143 @@ export const SubscriptionsSection: React.FC<{
         ) : (
           <>
             <div className="md:hidden divide-y divide-slate-800/80">
-              {billingData.invoices.map((inv) => (
-                <MobileRecordCard
-                  key={inv.id}
-                  dark
-                  code={`${inv.invoiceNumber} · ${inv.issuedDate}`}
-                  title={inv.organisationName || `Org #${inv.organisationId}`}
-                  subtitle={`${inv.planCode} (${inv.billingCycle}) · ${inv.periodStart} → ${inv.periodEnd}`}
-                  badge={
-                    <StatusLabel
-                      tone={subscriptionTone(inv.status)}
-                      label={inv.status.replace('_', ' ')}
+              {billingData.invoices.map((inv) => {
+                const isVoid = inv.status === 'void';
+                const replacedByInv = inv.replacedByInvoiceId
+                  ? billingData.invoices.find((x) => x.id === inv.replacedByInvoiceId)
+                  : undefined;
+                const replacesInv = inv.replacesInvoiceId
+                  ? billingData.invoices.find((x) => x.id === inv.replacesInvoiceId)
+                  : undefined;
+                return (
+                  <div key={inv.id} className={isVoid ? 'opacity-65 bg-slate-900/40' : ''}>
+                    <MobileRecordCard
+                      dark
+                      code={`${inv.invoiceNumber} · ${inv.issuedDate}${
+                        (inv.revisionCount ?? 0) > 0 ? ` · v${inv.version ?? 1}` : ''
+                      }`}
+                      title={inv.organisationName || `Org #${inv.organisationId}`}
+                      subtitle={
+                        <span className="space-y-1 block">
+                          <span>
+                            {inv.planCode} ({inv.billingCycle}) · {inv.periodStart} →{' '}
+                            {inv.periodEnd}
+                          </span>
+                          {isVoid && inv.voidReason && (
+                            <span className="block text-[11px] text-rose-300">
+                              Void reason: {inv.voidReason}
+                            </span>
+                          )}
+                          {replacesInv && (
+                            <span className="inline-block text-[10px] font-mono text-cyan-300 mr-2">
+                              Replaces {replacesInv.invoiceNumber}
+                            </span>
+                          )}
+                          {replacedByInv && (
+                            <span className="inline-block text-[10px] font-mono text-amber-300">
+                              Replaced by {replacedByInv.invoiceNumber}
+                            </span>
+                          )}
+                        </span>
+                      }
+                      badge={
+                        <StatusLabel
+                          tone={subscriptionTone(inv.status)}
+                          label={
+                            inv.status === 'recorded_paid'
+                              ? 'Paid'
+                              : inv.status === 'void'
+                              ? 'Void'
+                              : 'Unpaid'
+                          }
+                        />
+                      }
+                      summaryFields={[
+                        {
+                          label: 'Amount',
+                          value: formatCentsUsd(inv.amountCents, inv.currency),
+                        },
+                        {
+                          label: 'Method / Ref',
+                          value: `${getPaymentMethodLabel(inv.paymentMethod)}${
+                            inv.paymentReference ? ` · ${inv.paymentReference}` : ''
+                          }`,
+                        },
+                      ]}
+                      detailFields={[
+                        { label: 'Due Date', value: inv.dueDate || '—' },
+                        { label: 'Paid Date', value: inv.paidDate || '—' },
+                        { label: 'Revisions', value: String(inv.revisionCount ?? 0) },
+                        { label: 'Internal Notes', value: inv.notes || '—' },
+                      ]}
+                      actions={
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewInvoice(inv)}
+                            className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-slate-200 border border-slate-700 rounded cursor-pointer"
+                          >
+                            Receipt
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditInvoiceModal(inv)}
+                            className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-cyan-300 border border-cyan-500/40 rounded cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openRevisionHistory(inv)}
+                            className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-300 border border-slate-700 rounded cursor-pointer"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                            History
+                          </button>
+                          {inv.status === 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInvoiceStatusTarget({
+                                  invoice: inv,
+                                  nextStatus: 'recorded_paid',
+                                });
+                                setInvoiceStatusReason('');
+                              }}
+                              className="min-h-[44px] px-3 py-1.5 text-xs font-semibold text-[#060D1A] bg-emerald-400 rounded cursor-pointer"
+                            >
+                              Mark Paid
+                            </button>
+                          )}
+                          {!isVoid && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVoidInvoiceTarget(inv);
+                                setVoidReasonInput('');
+                              }}
+                              className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-rose-300 border border-rose-500/40 rounded cursor-pointer"
+                            >
+                              Void
+                            </button>
+                          )}
+                          {isVoid && !inv.replacedByInvoiceId && (
+                            <button
+                              type="button"
+                              onClick={() => openReplaceInvoiceModal(inv)}
+                              className="min-h-[44px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-[#060D1A] bg-amber-400 rounded cursor-pointer"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              Replace
+                            </button>
+                          )}
+                        </>
+                      }
                     />
-                  }
-                  summaryFields={[
-                    { label: 'Amount', value: formatCentsUsd(inv.amountCents) },
-                    { label: 'Paid Date', value: inv.paidDate || '—' },
-                  ]}
-                  actions={
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewInvoice(inv)}
-                        className="min-h-[44px] px-3 py-1.5 text-xs font-medium text-slate-200 border border-slate-700 rounded cursor-pointer"
-                      >
-                        Receipt
-                      </button>
-                      {inv.status === 'pending' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInvoiceStatusTarget({ invoice: inv, nextStatus: 'recorded_paid' });
-                            setInvoiceStatusReason('');
-                          }}
-                          className="min-h-[44px] px-3 py-1.5 text-xs font-semibold text-[#060D1A] bg-emerald-400 rounded cursor-pointer"
-                        >
-                          Mark Paid
-                        </button>
-                      )}
-                    </>
-                  }
-                />
-              ))}
+                  </div>
+                );
+              })}
             </div>
 
             <div className="hidden md:block overflow-x-auto">
@@ -1998,77 +2422,169 @@ export const SubscriptionsSection: React.FC<{
                     <th className="px-4 py-3 font-medium">Organisation</th>
                     <th className="px-4 py-3 font-medium">Plan & Period</th>
                     <th className="px-4 py-3 font-medium">Amount</th>
-                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium">Payment & Status</th>
                     <th className="px-4 py-3 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
-                  {billingData.invoices.map((inv) => (
-                    <tr key={inv.id} className="hover:bg-[#102038]/50">
-                      <td className="px-4 py-3 font-mono font-semibold text-amber-300">
-                        {inv.invoiceNumber}
-                        <div className="text-[11px] text-slate-400 font-normal">
-                          Issued {inv.issuedDate}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-white">
-                        {inv.organisationName || `Org #${inv.organisationId}`}
-                      </td>
-                      <td className="px-4 py-3 text-slate-300">
-                        <span className="capitalize">{inv.planCode}</span> ({inv.billingCycle})
-                        <div className="text-[11px] font-mono text-slate-400">
-                          {inv.periodStart} → {inv.periodEnd}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 font-mono font-semibold text-white">
-                        {formatCentsUsd(inv.amountCents)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusLabel
-                          tone={subscriptionTone(inv.status)}
-                          label={inv.status.replace('_', ' ')}
-                        />
-                        {inv.paidDate && (
-                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                            Paid {inv.paidDate}
+                  {billingData.invoices.map((inv) => {
+                    const isVoid = inv.status === 'void';
+                    const replacedByInv = inv.replacedByInvoiceId
+                      ? billingData.invoices.find((x) => x.id === inv.replacedByInvoiceId)
+                      : undefined;
+                    const replacesInv = inv.replacesInvoiceId
+                      ? billingData.invoices.find((x) => x.id === inv.replacesInvoiceId)
+                      : undefined;
+                    return (
+                      <tr
+                        key={inv.id}
+                        className={
+                          isVoid
+                            ? 'opacity-60 bg-slate-900/50 hover:opacity-80 transition-opacity'
+                            : 'hover:bg-[#102038]/50'
+                        }
+                      >
+                        <td className="px-4 py-3 font-mono font-semibold text-amber-300">
+                          <div className={isVoid ? 'line-through text-slate-400' : ''}>
+                            {inv.invoiceNumber}
                           </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewInvoice(inv)}
-                          className="px-2.5 py-1.5 text-[11px] font-medium text-slate-200 border border-slate-700 hover:bg-white/5 rounded cursor-pointer"
-                        >
-                          Receipt
-                        </button>
-                        {inv.status === 'pending' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setInvoiceStatusTarget({ invoice: inv, nextStatus: 'recorded_paid' });
-                              setInvoiceStatusReason('');
-                            }}
-                            className="px-2.5 py-1.5 text-[11px] font-semibold text-[#060D1A] bg-emerald-400 hover:bg-emerald-300 rounded cursor-pointer"
-                          >
-                            Mark Paid
-                          </button>
-                        )}
-                        {inv.status !== 'void' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setInvoiceStatusTarget({ invoice: inv, nextStatus: 'void' });
-                              setInvoiceStatusReason('');
-                            }}
-                            className="px-2.5 py-1.5 text-[11px] font-medium text-rose-300 border border-rose-500/40 hover:bg-rose-500/10 rounded cursor-pointer"
-                          >
-                            Void
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                          <div className="text-[11px] text-slate-400 font-normal">
+                            Issued {inv.issuedDate}
+                            {inv.dueDate ? ` · Due ${inv.dueDate}` : ''}
+                          </div>
+                          {(inv.revisionCount ?? 0) > 0 && (
+                            <div className="text-[10px] text-cyan-300 font-normal mt-0.5">
+                              v{inv.version ?? 1} · {inv.revisionCount} rev
+                              {inv.revisionCount === 1 ? '' : 's'}
+                            </div>
+                          )}
+                          {replacesInv && (
+                            <div className="text-[10px] text-cyan-300 font-normal mt-0.5">
+                              Replaces {replacesInv.invoiceNumber}
+                            </div>
+                          )}
+                          {replacedByInv && (
+                            <div className="text-[10px] text-amber-300 font-normal mt-0.5">
+                              Replaced by {replacedByInv.invoiceNumber}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-white">
+                          {inv.organisationName || `Org #${inv.organisationId}`}
+                        </td>
+                        <td className="px-4 py-3 text-slate-300">
+                          <span className="capitalize">{inv.planCode}</span> ({inv.billingCycle})
+                          <div className="text-[11px] font-mono text-slate-400">
+                            {inv.periodStart} → {inv.periodEnd}
+                          </div>
+                          {inv.lastEditedAt && (
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              Edited {isoDateOnly(inv.lastEditedAt)}
+                              {inv.lastEditedByEmail ? ` by ${inv.lastEditedByEmail}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-mono font-semibold text-white">
+                          <span className={isVoid ? 'line-through text-slate-400' : ''}>
+                            {formatCentsUsd(inv.amountCents, inv.currency)}
+                          </span>
+                          <div className="text-[10px] text-slate-400 font-normal">
+                            {inv.currency || 'USD'}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <StatusLabel
+                            tone={subscriptionTone(inv.status)}
+                            label={
+                              inv.status === 'recorded_paid'
+                                ? 'Paid'
+                                : inv.status === 'void'
+                                ? 'Void'
+                                : 'Unpaid'
+                            }
+                          />
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {getPaymentMethodLabel(inv.paymentMethod)}
+                            {inv.paymentReference ? ` · ${inv.paymentReference}` : ''}
+                          </div>
+                          {inv.paidDate && !isVoid && (
+                            <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                              Paid {inv.paidDate}
+                            </div>
+                          )}
+                          {isVoid && inv.voidReason && (
+                            <div className="text-[11px] text-rose-300 mt-0.5 max-w-[220px]">
+                              Void: {inv.voidReason}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewInvoice(inv)}
+                              className="px-2 py-1.5 text-[11px] font-medium text-slate-200 border border-slate-700 hover:bg-white/5 rounded cursor-pointer"
+                            >
+                              Receipt
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditInvoiceModal(inv)}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/10 rounded cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openRevisionHistory(inv)}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-slate-300 border border-slate-700 hover:bg-white/5 rounded cursor-pointer"
+                            >
+                              <History className="w-3 h-3" />
+                              History
+                            </button>
+                            {inv.status === 'pending' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInvoiceStatusTarget({
+                                    invoice: inv,
+                                    nextStatus: 'recorded_paid',
+                                  });
+                                  setInvoiceStatusReason('');
+                                }}
+                                className="px-2 py-1.5 text-[11px] font-semibold text-[#060D1A] bg-emerald-400 hover:bg-emerald-300 rounded cursor-pointer"
+                              >
+                                Mark Paid
+                              </button>
+                            )}
+                            {!isVoid && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVoidInvoiceTarget(inv);
+                                  setVoidReasonInput('');
+                                }}
+                                className="px-2 py-1.5 text-[11px] font-medium text-rose-300 border border-rose-500/40 hover:bg-rose-500/10 rounded cursor-pointer"
+                              >
+                                Void
+                              </button>
+                            )}
+                            {isVoid && !inv.replacedByInvoiceId && (
+                              <button
+                                type="button"
+                                onClick={() => openReplaceInvoiceModal(inv)}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold text-[#060D1A] bg-amber-400 hover:bg-amber-300 rounded cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Replace
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2322,13 +2838,24 @@ export const SubscriptionsSection: React.FC<{
         </ResponsiveModal>
       )}
 
-      {/* Record Manual Invoice Modal (Zero Card / Gateway Inputs) */}
+      {/* Record / Replace Manual Invoice Modal (Zero Card / Gateway Inputs) */}
       {invoiceModalOpen && (
         <ResponsiveModal
           dark
-          onClose={() => setInvoiceModalOpen(false)}
-          title="Record Manual / Offline Invoice"
-          subtitle="Logs a sequential INV-YYYY-XXXX ledger record without online payment gateways."
+          onClose={() => {
+            setInvoiceModalOpen(false);
+            setReplaceSourceInvoice(null);
+          }}
+          title={
+            replaceSourceInvoice
+              ? `Create Replacement for ${replaceSourceInvoice.invoiceNumber}`
+              : 'Record Manual / Offline Invoice'
+          }
+          subtitle={
+            replaceSourceInvoice
+              ? 'Creates a new sequentially numbered invoice linked to the voided original.'
+              : 'Logs a sequential INV-YYYY-XXXX ledger record without online payment gateways.'
+          }
           maxWidthClass="sm:max-w-xl"
         >
           <form onSubmit={handleCreateInvoiceSubmit} className="space-y-4 text-xs">
@@ -2336,11 +2863,12 @@ export const SubscriptionsSection: React.FC<{
               <label className="block font-medium text-slate-300 mb-1">Organisation *</label>
               <select
                 required
+                disabled={Boolean(replaceSourceInvoice)}
                 value={invoiceForm.organisationId}
                 onChange={(e) =>
                   setInvoiceForm((f) => ({ ...f, organisationId: e.target.value }))
                 }
-                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white disabled:opacity-60"
               >
                 {(billingData?.tenants || []).map((t) => (
                   <option key={t.organisationId} value={String(t.organisationId)}>
@@ -2350,7 +2878,7 @@ export const SubscriptionsSection: React.FC<{
               </select>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-medium text-slate-300 mb-1">Plan</label>
                 <select
@@ -2389,17 +2917,34 @@ export const SubscriptionsSection: React.FC<{
                   ))}
                 </select>
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-slate-300 mb-1">Amount (USD)</label>
+                <label className="block font-medium text-slate-300 mb-1">Amount *</label>
                 <input
                   type="number"
-                  min={0}
+                  min={0.01}
                   step="0.01"
                   required
                   value={invoiceForm.amountUsd}
                   onChange={(e) => setInvoiceForm((f) => ({ ...f, amountUsd: e.target.value }))}
                   className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
                 />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Currency *</label>
+                <select
+                  value={invoiceForm.currency}
+                  onChange={(e) => setInvoiceForm((f) => ({ ...f, currency: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                >
+                  {ALLOWED_INVOICE_CURRENCIES.map((cur) => (
+                    <option key={cur} value={cur}>
+                      {cur}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 
@@ -2425,6 +2970,18 @@ export const SubscriptionsSection: React.FC<{
                 />
               </div>
               <div>
+                <label className="block font-medium text-slate-300 mb-1">Due Date</label>
+                <input
+                  type="date"
+                  value={invoiceForm.dueDate}
+                  onChange={(e) => setInvoiceForm((f) => ({ ...f, dueDate: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
                 <label className="block font-medium text-slate-300 mb-1">Invoice Status</label>
                 <select
                   value={invoiceForm.status}
@@ -2436,18 +2993,62 @@ export const SubscriptionsSection: React.FC<{
                   }
                   className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
                 >
-                  {INVOICE_STATUSES.map((st) => (
+                  {INVOICE_STATUSES.filter((st) => st.value !== 'void').map((st) => (
                     <option key={st.value} value={st.value}>
                       {st.label}
                     </option>
                   ))}
                 </select>
               </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Payment Method</label>
+                <select
+                  value={invoiceForm.paymentMethod}
+                  onChange={(e) =>
+                    setInvoiceForm((f) => ({
+                      ...f,
+                      paymentMethod: e.target.value as 'bank_transfer' | 'mpesa' | 'cash' | 'other',
+                    }))
+                  }
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                >
+                  {INVOICE_PAYMENT_METHODS.map((pm) => (
+                    <option key={pm.value} value={pm.value}>
+                      {pm.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Payment Date</label>
+                <input
+                  type="date"
+                  max={new Date().toISOString().slice(0, 10)}
+                  disabled={invoiceForm.status !== 'recorded_paid'}
+                  value={invoiceForm.paidDate}
+                  onChange={(e) => setInvoiceForm((f) => ({ ...f, paidDate: e.target.value }))}
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono disabled:opacity-50"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">Payment Reference</label>
+              <input
+                type="text"
+                maxLength={120}
+                value={invoiceForm.paymentReference}
+                onChange={(e) =>
+                  setInvoiceForm((f) => ({ ...f, paymentReference: e.target.value }))
+                }
+                placeholder="e.g., EFT-8821 / MPESA QKL921..."
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+              />
             </div>
 
             <div>
               <label className="block font-medium text-slate-300 mb-1">
-                Offline Settlement Reference / Note
+                Offline Settlement Method Note
               </label>
               <input
                 type="text"
@@ -2461,7 +3062,9 @@ export const SubscriptionsSection: React.FC<{
             </div>
 
             <div>
-              <label className="block font-medium text-slate-300 mb-1">Ledger Notes</label>
+              <label className="block font-medium text-slate-300 mb-1">
+                Internal Ledger Notes (Platform Admin only)
+              </label>
               <textarea
                 rows={2}
                 maxLength={500}
@@ -2475,7 +3078,10 @@ export const SubscriptionsSection: React.FC<{
             <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setInvoiceModalOpen(false)}
+                onClick={() => {
+                  setInvoiceModalOpen(false);
+                  setReplaceSourceInvoice(null);
+                }}
                 className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
               >
                 Cancel
@@ -2485,14 +3091,526 @@ export const SubscriptionsSection: React.FC<{
                 disabled={creatingInvoice}
                 className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-amber-400 hover:bg-amber-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
               >
-                {creatingInvoice ? 'Recording…' : 'Record Manual Invoice'}
+                {creatingInvoice
+                  ? 'Saving…'
+                  : replaceSourceInvoice
+                  ? 'Create Replacement Invoice'
+                  : 'Record Manual Invoice'}
               </button>
             </div>
           </form>
         </ResponsiveModal>
       )}
 
-      {/* Update Manual Invoice Status Modal */}
+      {/* Edit Manual Invoice Modal (with Confirmation Step) */}
+      {editInvoiceTarget && (
+        <ResponsiveModal
+          dark
+          onClose={() => {
+            setEditInvoiceTarget(null);
+            setEditInvoiceStep('form');
+          }}
+          title={
+            editInvoiceStep === 'confirm'
+              ? `Confirm Edit — ${editInvoiceTarget.invoiceNumber}`
+              : `Edit Invoice ${editInvoiceTarget.invoiceNumber}`
+          }
+          subtitle={
+            editInvoiceStep === 'confirm'
+              ? 'Review every change below. Saving creates an immutable revision record.'
+              : `Invoice # never changes · Version ${editInvoiceTarget.version ?? 1} · Org: ${
+                  editInvoiceTarget.organisationName || `Org #${editInvoiceTarget.organisationId}`
+                }`
+          }
+          maxWidthClass="sm:max-w-2xl"
+        >
+          {editInvoiceStep === 'form' ? (
+            <form onSubmit={handleReviewInvoiceEdit} className="space-y-4 text-xs">
+              {editInvoiceError && (
+                <div className="p-2.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-200">
+                  {editInvoiceError}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Plan</label>
+                  <select
+                    value={editInvoiceForm.planCode}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({
+                        ...f,
+                        planCode: e.target.value as 'starter' | 'professional' | 'enterprise',
+                      }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                  >
+                    {SUBSCRIPTION_PLANS.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Billing Cycle</label>
+                  <select
+                    value={editInvoiceForm.billingCycle}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({
+                        ...f,
+                        billingCycle: e.target.value as BillingCycleType,
+                      }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                  >
+                    {BILLING_CYCLES.map((b) => (
+                      <option key={b.value} value={b.value}>
+                        {b.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Amount *</label>
+                  <input
+                    type="number"
+                    min={0.01}
+                    step="0.01"
+                    required
+                    value={editInvoiceForm.amountDecimal}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({ ...f, amountDecimal: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Currency *</label>
+                  <select
+                    value={editInvoiceForm.currency}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({ ...f, currency: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                  >
+                    {ALLOWED_INVOICE_CURRENCIES.map((cur) => (
+                      <option key={cur} value={cur}>
+                        {cur}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Period Start *</label>
+                  <input
+                    type="date"
+                    required
+                    value={editInvoiceForm.periodStart}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({ ...f, periodStart: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Period End *</label>
+                  <input
+                    type="date"
+                    required
+                    value={editInvoiceForm.periodEnd}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({ ...f, periodEnd: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Due Date</label>
+                  <input
+                    type="date"
+                    value={editInvoiceForm.dueDate}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({ ...f, dueDate: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Status</label>
+                  <select
+                    value={editInvoiceForm.status}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({
+                        ...f,
+                        status: e.target.value as InvoiceStatusType,
+                      }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                  >
+                    {INVOICE_STATUSES.map((st) => (
+                      <option key={st.value} value={st.value}>
+                        {st.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Payment Method</label>
+                  <select
+                    value={editInvoiceForm.paymentMethod}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({
+                        ...f,
+                        paymentMethod: e.target.value as
+                          | 'bank_transfer'
+                          | 'mpesa'
+                          | 'cash'
+                          | 'other',
+                      }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                  >
+                    {INVOICE_PAYMENT_METHODS.map((pm) => (
+                      <option key={pm.value} value={pm.value}>
+                        {pm.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Payment Date</label>
+                  <input
+                    type="date"
+                    max={new Date().toISOString().slice(0, 10)}
+                    disabled={editInvoiceForm.status !== 'recorded_paid'}
+                    value={editInvoiceForm.paidDate}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({ ...f, paidDate: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">Payment Reference</label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={editInvoiceForm.paymentReference}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({ ...f, paymentReference: e.target.value }))
+                    }
+                    placeholder="e.g., EFT-8821 / MPESA ref"
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-300 mb-1">
+                    Payment Method Note
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={editInvoiceForm.paymentMethodNote}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({ ...f, paymentMethodNote: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                  />
+                </div>
+              </div>
+
+              {editInvoiceForm.status === 'void' && (
+                <div>
+                  <label className="block font-medium text-rose-300 mb-1">
+                    Void Reason (shown to Platform Admin only)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={editInvoiceForm.voidReason}
+                    onChange={(e) =>
+                      setEditInvoiceForm((f) => ({ ...f, voidReason: e.target.value }))
+                    }
+                    placeholder="Why is this invoice being voided?"
+                    className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-rose-500/40 rounded-md px-3 py-2 text-white"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">
+                  Internal Notes (Platform Admin only)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={editInvoiceForm.notes}
+                  onChange={(e) => setEditInvoiceForm((f) => ({ ...f, notes: e.target.value }))}
+                  className="w-full bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-amber-300 mb-1">
+                  Written Reason for Edit * (min 5 characters, saved in revision history)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={5}
+                  maxLength={300}
+                  value={editInvoiceForm.reason}
+                  onChange={(e) => setEditInvoiceForm((f) => ({ ...f, reason: e.target.value }))}
+                  placeholder="e.g., Corrected payment reference and amount after bank statement check"
+                  className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-amber-500/40 rounded-md px-3 py-2 text-white"
+                />
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditInvoiceTarget(null)}
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-amber-400 hover:bg-amber-300 text-[#060D1A] rounded-md cursor-pointer"
+                >
+                  Review Changes
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-4 text-xs">
+              {editInvoiceTarget.status === 'recorded_paid' &&
+                editInvoiceForm.status !== 'recorded_paid' && (
+                  <div className="p-3 rounded-md bg-rose-500/15 border border-rose-500/40 text-rose-200">
+                    Reversing a paid invoice will automatically update the organisation&rsquo;s
+                    subscription status (restoring their previous status or moving to a 7-day grace
+                    period) and log the reversal in subscription history.
+                  </div>
+                )}
+              {(() => {
+                const newCents = Math.round(Number(editInvoiceForm.amountDecimal || 0) * 100);
+                const oldCents = editInvoiceTarget.amountCents;
+                const largeChange =
+                  oldCents > 0 && Math.abs(newCents - oldCents) / oldCents > 0.5;
+                const issuedMs = Date.parse(`${editInvoiceTarget.issuedDate}T00:00:00Z`);
+                const olderThan90 =
+                  Number.isFinite(issuedMs) &&
+                  (Date.now() - issuedMs) / (1000 * 60 * 60 * 24) > 90;
+                if (!largeChange && !olderThan90) return null;
+                return (
+                  <div className="p-3 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-200">
+                    {largeChange && olderThan90
+                      ? 'This edit changes the amount by more than 50% on an invoice older than 90 days. Recent sign-in (within 15 minutes) is required by the server.'
+                      : largeChange
+                      ? 'This edit changes the amount by more than 50%. Recent sign-in (within 15 minutes) is required by the server.'
+                      : 'This invoice is older than 90 days. Recent sign-in (within 15 minutes) is required by the server.'}
+                  </div>
+                );
+              })()}
+
+              <div className="bg-[#081221] border border-slate-800 rounded-md divide-y divide-slate-800">
+                {editDiffEntries.map((entry) => (
+                  <div
+                    key={entry.field}
+                    className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                  >
+                    <span className="font-medium text-slate-300">
+                      {INVOICE_FIELD_LABELS[entry.field] || entry.field}
+                    </span>
+                    <span className="font-mono text-[11px] break-all">
+                      <span className="text-rose-300 line-through mr-2">
+                        {formatRevisionFieldValue(
+                          entry.field,
+                          entry.before,
+                          editInvoiceTarget.currency
+                        )}
+                      </span>
+                      <span className="text-slate-500 mr-2">→</span>
+                      <span className="text-emerald-300">
+                        {formatRevisionFieldValue(
+                          entry.field,
+                          entry.after,
+                          editInvoiceForm.currency
+                        )}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-[#081221] border border-slate-800 rounded-md p-3">
+                <div className="text-[11px] text-slate-400">Written Reason</div>
+                <div className="text-white mt-0.5">{editInvoiceForm.reason.trim()}</div>
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditInvoiceStep('form')}
+                  disabled={savingInvoiceEdit}
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+                >
+                  Back to Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmInvoiceEdit}
+                  disabled={savingInvoiceEdit}
+                  className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-emerald-400 hover:bg-emerald-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
+                >
+                  {savingInvoiceEdit ? 'Saving Revision…' : 'Confirm & Save Revision'}
+                </button>
+              </div>
+            </div>
+          )}
+        </ResponsiveModal>
+      )}
+
+      {/* Void Invoice Modal */}
+      {voidInvoiceTarget && (
+        <ResponsiveModal
+          dark
+          onClose={() => setVoidInvoiceTarget(null)}
+          title={`Void Invoice ${voidInvoiceTarget.invoiceNumber}`}
+          subtitle="Voiding keeps the invoice visible in the ledger (greyed out) and removes it from revenue totals."
+        >
+          <form onSubmit={handleVoidSubmit} className="space-y-4 text-xs">
+            <div className="p-3 rounded-md bg-rose-500/15 border border-rose-500/40 text-rose-200 flex items-start gap-2">
+              <Ban className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {voidInvoiceTarget.status === 'recorded_paid'
+                  ? 'This invoice is currently marked Paid. Voiding it will revert the organisation subscription status and record a reversal entry in history.'
+                  : 'Voided invoices are never deleted. You can issue a linked replacement invoice afterwards.'}
+              </span>
+            </div>
+            <div>
+              <label className="block font-medium text-amber-300 mb-1">
+                Mandatory Void Reason * (min 5 characters, Platform Admin only)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={5}
+                maxLength={300}
+                value={voidReasonInput}
+                onChange={(e) => setVoidReasonInput(e.target.value)}
+                placeholder="e.g., Duplicate entry or bank transfer reversed"
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-rose-500/40 rounded-md px-3 py-2 text-white"
+              />
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setVoidInvoiceTarget(null)}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={voidingInvoice || voidReasonInput.trim().length < 5}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-rose-600 hover:bg-rose-500 text-white rounded-md disabled:opacity-40 cursor-pointer"
+              >
+                {voidingInvoice ? 'Voiding…' : 'Confirm Void Invoice'}
+              </button>
+            </div>
+          </form>
+        </ResponsiveModal>
+      )}
+
+      {/* Invoice Revision History Modal */}
+      {historyInvoice && (
+        <ResponsiveModal
+          dark
+          onClose={() => setHistoryInvoice(null)}
+          title={`Revision History — ${historyInvoice.invoiceNumber}`}
+          subtitle="Append-only record of every edit, status change, void, and replacement link."
+          maxWidthClass="sm:max-w-2xl"
+        >
+          <div className="space-y-3 text-xs">
+            {loadingRevisions ? (
+              <div className="py-6 text-center text-slate-400">Loading revision history…</div>
+            ) : revisionRows.length === 0 ? (
+              <div className="py-6 text-center text-slate-400">
+                No edits recorded yet. This invoice still reflects its original created values.
+              </div>
+            ) : (
+              revisionRows.map((rev) => {
+                const cur = String(rev.newValues.currency || historyInvoice.currency || 'USD');
+                const oldCur = String(rev.oldValues.currency || historyInvoice.currency || 'USD');
+                return (
+                  <div
+                    key={rev.id}
+                    className="bg-[#081221] border border-slate-800 rounded-md p-3.5 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-cyan-300">
+                        Revision #{rev.revisionNumber}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {formatDateTime(rev.createdAt)} · {rev.actorEmail}
+                      </span>
+                    </div>
+                    <div className="text-slate-200">
+                      <span className="text-slate-400">Reason: </span>
+                      {rev.reason}
+                    </div>
+                    <div className="border-t border-slate-800/80 pt-2 space-y-1">
+                      {rev.changedFields.map((field) => (
+                        <div
+                          key={field}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px]"
+                        >
+                          <span className="text-slate-400">
+                            {INVOICE_FIELD_LABELS[field] || field}
+                          </span>
+                          <span className="font-mono break-all">
+                            <span className="text-rose-300 line-through mr-1.5">
+                              {formatRevisionFieldValue(field, rev.oldValues[field], oldCur)}
+                            </span>
+                            <span className="text-slate-500 mr-1.5">→</span>
+                            <span className="text-emerald-300">
+                              {formatRevisionFieldValue(field, rev.newValues[field], cur)}
+                            </span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setHistoryInvoice(null)}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </ResponsiveModal>
+      )}
+
+      {/* Quick Mark Paid Modal */}
       {invoiceStatusTarget && (
         <ResponsiveModal
           dark
@@ -2546,7 +3664,9 @@ export const SubscriptionsSection: React.FC<{
         >
           <div className="space-y-4 text-xs">
             <div className="border border-amber-400/50 bg-amber-500/10 text-amber-200 rounded-md px-3 py-2 text-center font-bold uppercase tracking-wide">
-              MANUALLY RECORDED — NO ONLINE PAYMENT
+              {previewInvoice.status === 'void'
+                ? 'VOIDED INVOICE — EXCLUDED FROM REVENUE'
+                : 'MANUALLY RECORDED — NO ONLINE PAYMENT'}
             </div>
             <div className="bg-[#081221] border border-slate-800 rounded-md p-4 space-y-2.5">
               <div className="flex justify-between">
@@ -2567,20 +3687,42 @@ export const SubscriptionsSection: React.FC<{
                   {previewInvoice.periodStart} → {previewInvoice.periodEnd}
                 </span>
               </div>
+              {previewInvoice.dueDate && (
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Due Date</span>
+                  <span className="font-mono text-white">{previewInvoice.dueDate}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-400">Amount</span>
                 <span className="font-mono font-bold text-white">
-                  {formatCentsUsd(previewInvoice.amountCents)}
+                  {formatCentsUsd(previewInvoice.amountCents, previewInvoice.currency)}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Status</span>
                 <span className="uppercase font-semibold text-white">
-                  {previewInvoice.status.replace('_', ' ')}
+                  {previewInvoice.status === 'recorded_paid'
+                    ? 'Paid'
+                    : previewInvoice.status === 'void'
+                    ? 'Void'
+                    : 'Unpaid'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Method</span>
+                <span className="text-white">
+                  {getPaymentMethodLabel(previewInvoice.paymentMethod)}
+                  {previewInvoice.paymentReference ? ` · ${previewInvoice.paymentReference}` : ''}
                 </span>
               </div>
               <div className="pt-2 border-t border-slate-800 text-slate-300">
                 <div>{previewInvoice.paymentMethodNote}</div>
+                {previewInvoice.voidReason && (
+                  <div className="text-rose-300 mt-1">
+                    Void reason: {previewInvoice.voidReason}
+                  </div>
+                )}
                 {previewInvoice.notes && (
                   <div className="text-slate-400 mt-1">{previewInvoice.notes}</div>
                 )}
