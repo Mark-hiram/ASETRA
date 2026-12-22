@@ -18,8 +18,11 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import {
+  convertUsdCentsToCurrencyCents,
   formatCentsUsd,
+  formatRateDateLabel,
   formatStorageBytes,
+  getSubscriptionPlanRank,
   hasPermission,
 } from '../shared/asetra';
 import type {
@@ -103,7 +106,15 @@ export const BillingView: React.FC<{
   }, [fetchBillingSummary]);
 
   const openUpgradeModal = (planCode: 'starter' | 'professional' | 'enterprise') => {
-    setRequestedPlanCode(planCode);
+    const currentRank = getSubscriptionPlanRank(summary?.subscription.planCode);
+    const higherPlans = (summary?.plans || []).filter(
+      (p) => getSubscriptionPlanRank(p.code) > currentRank
+    );
+    const chosen =
+      higherPlans.find((p) => p.code === planCode)?.code ??
+      higherPlans[0]?.code ??
+      planCode;
+    setRequestedPlanCode(chosen);
     setRequestedCycle(priceDisplayCycle);
     setRequestNotes('');
     setRequestFeedback(null);
@@ -113,6 +124,14 @@ export const BillingView: React.FC<{
   const handleSubmitUpgradeRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeOrg || !canRequestUpgrade) return;
+    const currentRank = getSubscriptionPlanRank(summary?.subscription.planCode);
+    if (getSubscriptionPlanRank(requestedPlanCode) <= currentRank) {
+      setRequestFeedback({
+        type: 'error',
+        text: 'Please choose a plan tier above your current plan.',
+      });
+      return;
+    }
     setSubmittingRequest(true);
     setRequestFeedback(null);
     try {
@@ -122,10 +141,10 @@ export const BillingView: React.FC<{
         token,
         organisationId: activeOrg.organisation.id,
         body: {
-  requestedPlanCode,
-  billingCycle: requestedCycle,
-  notes: requestNotes.trim(),
-},
+          requestedPlanCode,
+          billingCycle: requestedCycle,
+          notes: requestNotes.trim(),
+        },
       });
       setRequestFeedback({
         type: 'success',
@@ -174,6 +193,19 @@ export const BillingView: React.FC<{
 
   const { subscription: sub, plans, upgradeRequests, invoices, history } = summary;
   const pendingRequestsCount = upgradeRequests.filter((r) => r.status === 'pending').length;
+  const currentPlanRank = getSubscriptionPlanRank(sub.planCode);
+  const upgradeablePlans = plans.filter((p) => getSubscriptionPlanRank(p.code) > currentPlanRank);
+  const localCurrency = (summary.organisationCurrency || 'USD').toUpperCase();
+  const localFxRate =
+    localCurrency !== 'USD' && summary.organisationExchangeRate
+      ? Number(summary.organisationExchangeRate.ratePerUsd)
+      : null;
+  const hasLocalFx = Boolean(localFxRate && Number.isFinite(localFxRate) && localFxRate > 0);
+  const formatApproxLocalPrice = (usdCents: number): string | null => {
+    if (!hasLocalFx || !localFxRate) return null;
+    const localCents = convertUsdCentsToCurrencyCents(usdCents, localFxRate, localCurrency);
+    return `approx. ${formatCentsUsd(localCents, localCurrency)}`;
+  };
 
   const usageMeters: Array<{
     key: 'users' | 'assets' | 'branches' | 'storage';
@@ -266,7 +298,7 @@ export const BillingView: React.FC<{
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
-            {canRequestUpgrade && (
+            {canRequestUpgrade && upgradeablePlans.length > 0 && (
               <button
                 type="button"
                 onClick={() => openUpgradeModal(getRecommendedUpgradePlan())}
@@ -536,11 +568,25 @@ export const BillingView: React.FC<{
                     )}
                   </div>
 
-                  <div className="text-2xl font-bold text-[#0F1E36] font-mono tabular-nums">
-                    {formatCentsUsd(priceCents)}
-                    <span className="text-xs font-normal text-slate-500">
-                      /{priceDisplayCycle === 'annual' ? 'year' : 'month'}
-                    </span>
+                  <div className="space-y-0.5">
+                    <div className="text-2xl font-bold text-[#0F1E36] font-mono tabular-nums">
+                      {formatCentsUsd(priceCents)}
+                      <span className="text-xs font-normal text-slate-500">
+                        /{priceDisplayCycle === 'annual' ? 'year' : 'month'}
+                      </span>
+                    </div>
+                    {hasLocalFx && formatApproxLocalPrice(priceCents) && (
+                      <div className="text-xs font-mono text-teal-800">
+                        {formatApproxLocalPrice(priceCents)}/
+                        {priceDisplayCycle === 'annual' ? 'year' : 'month'}
+                        {summary.organisationExchangeRate?.updatedAt && (
+                          <span className="text-[10px] font-sans text-slate-500">
+                            {' '}
+                            (rate {formatRateDateLabel(summary.organisationExchangeRate.updatedAt)})
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <p className="text-xs text-slate-600 leading-relaxed">{plan.description}</p>
@@ -575,17 +621,13 @@ export const BillingView: React.FC<{
                   </ul>
                 </div>
 
-                {canRequestUpgrade && (
+                {canRequestUpgrade && getSubscriptionPlanRank(plan.code) > currentPlanRank && (
                   <button
                     type="button"
                     onClick={() => openUpgradeModal(plan.code)}
-                    className={`w-full min-h-[44px] px-3 py-2 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
-                      isCurrent
-                        ? 'text-teal-800 bg-white border border-teal-300 hover:bg-teal-50'
-                        : 'text-white bg-[#0F1E36] hover:bg-[#1a2f52]'
-                    }`}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold rounded-md cursor-pointer transition-colors text-white bg-[#0F1E36] hover:bg-[#1a2f52]"
                   >
-                    {isCurrent ? 'Request Renewal / Cycle Change' : `Request ${plan.name}`}
+                    {`Request ${plan.name}`}
                   </button>
                 )}
               </div>
@@ -890,25 +932,37 @@ export const BillingView: React.FC<{
             Submitting this request notifies the Platform Super Admin and logs an audit entry.
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#0F1E36] mb-1.5">
-              Requested Plan Tier
-            </label>
-            <select
-              value={requestedPlanCode}
-              onChange={(e) =>
-                setRequestedPlanCode(e.target.value as 'starter' | 'professional' | 'enterprise')
-              }
-              className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm border border-slate-300 rounded-md bg-white text-[#0F1E36] focus:outline-none focus:border-teal-600"
-            >
-              {plans.map((p) => (
-                <option key={p.code} value={p.code}>
-                  {p.name} — {formatCentsUsd(p.monthlyPriceCents)}/mo or{' '}
-                  {formatCentsUsd(p.annualPriceCents)}/yr
-                </option>
-              ))}
-            </select>
-          </div>
+          {upgradeablePlans.length === 0 ? (
+            <div className="bg-teal-50 border border-teal-200 rounded-md p-3 text-xs text-teal-800">
+              Your organisation is already on the highest available plan tier ({sub.planCode.toUpperCase()}).
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-semibold text-[#0F1E36] mb-1.5">
+                Requested Plan Tier
+              </label>
+              <select
+                value={requestedPlanCode}
+                onChange={(e) =>
+                  setRequestedPlanCode(e.target.value as 'starter' | 'professional' | 'enterprise')
+                }
+                className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm border border-slate-300 rounded-md bg-white text-[#0F1E36] focus:outline-none focus:border-teal-600"
+              >
+                {upgradeablePlans.map((p) => {
+                  const localMonthly = formatApproxLocalPrice(p.monthlyPriceCents);
+                  const localAnnual = formatApproxLocalPrice(p.annualPriceCents);
+                  return (
+                    <option key={p.code} value={p.code}>
+                      {p.name} — {formatCentsUsd(p.monthlyPriceCents)}/mo
+                      {localMonthly ? ` (${localMonthly})` : ''} or{' '}
+                      {formatCentsUsd(p.annualPriceCents)}/yr
+                      {localAnnual ? ` (${localAnnual})` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold text-[#0F1E36] mb-1.5">
@@ -959,7 +1013,7 @@ export const BillingView: React.FC<{
             </button>
             <button
               type="submit"
-              disabled={submittingRequest}
+              disabled={submittingRequest || upgradeablePlans.length === 0}
               className="min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-50 rounded-md cursor-pointer"
             >
               {submittingRequest ? 'Submitting Request…' : 'Submit Upgrade Request'}

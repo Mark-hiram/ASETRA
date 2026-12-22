@@ -1601,6 +1601,26 @@ export interface SubscriptionUpgradeRequestItem {
   updatedAt: string;
 }
 
+export interface PlatformExchangeRateItem {
+  id: number;
+  currency: string;
+  ratePerUsd: string;
+  needsReview: boolean;
+  updatedAt: string;
+  updatedByEmail: string;
+}
+
+export interface PlatformExchangeRateHistoryItem {
+  id: number;
+  currency: string;
+  oldRatePerUsd: string;
+  newRatePerUsd: string;
+  actorUserId: number | null;
+  actorEmail: string;
+  reason: string;
+  createdAt: string;
+}
+
 export interface SubscriptionInvoiceItem {
   id: number;
   organisationId: number;
@@ -1610,6 +1630,10 @@ export interface SubscriptionInvoiceItem {
   billingCycle: BillingCycleType;
   amountCents: number;
   currency: string;
+  baseUsdAmount?: string | null;
+  fxRateUsed?: string | null;
+  fxRateDate?: string | null;
+  amountOverridden?: boolean;
   periodStart: string;
   periodEnd: string;
   dueDate?: string;
@@ -1653,6 +1677,7 @@ export interface EditManualInvoiceInput {
   billingCycle?: BillingCycleType;
   amountCents?: number;
   currency?: string;
+  amountOverridden?: boolean;
   periodStart?: string;
   periodEnd?: string;
   dueDate?: string;
@@ -1669,6 +1694,13 @@ export interface EditManualInvoiceInput {
 
 export interface BillingSummaryResponse {
   subscription: EvaluatedSubscriptionStatus;
+  organisationCurrency?: string;
+  organisationExchangeRate?: {
+    currency: string;
+    ratePerUsd: string;
+    needsReview: boolean;
+    updatedAt: string;
+  } | null;
   plans: SubscriptionPlanItem[];
   history: SubscriptionHistoryItem[];
   upgradeRequests: SubscriptionUpgradeRequestItem[];
@@ -1705,6 +1737,8 @@ export interface PlatformBillingOverviewPayload {
   upgradeRequests: SubscriptionUpgradeRequestItem[];
   invoices: SubscriptionInvoiceItem[];
   history: SubscriptionHistoryItem[];
+  exchangeRates?: PlatformExchangeRateItem[];
+  exchangeRateHistory?: PlatformExchangeRateHistoryItem[];
 }
 
 

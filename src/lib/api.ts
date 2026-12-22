@@ -17,6 +17,12 @@ export async function apiRequest<T>(
     body?: unknown;
   }
 ): Promise<T> {
+  if (typeof options.body === 'string') {
+    throw new TypeError(
+      `apiRequest("${path}") received a string body. Pass a plain object instead; apiRequest JSON-stringifies body automatically.`
+    );
+  }
+
   const headers: Record<string, string> = {
     Authorization: `Bearer ${options.token}`,
   };

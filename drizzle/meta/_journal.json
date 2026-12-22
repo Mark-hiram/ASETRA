@@ -29,6 +29,13 @@
       "when": 1797781966259,
       "tag": "0003_invoice_revisions_and_editing",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797926400000,
+      "tag": "0004_platform_exchange_rates",
+      "breakpoints": true
     }
   ]
 }

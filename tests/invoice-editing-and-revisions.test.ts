@@ -396,6 +396,7 @@ describe('Manual Invoice Editing, Revisions, Voiding & Safety Rules', () => {
       body: {
         amountCents: 16000,
         currency: 'KES',
+        amountOverridden: true,
         paymentMethod: 'mpesa',
         paymentReference: 'QKL99881',
         notes: 'CONFIDENTIAL internal reconciliation note',
@@ -431,6 +432,7 @@ describe('Manual Invoice Editing, Revisions, Voiding & Safety Rules', () => {
       billingCycle: 'monthly',
       amountCents: 10000,
       currency: 'USD',
+      amountOverridden: true,
       periodStart: '2026-02-01',
       periodEnd: '2026-02-28',
       status: 'pending',
@@ -575,6 +577,7 @@ describe('Manual Invoice Editing, Revisions, Voiding & Safety Rules', () => {
       billingCycle: 'monthly',
       amountCents: 10000,
       currency: 'USD',
+      amountOverridden: true,
       periodStart: '2026-04-01',
       periodEnd: '2026-04-30',
       status: 'pending',

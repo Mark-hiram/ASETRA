@@ -1446,6 +1446,10 @@ export const subscriptionInvoices = pgTable(
     billingCycle: text('billing_cycle').notNull().default('monthly'),
     amountCents: integer('amount_cents').notNull().default(0),
     currency: text('currency').notNull().default('USD'),
+    baseUsdAmount: numeric('base_usd_amount', { precision: 18, scale: 2 }),
+    fxRateUsed: numeric('fx_rate_used', { precision: 18, scale: 6 }),
+    fxRateDate: timestamp('fx_rate_date'),
+    amountOverridden: boolean('amount_overridden').notNull().default(false),
     periodStart: text('period_start').notNull(), // YYYY-MM-DD
     periodEnd: text('period_end').notNull(), // YYYY-MM-DD
     dueDate: text('due_date').notNull().default(''), // YYYY-MM-DD
@@ -1506,6 +1510,41 @@ export const invoiceRevisions = pgTable(
   (table) => [
     uniqueIndex('invoice_revisions_invoice_rev_idx').on(table.invoiceId, table.revisionNumber),
     index('invoice_revisions_org_created_idx').on(table.organisationId, table.createdAt),
+  ]
+);
+
+export const platformExchangeRates = pgTable(
+  'platform_exchange_rates',
+  {
+    id: serial('id').primaryKey(),
+    currency: text('currency').notNull().unique(),
+    ratePerUsd: numeric('rate_per_usd', { precision: 18, scale: 6 }).notNull(),
+    needsReview: boolean('needs_review').notNull().default(true),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+    updatedByEmail: text('updated_by_email').notNull().default('Seeded — needs review'),
+  },
+  (table) => [check('platform_exchange_rates_positive', sql`${table.ratePerUsd} > 0`)]
+);
+
+export const platformExchangeRateHistory = pgTable(
+  'platform_exchange_rate_history',
+  {
+    id: serial('id').primaryKey(),
+    currency: text('currency').notNull(),
+    oldRatePerUsd: numeric('old_rate_per_usd', { precision: 18, scale: 6 }).notNull(),
+    newRatePerUsd: numeric('new_rate_per_usd', { precision: 18, scale: 6 }).notNull(),
+    actorUserId: integer('actor_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    actorEmail: text('actor_email').notNull().default(''),
+    reason: text('reason').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('platform_exchange_rate_history_currency_created_idx').on(
+      table.currency,
+      table.createdAt
+    ),
   ]
 );
 

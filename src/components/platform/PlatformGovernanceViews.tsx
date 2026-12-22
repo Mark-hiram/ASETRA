@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   Building2,
   CheckCircle2,
@@ -28,10 +29,16 @@ import {
   ORGANISATION_TYPES,
   SUBSCRIPTION_PLANS,
   SUBSCRIPTION_STATUSES,
+  convertUsdCentsToCurrencyCents,
+  formatAmountInputValue,
   formatCentsUsd,
+  formatFxBreakdownLine,
+  formatRateDateLabel,
   formatStorageBytes,
+  getCurrencyDecimals,
   getPaymentMethodLabel,
   getRoleLabel,
+  isExchangeRateStale,
 } from '../../shared/asetra';
 import type {
   BillingCycleType,
@@ -41,6 +48,7 @@ import type {
   PlatformAuditLogRecord,
   PlatformBillingOverviewPayload,
   PlatformBillingTenantRow,
+  PlatformExchangeRateItem,
   PlatformOrganisationSummary,
   PlatformSecurityPayload,
   PlatformSupportInspectionPayload,
@@ -1197,6 +1205,7 @@ export interface CreateManualInvoiceInput {
   billingCycle: BillingCycleType;
   amountCents?: number;
   currency?: string;
+  amountOverridden?: boolean;
   periodStart: string;
   periodEnd: string;
   dueDate?: string;
@@ -1215,6 +1224,10 @@ const INVOICE_FIELD_LABELS: Record<string, string> = {
   billingCycle: 'Billing cycle',
   amountCents: 'Amount',
   currency: 'Currency',
+  baseUsdAmount: 'Base USD amount',
+  fxRateUsed: 'FX rate used',
+  fxRateDate: 'FX rate date',
+  amountOverridden: 'Amount overridden',
   periodStart: 'Period start',
   periodEnd: 'Period end',
   dueDate: 'Due date',
@@ -1274,6 +1287,10 @@ export const SubscriptionsSection: React.FC<{
   onFetchInvoiceRevisions: (
     invoiceId: number
   ) => Promise<{ invoiceNumber: string; revisions: InvoiceRevisionItem[] } | null>;
+  onUpdateExchangeRate: (
+    currency: string,
+    payload: { ratePerUsd: number; reason: string }
+  ) => Promise<boolean>;
   onNavigateOrganisations: () => void;
 }> = ({
   organisations,
@@ -1289,6 +1306,7 @@ export const SubscriptionsSection: React.FC<{
   onVoidInvoice,
   onReplaceInvoice,
   onFetchInvoiceRevisions,
+  onUpdateExchangeRate,
 }) => {
   const [tenantQuery, setTenantQuery] = useState('');
   const [tenantPlanFilter, setTenantPlanFilter] = useState('all');
@@ -1343,6 +1361,7 @@ export const SubscriptionsSection: React.FC<{
     paidDate: new Date().toISOString().slice(0, 10),
   });
   const [creatingInvoice, setCreatingInvoice] = useState(false);
+  const [invoiceAmountOverridden, setInvoiceAmountOverridden] = useState(false);
 
   // Update Invoice Status Modal (quick Mark Paid)
   const [invoiceStatusTarget, setInvoiceStatusTarget] = useState<{
@@ -1357,6 +1376,7 @@ export const SubscriptionsSection: React.FC<{
   const [editInvoiceStep, setEditInvoiceStep] = useState<'form' | 'confirm'>('form');
   const [editInvoiceError, setEditInvoiceError] = useState<string | null>(null);
   const [savingInvoiceEdit, setSavingInvoiceEdit] = useState(false);
+  const [editAmountOverridden, setEditAmountOverridden] = useState(false);
   const [editInvoiceForm, setEditInvoiceForm] = useState({
     planCode: 'professional' as 'starter' | 'professional' | 'enterprise',
     billingCycle: 'monthly' as BillingCycleType,
@@ -1387,6 +1407,141 @@ export const SubscriptionsSection: React.FC<{
 
   // Printable Receipt Preview Modal
   const [previewInvoice, setPreviewInvoice] = useState<SubscriptionInvoiceItem | null>(null);
+
+  // Exchange Rate Edit & History Modals
+  const [editRateTarget, setEditRateTarget] = useState<PlatformExchangeRateItem | null>(null);
+  const [editRateValue, setEditRateValue] = useState('');
+  const [editRateReason, setEditRateReason] = useState('');
+  const [editRateError, setEditRateError] = useState<string | null>(null);
+  const [savingRate, setSavingRate] = useState(false);
+  const [rateHistoryOpen, setRateHistoryOpen] = useState(false);
+  const [rateHistoryCurrencyFilter, setRateHistoryCurrencyFilter] = useState<string>('all');
+
+  const exchangeRatesMap = useMemo(() => {
+    const map = new Map<string, PlatformExchangeRateItem>();
+    for (const r of billingData?.exchangeRates || []) {
+      map.set(r.currency.toUpperCase(), r);
+    }
+    return map;
+  }, [billingData?.exchangeRates]);
+
+  const computeCalculatedInvoice = (
+    planCode: 'starter' | 'professional' | 'enterprise',
+    billingCycle: BillingCycleType,
+    currency: string
+  ): {
+    usdCents: number;
+    rateItem: PlatformExchangeRateItem | null;
+    convertedCents: number | null;
+    inputValue: string;
+    breakdownLine: string | null;
+  } => {
+    const planRow = billingData?.plans.find((p) => p.code === planCode);
+    const usdCents = planRow
+      ? billingCycle === 'annual'
+        ? planRow.annualPriceCents
+        : planRow.monthlyPriceCents
+      : 0;
+    const upper = (currency || 'USD').trim().toUpperCase();
+    const rateItem = exchangeRatesMap.get(upper) ?? null;
+    if (!rateItem || usdCents <= 0) {
+      return {
+        usdCents,
+        rateItem,
+        convertedCents: null,
+        inputValue: '',
+        breakdownLine: null,
+      };
+    }
+    const rateNum = Number(rateItem.ratePerUsd);
+    if (!Number.isFinite(rateNum) || rateNum <= 0) {
+      return {
+        usdCents,
+        rateItem,
+        convertedCents: null,
+        inputValue: '',
+        breakdownLine: null,
+      };
+    }
+    const convertedCents = convertUsdCentsToCurrencyCents(usdCents, rateNum, upper);
+    return {
+      usdCents,
+      rateItem,
+      convertedCents,
+      inputValue: formatAmountInputValue(convertedCents, upper),
+      breakdownLine: formatFxBreakdownLine({
+        usdCents,
+        ratePerUsd: rateNum,
+        currency: upper,
+        convertedCents,
+        rateUpdatedAt: rateItem.updatedAt,
+      }),
+    };
+  };
+
+  const createInvoiceCalc = useMemo(
+    () =>
+      computeCalculatedInvoice(
+        invoiceForm.planCode,
+        invoiceForm.billingCycle,
+        invoiceForm.currency
+      ),
+    [invoiceForm.planCode, invoiceForm.billingCycle, invoiceForm.currency, billingData?.plans, exchangeRatesMap]
+  );
+
+  const editInvoiceCalc = useMemo(
+    () =>
+      computeCalculatedInvoice(
+        editInvoiceForm.planCode,
+        editInvoiceForm.billingCycle,
+        editInvoiceForm.currency
+      ),
+    [
+      editInvoiceForm.planCode,
+      editInvoiceForm.billingCycle,
+      editInvoiceForm.currency,
+      billingData?.plans,
+      exchangeRatesMap,
+    ]
+  );
+
+  const filteredRateHistory = useMemo(() => {
+    const all = billingData?.exchangeRateHistory || [];
+    if (rateHistoryCurrencyFilter === 'all') return all;
+    return all.filter((h) => h.currency === rateHistoryCurrencyFilter);
+  }, [billingData?.exchangeRateHistory, rateHistoryCurrencyFilter]);
+
+  const openEditRateModal = (rate: PlatformExchangeRateItem) => {
+    setEditRateTarget(rate);
+    setEditRateValue(String(Number(rate.ratePerUsd)));
+    setEditRateReason('');
+    setEditRateError(null);
+  };
+
+  const handleSaveExchangeRate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editRateTarget) return;
+    const numeric = Number(editRateValue);
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      setEditRateError('Exchange rate must be a number greater than zero.');
+      return;
+    }
+    if (editRateReason.trim().length < 5) {
+      setEditRateError('A written reason (minimum 5 characters) is required.');
+      return;
+    }
+    setSavingRate(true);
+    setEditRateError(null);
+    const ok = await onUpdateExchangeRate(editRateTarget.currency, {
+      ratePerUsd: numeric,
+      reason: editRateReason.trim(),
+    });
+    setSavingRate(false);
+    if (ok) {
+      setEditRateTarget(null);
+      setEditRateReason('');
+    }
+  };
 
   const openEditTenant = (row: PlatformBillingTenantRow) => {
     const s = row.subscription;
@@ -1463,16 +1618,17 @@ export const SubscriptionsSection: React.FC<{
       organisations[0]?.organisation.id ??
       '';
     const chosenPlan = planCode || 'professional';
-    const priceCents =
-      chosenPlan === 'enterprise' ? 39900 : chosenPlan === 'professional' ? 14900 : 4900;
+    const initialCurrency = 'USD';
+    const calc = computeCalculatedInvoice(chosenPlan, 'monthly', initialCurrency);
     const today = new Date().toISOString().slice(0, 10);
     setReplaceSourceInvoice(null);
+    setInvoiceAmountOverridden(false);
     setInvoiceForm({
       organisationId: String(defaultOrgId),
       planCode: chosenPlan,
       billingCycle: 'monthly',
-      amountUsd: (priceCents / 100).toFixed(2),
-      currency: 'USD',
+      amountUsd: calc.inputValue || '0.00',
+      currency: initialCurrency,
       periodStart: today,
       periodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
       dueDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
@@ -1488,14 +1644,17 @@ export const SubscriptionsSection: React.FC<{
 
   const openReplaceInvoiceModal = (original: SubscriptionInvoiceItem) => {
     setReplaceSourceInvoice(original);
+    const chosenPlan = (original.planCode === 'enterprise' || original.planCode === 'professional'
+      ? original.planCode
+      : 'starter') as 'starter' | 'professional' | 'enterprise';
+    const cur = original.currency || 'USD';
+    setInvoiceAmountOverridden(Boolean(original.amountOverridden));
     setInvoiceForm({
       organisationId: String(original.organisationId),
-      planCode: (original.planCode === 'enterprise' || original.planCode === 'professional'
-        ? original.planCode
-        : 'starter') as 'starter' | 'professional' | 'enterprise',
+      planCode: chosenPlan,
       billingCycle: original.billingCycle,
-      amountUsd: (original.amountCents / 100).toFixed(2),
-      currency: original.currency || 'USD',
+      amountUsd: formatAmountInputValue(original.amountCents, cur),
+      currency: cur,
       periodStart: original.periodStart,
       periodEnd: original.periodEnd,
       dueDate: original.dueDate || original.periodStart,
@@ -1522,6 +1681,7 @@ export const SubscriptionsSection: React.FC<{
       billingCycle: invoiceForm.billingCycle,
       amountCents: parsedCents,
       currency: invoiceForm.currency,
+      amountOverridden: invoiceAmountOverridden,
       periodStart: invoiceForm.periodStart,
       periodEnd: invoiceForm.periodEnd,
       dueDate: invoiceForm.dueDate || undefined,
@@ -1539,6 +1699,7 @@ export const SubscriptionsSection: React.FC<{
     if (ok) {
       setInvoiceModalOpen(false);
       setReplaceSourceInvoice(null);
+      setInvoiceAmountOverridden(false);
     }
   };
 
@@ -1565,13 +1726,15 @@ export const SubscriptionsSection: React.FC<{
     setEditInvoiceTarget(inv);
     setEditInvoiceStep('form');
     setEditInvoiceError(null);
+    setEditAmountOverridden(Boolean(inv.amountOverridden));
+    const cur = inv.currency || 'USD';
     setEditInvoiceForm({
       planCode: (inv.planCode === 'enterprise' || inv.planCode === 'professional'
         ? inv.planCode
         : 'starter') as 'starter' | 'professional' | 'enterprise',
       billingCycle: inv.billingCycle,
-      amountDecimal: (inv.amountCents / 100).toFixed(2),
-      currency: inv.currency || 'USD',
+      amountDecimal: formatAmountInputValue(inv.amountCents, cur),
+      currency: cur,
       periodStart: inv.periodStart,
       periodEnd: inv.periodEnd,
       dueDate: inv.dueDate || inv.issuedDate || '',
@@ -1651,12 +1814,21 @@ export const SubscriptionsSection: React.FC<{
     e.preventDefault();
     if (!editInvoiceTarget) return;
     const rawAmount = Number(editInvoiceForm.amountDecimal);
-    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+    if (
+      !Number.isFinite(rawAmount) ||
+      rawAmount <= 0
+    ) {
       setEditInvoiceError('Amount must be greater than zero.');
       return;
     }
-    if (!/^\d+(\.\d{1,2})?$/.test(editInvoiceForm.amountDecimal.trim())) {
-      setEditInvoiceError('Amount can have at most 2 decimal places.');
+    const decimals = getCurrencyDecimals(editInvoiceForm.currency);
+    const amountPattern = decimals === 0 ? /^\d+$/ : /^\d+(\.\d{1,2})?$/;
+    if (!amountPattern.test(editInvoiceForm.amountDecimal.trim())) {
+      setEditInvoiceError(
+        decimals === 0
+          ? `${editInvoiceForm.currency} amounts must be whole numbers with no decimals.`
+          : 'Amount can have at most 2 decimal places.'
+      );
       return;
     }
     if (editInvoiceForm.periodEnd <= editInvoiceForm.periodStart) {
@@ -1692,6 +1864,7 @@ export const SubscriptionsSection: React.FC<{
       billingCycle: editInvoiceForm.billingCycle,
       amountCents: parsedCents,
       currency: editInvoiceForm.currency,
+      amountOverridden: editAmountOverridden,
       periodStart: editInvoiceForm.periodStart,
       periodEnd: editInvoiceForm.periodEnd,
       dueDate: editInvoiceForm.dueDate || undefined,
@@ -2488,9 +2661,20 @@ export const SubscriptionsSection: React.FC<{
                           <span className={isVoid ? 'line-through text-slate-400' : ''}>
                             {formatCentsUsd(inv.amountCents, inv.currency)}
                           </span>
-                          <div className="text-[10px] text-slate-400 font-normal">
-                            {inv.currency || 'USD'}
+                          <div className="text-[10px] text-slate-400 font-normal flex flex-wrap items-center gap-1">
+                            <span>{inv.currency || 'USD'}</span>
+                            {inv.amountOverridden && (
+                              <span className="text-amber-300">· Overridden</span>
+                            )}
                           </div>
+                          {inv.baseUsdAmount && inv.fxRateUsed && inv.currency !== 'USD' && (
+                            <div className="text-[10px] text-slate-500 font-normal">
+                              USD {Number(inv.baseUsdAmount).toFixed(2)} @{' '}
+                              {Number(inv.fxRateUsed).toLocaleString('en-US', {
+                                maximumFractionDigits: 6,
+                              })}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <StatusLabel
@@ -2589,6 +2773,116 @@ export const SubscriptionsSection: React.FC<{
               </table>
             </div>
           </>
+        )}
+      </div>
+
+      {/* Exchange Rates Management Panel (Manual Only — No Live FX API) */}
+      <div className="bg-[#0C182B] border border-slate-800 rounded-lg overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-white">Exchange Rates (Manual per USD)</h3>
+            <p className="text-[11px] text-slate-400">
+              Used to auto-convert USD plan prices on manual invoices. Every edit requires a
+              reason, keeps history, and is audit-logged.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setRateHistoryCurrencyFilter('all');
+              setRateHistoryOpen(true);
+            }}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 border border-slate-700 bg-[#081221] hover:bg-[#102038] rounded cursor-pointer"
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>Rate History</span>
+          </button>
+        </div>
+
+        {loadingBilling && !billingData?.exchangeRates ? (
+          <EmptyStateRow message="Loading configured exchange rates…" />
+        ) : !billingData?.exchangeRates || billingData.exchangeRates.length === 0 ? (
+          <EmptyStateRow message="No exchange rates configured yet. Run database migration 0004_platform_exchange_rates." />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#081221] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Currency</th>
+                  <th className="px-4 py-3 font-medium">Rate per 1 USD</th>
+                  <th className="px-4 py-3 font-medium">Decimals</th>
+                  <th className="px-4 py-3 font-medium">Last Updated</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/80">
+                {billingData.exchangeRates.map((rate) => {
+                  const stale = rate.currency !== 'USD' && isExchangeRateStale(rate.updatedAt);
+                  const decimals = getCurrencyDecimals(rate.currency);
+                  return (
+                    <tr key={rate.currency} className="hover:bg-[#102038]/50">
+                      <td className="px-4 py-3 font-mono font-semibold text-white">
+                        {rate.currency}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-cyan-300">
+                        {Number(rate.ratePerUsd).toLocaleString('en-US', {
+                          minimumFractionDigits: rate.currency === 'USD' ? 0 : 2,
+                          maximumFractionDigits: 6,
+                        })}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-slate-300">{decimals}</td>
+                      <td className="px-4 py-3 text-slate-300">
+                        <div className="font-mono text-[11px]">
+                          {formatRateDateLabel(rate.updatedAt)}
+                        </div>
+                        <div className="text-[10px] text-slate-500">{rate.updatedByEmail}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {rate.currency === 'USD' ? (
+                            <StatusLabel tone="cyan" label="Base currency" />
+                          ) : rate.needsReview ? (
+                            <StatusLabel tone="amber" label="Needs review" />
+                          ) : (
+                            <StatusLabel tone="emerald" label="Reviewed" />
+                          )}
+                          {stale && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border border-rose-500/40 bg-rose-500/15 text-rose-200">
+                              <AlertTriangle className="w-3 h-3" />
+                              Older than 30 days
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRateHistoryCurrencyFilter(rate.currency);
+                            setRateHistoryOpen(true);
+                          }}
+                          className="px-2 py-1.5 text-[11px] font-medium text-slate-300 border border-slate-700 hover:bg-white/5 rounded cursor-pointer"
+                        >
+                          History
+                        </button>
+                        {rate.currency !== 'USD' && (
+                          <button
+                            type="button"
+                            onClick={() => openEditRateModal(rate)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-amber-300 border border-amber-500/40 hover:bg-amber-500/10 rounded cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Edit
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 
@@ -2883,12 +3177,21 @@ export const SubscriptionsSection: React.FC<{
                 <label className="block font-medium text-slate-300 mb-1">Plan</label>
                 <select
                   value={invoiceForm.planCode}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextPlan = e.target.value as 'starter' | 'professional' | 'enterprise';
+                    const calc = computeCalculatedInvoice(
+                      nextPlan,
+                      invoiceForm.billingCycle,
+                      invoiceForm.currency
+                    );
                     setInvoiceForm((f) => ({
                       ...f,
-                      planCode: e.target.value as 'starter' | 'professional' | 'enterprise',
-                    }))
-                  }
+                      planCode: nextPlan,
+                      ...(!invoiceAmountOverridden && calc.inputValue
+                        ? { amountUsd: calc.inputValue }
+                        : {}),
+                    }));
+                  }}
                   className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
                 >
                   {SUBSCRIPTION_PLANS.map((p) => (
@@ -2902,12 +3205,21 @@ export const SubscriptionsSection: React.FC<{
                 <label className="block font-medium text-slate-300 mb-1">Cycle</label>
                 <select
                   value={invoiceForm.billingCycle}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextCycle = e.target.value as BillingCycleType;
+                    const calc = computeCalculatedInvoice(
+                      invoiceForm.planCode,
+                      nextCycle,
+                      invoiceForm.currency
+                    );
                     setInvoiceForm((f) => ({
                       ...f,
-                      billingCycle: e.target.value as BillingCycleType,
-                    }))
-                  }
+                      billingCycle: nextCycle,
+                      ...(!invoiceAmountOverridden && calc.inputValue
+                        ? { amountUsd: calc.inputValue }
+                        : {}),
+                    }));
+                  }}
                   className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
                 >
                   {BILLING_CYCLES.map((b) => (
@@ -2921,22 +3233,76 @@ export const SubscriptionsSection: React.FC<{
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-slate-300 mb-1">Amount *</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-medium text-slate-300">Amount *</label>
+                  {invoiceAmountOverridden && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInvoiceAmountOverridden(false);
+                        if (createInvoiceCalc.inputValue) {
+                          setInvoiceForm((f) => ({ ...f, amountUsd: createInvoiceCalc.inputValue }));
+                        }
+                      }}
+                      className="text-[11px] font-medium text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                    >
+                      reset to calculated
+                    </button>
+                  )}
+                </div>
                 <input
                   type="number"
-                  min={0.01}
-                  step="0.01"
+                  min={getCurrencyDecimals(invoiceForm.currency) === 0 ? 1 : 0.01}
+                  step={getCurrencyDecimals(invoiceForm.currency) === 0 ? '1' : '0.01'}
                   required
                   value={invoiceForm.amountUsd}
-                  onChange={(e) => setInvoiceForm((f) => ({ ...f, amountUsd: e.target.value }))}
+                  onChange={(e) => {
+                    setInvoiceAmountOverridden(true);
+                    setInvoiceForm((f) => ({ ...f, amountUsd: e.target.value }));
+                  }}
                   className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
                 />
+                {createInvoiceCalc.breakdownLine ? (
+                  <p className="mt-1 text-[11px] text-slate-400 font-mono">
+                    {createInvoiceCalc.breakdownLine}
+                    {invoiceAmountOverridden && (
+                      <span className="text-amber-300 font-sans"> · Manual override active</span>
+                    )}
+                    {createInvoiceCalc.rateItem?.needsReview &&
+                      invoiceForm.currency !== 'USD' && (
+                        <span className="text-amber-300 font-sans"> · Rate needs review</span>
+                      )}
+                    {createInvoiceCalc.rateItem &&
+                      invoiceForm.currency !== 'USD' &&
+                      isExchangeRateStale(createInvoiceCalc.rateItem.updatedAt) && (
+                        <span className="text-rose-300 font-sans"> · Rate older than 30 days</span>
+                      )}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-[11px] text-rose-300">
+                    No exchange rate found for {invoiceForm.currency}. Add or refresh rates first.
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block font-medium text-slate-300 mb-1">Currency *</label>
                 <select
                   value={invoiceForm.currency}
-                  onChange={(e) => setInvoiceForm((f) => ({ ...f, currency: e.target.value }))}
+                  onChange={(e) => {
+                    const nextCurrency = e.target.value;
+                    const calc = computeCalculatedInvoice(
+                      invoiceForm.planCode,
+                      invoiceForm.billingCycle,
+                      nextCurrency
+                    );
+                    setInvoiceForm((f) => ({
+                      ...f,
+                      currency: nextCurrency,
+                      ...(!invoiceAmountOverridden && calc.inputValue
+                        ? { amountUsd: calc.inputValue }
+                        : {}),
+                    }));
+                  }}
                   className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
                 >
                   {ALLOWED_INVOICE_CURRENCIES.map((cur) => (
@@ -3136,12 +3502,21 @@ export const SubscriptionsSection: React.FC<{
                   <label className="block font-medium text-slate-300 mb-1">Plan</label>
                   <select
                     value={editInvoiceForm.planCode}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextPlan = e.target.value as 'starter' | 'professional' | 'enterprise';
+                      const calc = computeCalculatedInvoice(
+                        nextPlan,
+                        editInvoiceForm.billingCycle,
+                        editInvoiceForm.currency
+                      );
                       setEditInvoiceForm((f) => ({
                         ...f,
-                        planCode: e.target.value as 'starter' | 'professional' | 'enterprise',
-                      }))
-                    }
+                        planCode: nextPlan,
+                        ...(!editAmountOverridden && calc.inputValue
+                          ? { amountDecimal: calc.inputValue }
+                          : {}),
+                      }));
+                    }}
                     className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
                   >
                     {SUBSCRIPTION_PLANS.map((p) => (
@@ -3155,12 +3530,21 @@ export const SubscriptionsSection: React.FC<{
                   <label className="block font-medium text-slate-300 mb-1">Billing Cycle</label>
                   <select
                     value={editInvoiceForm.billingCycle}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextCycle = e.target.value as BillingCycleType;
+                      const calc = computeCalculatedInvoice(
+                        editInvoiceForm.planCode,
+                        nextCycle,
+                        editInvoiceForm.currency
+                      );
                       setEditInvoiceForm((f) => ({
                         ...f,
-                        billingCycle: e.target.value as BillingCycleType,
-                      }))
-                    }
+                        billingCycle: nextCycle,
+                        ...(!editAmountOverridden && calc.inputValue
+                          ? { amountDecimal: calc.inputValue }
+                          : {}),
+                      }));
+                    }}
                     className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white"
                   >
                     {BILLING_CYCLES.map((b) => (
@@ -3174,26 +3558,66 @@ export const SubscriptionsSection: React.FC<{
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-300 mb-1">Amount *</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block font-medium text-slate-300">Amount *</label>
+                    {editAmountOverridden && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditAmountOverridden(false);
+                          if (editInvoiceCalc.inputValue) {
+                            setEditInvoiceForm((f) => ({
+                              ...f,
+                              amountDecimal: editInvoiceCalc.inputValue,
+                            }));
+                          }
+                        }}
+                        className="text-[11px] font-medium text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                      >
+                        reset to calculated
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="number"
-                    min={0.01}
-                    step="0.01"
+                    min={getCurrencyDecimals(editInvoiceForm.currency) === 0 ? 1 : 0.01}
+                    step={getCurrencyDecimals(editInvoiceForm.currency) === 0 ? '1' : '0.01'}
                     required
                     value={editInvoiceForm.amountDecimal}
-                    onChange={(e) =>
-                      setEditInvoiceForm((f) => ({ ...f, amountDecimal: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setEditAmountOverridden(true);
+                      setEditInvoiceForm((f) => ({ ...f, amountDecimal: e.target.value }));
+                    }}
                     className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
                   />
+                  {editInvoiceCalc.breakdownLine && (
+                    <p className="mt-1 text-[11px] text-slate-400 font-mono">
+                      {editInvoiceCalc.breakdownLine}
+                      {editAmountOverridden && (
+                        <span className="text-amber-300 font-sans"> · Manual override active</span>
+                      )}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-medium text-slate-300 mb-1">Currency *</label>
                   <select
                     value={editInvoiceForm.currency}
-                    onChange={(e) =>
-                      setEditInvoiceForm((f) => ({ ...f, currency: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      const nextCurrency = e.target.value;
+                      const calc = computeCalculatedInvoice(
+                        editInvoiceForm.planCode,
+                        editInvoiceForm.billingCycle,
+                        nextCurrency
+                      );
+                      setEditInvoiceForm((f) => ({
+                        ...f,
+                        currency: nextCurrency,
+                        ...(!editAmountOverridden && calc.inputValue
+                          ? { amountDecimal: calc.inputValue }
+                          : {}),
+                      }));
+                    }}
                     className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
                   >
                     {ALLOWED_INVOICE_CURRENCIES.map((cur) => (
@@ -3742,6 +4166,155 @@ export const SubscriptionsSection: React.FC<{
                 className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-amber-400 text-[#060D1A] rounded-md cursor-pointer"
               >
                 Print Receipt
+              </button>
+            </div>
+          </div>
+        </ResponsiveModal>
+      )}
+
+      {/* Edit Manual Exchange Rate Modal */}
+      {editRateTarget && (
+        <ResponsiveModal
+          dark
+          onClose={() => setEditRateTarget(null)}
+          title={`Edit Exchange Rate — ${editRateTarget.currency}`}
+          subtitle="Manual conversion rate per 1.00 USD. Every update requires a written reason and is audit-logged."
+          maxWidthClass="sm:max-w-md"
+        >
+          <form onSubmit={handleSaveExchangeRate} className="space-y-4 text-xs">
+            <div className="bg-[#060D1A] border border-slate-800 rounded-md p-3 space-y-1 text-slate-300">
+              <div className="flex justify-between">
+                <span>Current rate (per 1 USD)</span>
+                <span className="font-mono text-cyan-300">
+                  {Number(editRateTarget.ratePerUsd).toLocaleString('en-US', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 6,
+                  })}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Last updated</span>
+                <span className="font-mono text-slate-400">
+                  {formatRateDateLabel(editRateTarget.updatedAt)}
+                </span>
+              </div>
+            </div>
+
+            {editRateError && (
+              <div className="p-2.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-200">
+                {editRateError}
+              </div>
+            )}
+
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                New Rate per 1 USD ({editRateTarget.currency}) *
+              </label>
+              <input
+                type="number"
+                step="0.000001"
+                min="0.000001"
+                required
+                value={editRateValue}
+                onChange={(e) => setEditRateValue(e.target.value)}
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-slate-700 rounded-md px-3 py-2 text-white font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-300 mb-1">
+                Written Reason * (min 5 characters)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={5}
+                maxLength={500}
+                value={editRateReason}
+                onChange={(e) => setEditRateReason(e.target.value)}
+                placeholder="e.g., Central bank reference rate review for December 2026."
+                className="w-full min-h-[44px] sm:min-h-0 bg-[#060D1A] border border-amber-500/40 rounded-md px-3 py-2 text-white"
+              />
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditRateTarget(null)}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingRate || editRateReason.trim().length < 5}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 font-semibold bg-amber-400 hover:bg-amber-300 text-[#060D1A] rounded-md disabled:opacity-40 cursor-pointer"
+              >
+                {savingRate ? 'Saving…' : 'Save Exchange Rate'}
+              </button>
+            </div>
+          </form>
+        </ResponsiveModal>
+      )}
+
+      {/* Exchange Rate History Modal */}
+      {rateHistoryOpen && (
+        <ResponsiveModal
+          dark
+          onClose={() => setRateHistoryOpen(false)}
+          title="Exchange Rate History"
+          subtitle="Immutable audit history of manual rate adjustments."
+          maxWidthClass="sm:max-w-2xl"
+        >
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-slate-400">Filter by currency</label>
+              <select
+                value={rateHistoryCurrencyFilter}
+                onChange={(e) => setRateHistoryCurrencyFilter(e.target.value)}
+                className="bg-[#060D1A] border border-slate-700 rounded-md px-2.5 py-1.5 text-xs text-white font-mono"
+              >
+                <option value="all">All currencies</option>
+                {ALLOWED_INVOICE_CURRENCIES.filter((c) => c !== 'USD').map((cur) => (
+                  <option key={cur} value={cur}>
+                    {cur}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {filteredRateHistory.length === 0 ? (
+              <div className="p-6 text-center text-slate-400 bg-[#060D1A] border border-slate-800 rounded-md">
+                No exchange rate edits recorded yet.
+              </div>
+            ) : (
+              <div className="max-h-[400px] overflow-y-auto divide-y divide-slate-800 border border-slate-800 rounded-md bg-[#060D1A]">
+                {filteredRateHistory.map((h) => (
+                  <div key={h.id} className="p-3 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-white">
+                        {h.currency}:{' '}
+                        <span className="text-slate-400">{Number(h.oldRatePerUsd)}</span> →{' '}
+                        <span className="text-emerald-300">{Number(h.newRatePerUsd)}</span>
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {formatDateTime(h.createdAt)}
+                      </span>
+                    </div>
+                    <div className="text-slate-300">{h.reason}</div>
+                    <div className="text-[11px] text-slate-500 font-mono">{h.actorEmail}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setRateHistoryOpen(false)}
+                className="min-h-[44px] sm:min-h-0 px-4 py-2 text-slate-300 border border-slate-700 rounded-md cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>

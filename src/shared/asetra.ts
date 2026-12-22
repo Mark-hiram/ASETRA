@@ -1336,11 +1336,107 @@ export function formatStorageBytes(bytes: number | null | undefined): string {
   return `${idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`;
 }
 
-export function formatCentsUsd(cents: number, currency = 'USD'): string {
+export function getSubscriptionPlanRank(planCode: string | null | undefined): number {
+  switch ((planCode || '').toLowerCase()) {
+    case 'enterprise':
+      return 2;
+    case 'professional':
+      return 1;
+    case 'starter':
+    default:
+      return 0;
+  }
+}
+
+export function getCurrencyDecimals(currency: string | null | undefined): number {
+  const upper = (currency || 'USD').trim().toUpperCase();
+  if (upper === 'UGX' || upper === 'TZS') {
+    return 0;
+  }
+  return 2;
+}
+
+export function convertUsdCentsToCurrencyCents(
+  usdCents: number,
+  ratePerUsd: number,
+  currency: string
+): number {
+  if (!Number.isFinite(usdCents) || usdCents < 0) {
+    throw new RangeError('USD amount must be a finite non-negative number.');
+  }
+  if (!Number.isFinite(ratePerUsd) || ratePerUsd <= 0) {
+    throw new RangeError('Exchange rate must be a finite number greater than zero.');
+  }
+  const decimals = getCurrencyDecimals(currency);
+  const factor = Math.pow(10, decimals);
+  const usdMajor = usdCents / 100;
+  const convertedMajor = Math.round((usdMajor * ratePerUsd + Number.EPSILON) * factor) / factor;
+  return Math.round(convertedMajor * 100);
+}
+
+export function formatAmountInputValue(cents: number, currency = 'USD'): string {
+  const decimals = getCurrencyDecimals(currency);
   const amount = (Number(cents) || 0) / 100;
-  return `${currency} ${amount.toLocaleString('en-US', {
-    minimumFractionDigits: amount % 1 === 0 ? 0 : 2,
+  return decimals === 0 ? String(Math.round(amount)) : amount.toFixed(2);
+}
+
+export function formatRateDateLabel(value: string | Date | null | undefined): string {
+  if (!value) return 'unknown';
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+export function formatFxBreakdownLine(params: {
+  usdCents: number;
+  ratePerUsd: number;
+  currency: string;
+  convertedCents: number;
+  rateUpdatedAt?: string | Date | null;
+}): string {
+  const usdStr = (params.usdCents / 100).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
     maximumFractionDigits: 2,
+  });
+  const rateNum = Number(params.ratePerUsd);
+  const rateStr = Number.isFinite(rateNum)
+    ? rateNum.toLocaleString('en-US', {
+        minimumFractionDigits: params.currency.toUpperCase() === 'USD' ? 0 : 2,
+        maximumFractionDigits: 6,
+      })
+    : String(params.ratePerUsd);
+  const localStr = formatCentsUsd(params.convertedCents, params.currency);
+  const dateSuffix = params.rateUpdatedAt
+    ? ` (rate updated ${formatRateDateLabel(params.rateUpdatedAt)})`
+    : '';
+  return `USD ${usdStr} × ${rateStr} = ${localStr}${dateSuffix}`;
+}
+
+export const EXCHANGE_RATE_STALE_DAYS = 30;
+
+export function isExchangeRateStale(
+  updatedAt: string | Date | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!updatedAt) return true;
+  const d = updatedAt instanceof Date ? updatedAt : new Date(updatedAt);
+  if (Number.isNaN(d.getTime())) return true;
+  const staleMs = EXCHANGE_RATE_STALE_DAYS * 24 * 60 * 60 * 1000;
+  return now.getTime() - d.getTime() > staleMs;
+}
+
+export function formatCentsUsd(cents: number, currency = 'USD'): string {
+  const upper = (currency || 'USD').trim().toUpperCase();
+  const decimals = getCurrencyDecimals(upper);
+  const amount = (Number(cents) || 0) / 100;
+  return `${upper} ${amount.toLocaleString('en-US', {
+    minimumFractionDigits: decimals === 0 ? 0 : amount % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: decimals,
   })}`;
 }
 

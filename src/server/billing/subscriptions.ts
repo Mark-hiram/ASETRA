@@ -15,6 +15,8 @@ import {
   organisations,
   physicalVerifications,
   platformAuditLogs,
+  platformExchangeRateHistory,
+  platformExchangeRates,
   platformSettings,
   subscriptionHistory,
   subscriptionInvoices,
@@ -34,8 +36,10 @@ import {
   INVOICE_PAYMENT_METHODS,
   PLAN_FEATURE_LABELS,
   SUBSCRIPTION_PLAN_CATALOG,
+  convertUsdCentsToCurrencyCents,
   estimateAttachmentBytes,
   formatStorageBytes,
+  getCurrencyDecimals,
   getSubscriptionPlanDefinition,
   mergeSubscriptionPlanFeatures,
 } from '../../shared/asetra.ts';
@@ -1133,7 +1137,14 @@ export async function getOrganisationBillingSummary(organisationId: number) {
   const state = await getOrganisationSubscriptionState(organisationId, db);
   if (!state) return null;
 
-  const [history, upgradeRequests, rawInvoices] = await Promise.all([
+  const [orgRow] = await db
+    .select({ currency: organisations.currency })
+    .from(organisations)
+    .where(eq(organisations.id, organisationId))
+    .limit(1);
+  const organisationCurrency = normalizeCurrency(orgRow?.currency || 'USD');
+
+  const [history, upgradeRequests, rawInvoices, localRateRows] = await Promise.all([
     db
       .select()
       .from(subscriptionHistory)
@@ -1152,7 +1163,16 @@ export async function getOrganisationBillingSummary(organisationId: number) {
       .where(eq(subscriptionInvoices.organisationId, organisationId))
       .orderBy(desc(subscriptionInvoices.createdAt), desc(subscriptionInvoices.id))
       .limit(30),
+    organisationCurrency !== 'USD'
+      ? db
+          .select()
+          .from(platformExchangeRates)
+          .where(eq(platformExchangeRates.currency, organisationCurrency))
+          .limit(1)
+      : Promise.resolve([]),
   ]);
+
+  const localRateRow = localRateRows[0] ?? null;
 
   // Organisation admins never see internal notes, void reasons, actor edit emails, or revisions.
   const invoices = rawInvoices.map((inv) => ({
@@ -1163,6 +1183,10 @@ export async function getOrganisationBillingSummary(organisationId: number) {
     billingCycle: inv.billingCycle as BillingCycle,
     amountCents: inv.amountCents,
     currency: inv.currency,
+    baseUsdAmount: inv.baseUsdAmount,
+    fxRateUsed: inv.fxRateUsed,
+    fxRateDate: inv.fxRateDate ? inv.fxRateDate.toISOString() : null,
+    amountOverridden: inv.amountOverridden,
     periodStart: inv.periodStart,
     periodEnd: inv.periodEnd,
     dueDate: inv.dueDate,
@@ -1183,6 +1207,15 @@ export async function getOrganisationBillingSummary(organisationId: number) {
 
   return {
     subscription: state,
+    organisationCurrency,
+    organisationExchangeRate: localRateRow
+      ? {
+          currency: localRateRow.currency,
+          ratePerUsd: localRateRow.ratePerUsd,
+          needsReview: localRateRow.needsReview,
+          updatedAt: localRateRow.updatedAt.toISOString(),
+        }
+      : null,
     plans: plans.map((p) => {
       const def = getSubscriptionPlanDefinition(p.code);
       const features = mergeSubscriptionPlanFeatures(p.code, p.featuresJson);
@@ -1709,6 +1742,10 @@ const EDITABLE_INVOICE_FIELDS = [
   'billingCycle',
   'amountCents',
   'currency',
+  'baseUsdAmount',
+  'fxRateUsed',
+  'fxRateDate',
+  'amountOverridden',
   'periodStart',
   'periodEnd',
   'dueDate',
@@ -1726,6 +1763,10 @@ type EditableInvoiceSnapshot = {
   billingCycle: string;
   amountCents: number;
   currency: string;
+  baseUsdAmount: string | null;
+  fxRateUsed: string | null;
+  fxRateDate: string | null;
+  amountOverridden: boolean;
   periodStart: string;
   periodEnd: string;
   dueDate: string;
@@ -1746,6 +1787,10 @@ function toEditableInvoiceSnapshot(
     billingCycle: row.billingCycle,
     amountCents: row.amountCents,
     currency: row.currency,
+    baseUsdAmount: row.baseUsdAmount ?? null,
+    fxRateUsed: row.fxRateUsed ?? null,
+    fxRateDate: row.fxRateDate ? row.fxRateDate.toISOString() : null,
+    amountOverridden: Boolean(row.amountOverridden),
     periodStart: row.periodStart,
     periodEnd: row.periodEnd,
     dueDate: row.dueDate,
@@ -1792,12 +1837,232 @@ function normalizePaymentMethod(method?: string | null): InvoicePaymentMethod {
   return 'bank_transfer';
 }
 
+export async function listPlatformExchangeRates() {
+  const [rates, history] = await Promise.all([
+    db.select().from(platformExchangeRates),
+    db
+      .select()
+      .from(platformExchangeRateHistory)
+      .orderBy(desc(platformExchangeRateHistory.createdAt), desc(platformExchangeRateHistory.id))
+      .limit(100),
+  ]);
+
+  const orderMap = new Map<string, number>(
+    ALLOWED_INVOICE_CURRENCIES.map((cur, idx) => [cur, idx])
+  );
+  const sortedRates = [...rates].sort(
+    (a, b) => (orderMap.get(a.currency) ?? 999) - (orderMap.get(b.currency) ?? 999)
+  );
+
+  return {
+    rates: sortedRates.map((r) => ({
+      id: r.id,
+      currency: r.currency,
+      ratePerUsd: r.ratePerUsd,
+      needsReview: r.needsReview,
+      updatedAt: r.updatedAt.toISOString(),
+      updatedByEmail: r.updatedByEmail,
+    })),
+    history: history.map((h) => ({
+      id: h.id,
+      currency: h.currency,
+      oldRatePerUsd: h.oldRatePerUsd,
+      newRatePerUsd: h.newRatePerUsd,
+      actorUserId: h.actorUserId,
+      actorEmail: h.actorEmail,
+      reason: h.reason,
+      createdAt: h.createdAt.toISOString(),
+    })),
+  };
+}
+
+export async function updatePlatformExchangeRate(input: {
+  currency: string;
+  ratePerUsd: number;
+  reason: string;
+  actorUserId: number;
+  actorEmail: string;
+  recordPlatformAuditLogFn?: typeof recordPlatformAuditLog;
+}) {
+  const upper = (input.currency || '').trim().toUpperCase();
+  if (!(ALLOWED_INVOICE_CURRENCIES as readonly string[]).includes(upper)) {
+    throw new InvoiceEditError(
+      400,
+      'INVALID_CURRENCY',
+      `Currency "${upper || input.currency}" is not supported.`
+    );
+  }
+  const rateNum = Number(input.ratePerUsd);
+  if (!Number.isFinite(rateNum) || rateNum <= 0) {
+    throw new InvoiceEditError(
+      400,
+      'INVALID_EXCHANGE_RATE',
+      'Exchange rate must be a finite number greater than zero.'
+    );
+  }
+  if (upper === 'USD' && rateNum !== 1) {
+    throw new InvoiceEditError(
+      400,
+      'USD_RATE_LOCKED',
+      'USD is the base currency and its rate must remain 1.'
+    );
+  }
+  const trimmedReason = (input.reason || '').trim();
+  if (trimmedReason.length < 5) {
+    throw new InvoiceEditError(
+      400,
+      'REASON_REQUIRED',
+      'A written reason of at least 5 characters is required for every exchange rate edit.'
+    );
+  }
+
+  const writePlatformAudit = input.recordPlatformAuditLogFn ?? recordPlatformAuditLog;
+  const formattedRate = rateNum.toFixed(6);
+
+  return await db.transaction(async (tx) => {
+    const [existing] = await (tx
+      .select()
+      .from(platformExchangeRates)
+      .where(eq(platformExchangeRates.currency, upper)) as any)
+      .for('update')
+      .limit(1);
+
+    if (!existing) {
+      throw new InvoiceEditError(
+        404,
+        'MISSING_EXCHANGE_RATE',
+        `No exchange rate record found for ${upper}.`
+      );
+    }
+
+    const now = new Date();
+    const [updated] = await tx
+      .update(platformExchangeRates)
+      .set({
+        ratePerUsd: formattedRate,
+        needsReview: false,
+        updatedAt: now,
+        updatedByEmail: input.actorEmail,
+      })
+      .where(eq(platformExchangeRates.id, existing.id))
+      .returning();
+
+    const [historyRow] = await tx
+      .insert(platformExchangeRateHistory)
+      .values({
+        currency: upper,
+        oldRatePerUsd: existing.ratePerUsd,
+        newRatePerUsd: formattedRate,
+        actorUserId: input.actorUserId,
+        actorEmail: input.actorEmail,
+        reason: trimmedReason,
+        createdAt: now,
+      })
+      .returning();
+
+    await writePlatformAudit(
+      {
+        actorUserId: input.actorUserId,
+        actorEmail: input.actorEmail,
+        action: 'platform.exchange_rate_updated',
+        targetOrganisationId: null,
+        targetEntityType: 'exchange_rate',
+        targetEntityId: upper,
+        reason: trimmedReason,
+        summary: `Updated ${upper} manual exchange rate from ${existing.ratePerUsd} to ${formattedRate} per USD. Reason: ${trimmedReason}`,
+      },
+      tx
+    );
+
+    return {
+      rate: {
+        id: updated.id,
+        currency: updated.currency,
+        ratePerUsd: updated.ratePerUsd,
+        needsReview: updated.needsReview,
+        updatedAt: updated.updatedAt.toISOString(),
+        updatedByEmail: updated.updatedByEmail,
+      },
+      historyEntry: {
+        id: historyRow.id,
+        currency: historyRow.currency,
+        oldRatePerUsd: historyRow.oldRatePerUsd,
+        newRatePerUsd: historyRow.newRatePerUsd,
+        actorUserId: historyRow.actorUserId,
+        actorEmail: historyRow.actorEmail,
+        reason: historyRow.reason,
+        createdAt: historyRow.createdAt.toISOString(),
+      },
+    };
+  });
+}
+
+async function getPlanBaseUsdCents(
+  planCode: SubscriptionPlan,
+  billingCycle: BillingCycle,
+  executor: Pick<typeof db, 'select'>
+): Promise<number> {
+  const [planRow] = await executor
+    .select({
+      monthlyPriceCents: subscriptionPlans.monthlyPriceCents,
+      annualPriceCents: subscriptionPlans.annualPriceCents,
+    })
+    .from(subscriptionPlans)
+    .where(eq(subscriptionPlans.code, planCode))
+    .limit(1);
+  if (planRow) {
+    return billingCycle === 'annual' ? planRow.annualPriceCents : planRow.monthlyPriceCents;
+  }
+  const planDef = getSubscriptionPlanDefinition(planCode);
+  return billingCycle === 'annual' ? planDef.annualPriceCents : planDef.monthlyPriceCents;
+}
+
+async function resolveFxRateForCurrency(
+  currency: InvoiceCurrency,
+  executor: Pick<typeof db, 'select'>
+) {
+  const [rateRow] = await executor
+    .select()
+    .from(platformExchangeRates)
+    .where(eq(platformExchangeRates.currency, currency))
+    .limit(1);
+  if (!rateRow) {
+    throw new InvoiceEditError(
+      400,
+      'MISSING_EXCHANGE_RATE',
+      `No manual exchange rate configured for currency ${currency}. Add it in Platform Console → Exchange Rates before creating invoices in ${currency}.`,
+      { currency }
+    );
+  }
+  const numericRate = Number(rateRow.ratePerUsd);
+  if (!Number.isFinite(numericRate) || numericRate <= 0) {
+    throw new InvoiceEditError(
+      400,
+      'INVALID_EXCHANGE_RATE',
+      `Configured exchange rate for ${currency} is invalid (${rateRow.ratePerUsd}). Update it in Exchange Rates.`,
+      { currency }
+    );
+  }
+  return { row: rateRow, numericRate };
+}
+
+function assertCurrencyDecimalPrecision(amountCents: number, currency: string) {
+  if (getCurrencyDecimals(currency) === 0 && amountCents % 100 !== 0) {
+    throw new InvoiceEditError(
+      400,
+      'INVALID_CURRENCY_DECIMALS',
+      `${currency} amounts must be whole numbers with no decimals.`
+    );
+  }
+}
+
 export async function createManualSubscriptionInvoice(input: {
   organisationId: number;
   planCode: SubscriptionPlan;
   billingCycle: BillingCycle;
   amountCents?: number;
   currency?: InvoiceCurrency;
+  amountOverridden?: boolean;
   periodStart: string;
   periodEnd: string;
   dueDate?: string;
@@ -1856,13 +2121,50 @@ export async function createManualSubscriptionInvoice(input: {
     }
 
     const planDef = getSubscriptionPlanDefinition(input.planCode);
-    const resolvedAmountCents =
-      input.amountCents !== undefined
-        ? input.amountCents
-        : input.billingCycle === 'annual'
-        ? planDef.annualPriceCents
-        : planDef.monthlyPriceCents;
     const currency = normalizeCurrency(input.currency ?? planDef.currency);
+    const { row: rateRow, numericRate } = await resolveFxRateForCurrency(currency, tx);
+    const baseUsdCents = await getPlanBaseUsdCents(planDef.code, input.billingCycle, tx);
+    const expectedAmountCents = convertUsdCentsToCurrencyCents(
+      baseUsdCents,
+      numericRate,
+      currency
+    );
+    const amountOverridden = Boolean(input.amountOverridden);
+
+    let resolvedAmountCents: number;
+    if (amountOverridden) {
+      if (input.amountCents === undefined || !Number.isInteger(input.amountCents) || input.amountCents <= 0) {
+        throw new InvoiceEditError(
+          400,
+          'INVALID_AMOUNT',
+          'Override invoice amount must be greater than zero.'
+        );
+      }
+      assertCurrencyDecimalPrecision(input.amountCents, currency);
+      resolvedAmountCents = input.amountCents;
+    } else {
+      if (input.amountCents !== undefined) {
+        assertCurrencyDecimalPrecision(input.amountCents, currency);
+        if (input.amountCents !== expectedAmountCents) {
+          throw new InvoiceEditError(
+            400,
+            'AMOUNT_MISMATCH',
+            `Submitted amount does not match the calculated ${currency} amount (${(
+              expectedAmountCents / 100
+            ).toFixed(getCurrencyDecimals(currency))}) at rate ${rateRow.ratePerUsd}. Recalculate or mark the amount as overridden.`,
+            {
+              expectedAmountCents,
+              providedAmountCents: input.amountCents,
+              currency,
+              ratePerUsd: rateRow.ratePerUsd,
+            }
+          );
+        }
+      }
+      resolvedAmountCents = expectedAmountCents;
+    }
+
+    const baseUsdAmount = (baseUsdCents / 100).toFixed(2);
     const paymentMethod = normalizePaymentMethod(input.paymentMethod);
     const invoiceNumber = await generateNextInvoiceNumber(tx);
     const today = new Date().toISOString().slice(0, 10);
@@ -1890,6 +2192,10 @@ export async function createManualSubscriptionInvoice(input: {
         billingCycle: input.billingCycle,
         amountCents: resolvedAmountCents,
         currency,
+        baseUsdAmount,
+        fxRateUsed: rateRow.ratePerUsd,
+        fxRateDate: rateRow.updatedAt,
+        amountOverridden,
         periodStart: input.periodStart,
         periodEnd: input.periodEnd,
         dueDate: input.dueDate?.trim() || '',
@@ -2064,6 +2370,7 @@ export async function editManualSubscriptionInvoice(input: {
   billingCycle?: BillingCycle;
   amountCents?: number;
   currency?: InvoiceCurrency;
+  amountOverridden?: boolean;
   periodStart?: string;
   periodEnd?: string;
   dueDate?: string;
@@ -2128,11 +2435,87 @@ export async function editManualSubscriptionInvoice(input: {
       ? getSubscriptionPlanDefinition(input.planCode).code
       : (existing.planCode as SubscriptionPlan);
     const nextBillingCycle = input.billingCycle ?? (existing.billingCycle as BillingCycle);
-    const nextAmountCents =
-      input.amountCents !== undefined ? input.amountCents : existing.amountCents;
     const nextCurrency = input.currency
       ? normalizeCurrency(input.currency)
-      : existing.currency;
+      : normalizeCurrency(existing.currency);
+    const pricingInputsChanged =
+      nextPlanCode !== existing.planCode ||
+      nextBillingCycle !== existing.billingCycle ||
+      nextCurrency !== existing.currency;
+    const explicitRecalc = input.amountOverridden === false && existing.amountOverridden;
+
+    let nextAmountCents =
+      input.amountCents !== undefined ? input.amountCents : existing.amountCents;
+    let nextBaseUsdAmount: string | null = existing.baseUsdAmount ?? null;
+    let nextFxRateUsed: string | null = existing.fxRateUsed ?? null;
+    let nextFxRateDate: Date | null = existing.fxRateDate ?? null;
+    let nextAmountOverridden =
+      input.amountOverridden !== undefined
+        ? Boolean(input.amountOverridden)
+        : Boolean(existing.amountOverridden);
+
+    if (pricingInputsChanged || explicitRecalc) {
+      const { row: rateRow, numericRate } = await resolveFxRateForCurrency(nextCurrency, tx);
+      const baseUsdCents = await getPlanBaseUsdCents(nextPlanCode, nextBillingCycle, tx);
+      const expectedAmountCents = convertUsdCentsToCurrencyCents(
+        baseUsdCents,
+        numericRate,
+        nextCurrency
+      );
+      nextBaseUsdAmount = (baseUsdCents / 100).toFixed(2);
+      nextFxRateUsed = rateRow.ratePerUsd;
+      nextFxRateDate = rateRow.updatedAt;
+
+      if (!nextAmountOverridden) {
+        if (input.amountCents !== undefined) {
+          assertCurrencyDecimalPrecision(input.amountCents, nextCurrency);
+          if (input.amountCents !== expectedAmountCents) {
+            throw new InvoiceEditError(
+              400,
+              'AMOUNT_MISMATCH',
+              `Submitted amount does not match the calculated ${nextCurrency} amount (${(
+                expectedAmountCents / 100
+              ).toFixed(getCurrencyDecimals(nextCurrency))}) at rate ${rateRow.ratePerUsd}. Recalculate or mark the amount as overridden.`,
+              {
+                expectedAmountCents,
+                providedAmountCents: input.amountCents,
+                currency: nextCurrency,
+                ratePerUsd: rateRow.ratePerUsd,
+              }
+            );
+          }
+        }
+        nextAmountCents = expectedAmountCents;
+      } else {
+        assertCurrencyDecimalPrecision(nextAmountCents, nextCurrency);
+      }
+    } else if (input.amountCents !== undefined && input.amountCents !== existing.amountCents) {
+      assertCurrencyDecimalPrecision(input.amountCents, nextCurrency);
+      if (input.amountOverridden === undefined) {
+        nextAmountOverridden = true;
+      } else if (input.amountOverridden === false && existing.baseUsdAmount && existing.fxRateUsed) {
+        const expectedAmountCents = convertUsdCentsToCurrencyCents(
+          Math.round(Number(existing.baseUsdAmount) * 100),
+          Number(existing.fxRateUsed),
+          nextCurrency
+        );
+        if (input.amountCents !== expectedAmountCents) {
+          throw new InvoiceEditError(
+            400,
+            'AMOUNT_MISMATCH',
+            `Submitted amount does not match the calculated ${nextCurrency} amount (${(
+              expectedAmountCents / 100
+            ).toFixed(getCurrencyDecimals(nextCurrency))}) at stored rate ${existing.fxRateUsed}.`,
+            {
+              expectedAmountCents,
+              providedAmountCents: input.amountCents,
+              currency: nextCurrency,
+              ratePerUsd: existing.fxRateUsed,
+            }
+          );
+        }
+      }
+    }
     const nextPeriodStart = input.periodStart ?? existing.periodStart;
     const nextPeriodEnd = input.periodEnd ?? existing.periodEnd;
     const nextDueDate = input.dueDate !== undefined ? input.dueDate.trim() : existing.dueDate;
@@ -2202,6 +2585,10 @@ export async function editManualSubscriptionInvoice(input: {
       billingCycle: nextBillingCycle,
       amountCents: nextAmountCents,
       currency: nextCurrency,
+      baseUsdAmount: nextBaseUsdAmount,
+      fxRateUsed: nextFxRateUsed,
+      fxRateDate: nextFxRateDate ? nextFxRateDate.toISOString() : null,
+      amountOverridden: nextAmountOverridden,
       periodStart: nextPeriodStart,
       periodEnd: nextPeriodEnd,
       dueDate: nextDueDate,
@@ -2215,7 +2602,7 @@ export async function editManualSubscriptionInvoice(input: {
     };
 
     const changedFields = EDITABLE_INVOICE_FIELDS.filter(
-      (field) => oldSnapshot[field] !== newSnapshot[field]
+      (field) => String(oldSnapshot[field] ?? '') !== String(newSnapshot[field] ?? '')
     );
 
     if (changedFields.length === 0) {
@@ -2427,6 +2814,10 @@ export async function editManualSubscriptionInvoice(input: {
         billingCycle: nextBillingCycle,
         amountCents: nextAmountCents,
         currency: nextCurrency,
+        baseUsdAmount: nextBaseUsdAmount,
+        fxRateUsed: nextFxRateUsed,
+        fxRateDate: nextFxRateDate,
+        amountOverridden: nextAmountOverridden,
         periodStart: nextPeriodStart,
         periodEnd: nextPeriodEnd,
         dueDate: nextDueDate,
@@ -2769,7 +3160,7 @@ export async function runSubscriptionLifecycleJob(options: {
 
 export async function getPlatformBillingOverview() {
   const plans = await ensureSubscriptionPlansSeeded(db);
-  const [allOrgs, allSubs, allRequests, allInvoices, recentHistory] =
+  const [allOrgs, allSubs, allRequests, allInvoices, recentHistory, fxPayload] =
     await Promise.all([
       db.select().from(organisations).orderBy(organisations.name),
       db.select().from(organisationSubscriptions),
@@ -2788,6 +3179,7 @@ export async function getPlatformBillingOverview() {
         .from(subscriptionHistory)
         .orderBy(desc(subscriptionHistory.createdAt))
         .limit(50),
+      listPlatformExchangeRates(),
     ]);
 
   const subMap = new Map<number, typeof organisationSubscriptions.$inferSelect>();
@@ -3017,5 +3409,7 @@ export async function getPlatformBillingOverview() {
       ...h,
       organisationName: orgMap.get(h.organisationId)?.name || `Org #${h.organisationId}`,
     })),
+    exchangeRates: fxPayload.rates,
+    exchangeRateHistory: fxPayload.history,
   };
 }

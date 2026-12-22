@@ -52,12 +52,14 @@ ASETRA never deletes tenant data when a trial expires, a subscription is downgra
 Because no online payment provider is connected yet:
 
 1. **Organisation Admin (`org:update`)**:
-   - Opens **Subscription & Billing** (`/api/billing/summary`) to inspect real-time Users, Assets, Branches, and Attachment Storage meters, plan tiers, upgrade request history, manual invoices, and printable offline receipts.
-   - Submits a plan change/upgrade request via `POST /api/billing/upgrade-requests` (notes & billing cycle only — zero card, mobile money, or payment secret fields).
+   - Opens **Subscription & Billing** (`/api/billing/summary`) to inspect real-time Users, Assets, Branches, and Attachment Storage meters, plan tiers (with USD prices and `approx.` prices in the organisation's configured currency when a manual rate exists), upgrade request history, manual invoices, and printable offline receipts.
+   - Submits a plan upgrade request via `POST /api/billing/upgrade-requests` (notes & billing cycle only — zero card, mobile money, or payment secret fields). The modal lists only plan tiers strictly above the organisation's current plan.
+   - `apiRequest` (`src/lib/api.ts`) rejects string `body` values at runtime with a `TypeError` to prevent double JSON encoding.
 2. **Platform Super Admin (`/api/platform/billing/*`)**:
    - Reviews pending upgrade requests in **Subscription & Plan Management** -> **Upgrade Requests Inbox** (`POST /api/platform/billing/upgrade-requests/:id/resolve`) and must supply a written reason with recent Google re-authentication (`requireRecentPlatformAuth`).
    - Can override plan tier, status (`trial | active | grace | suspended`), billing cycle, trial/period/grace dates, and custom quotas (`PATCH /api/platform/billing/organisations/:id`).
-   - Issues sequential manual invoices (`INV-YYYY-XXXX`) via `POST /api/platform/billing/invoices` and marks them `recorded_paid` or `void` via `PATCH /api/platform/billing/invoices/:id`.
+   - Manages manual per-USD exchange rates in **Exchange Rates** (`GET /api/platform/billing/exchange-rates`, `PATCH /api/platform/billing/exchange-rates/:currency`) stored in `platform_exchange_rates` with immutable history in `platform_exchange_rate_history`. Seeded non-USD rates are marked `"Needs review"`, rates older than 30 days display a stale warning, and every edit requires a written reason and writes a platform audit log in the same transaction. No live FX API is used.
+   - Issues sequential manual invoices (`INV-YYYY-XXXX`) via `POST /api/platform/billing/invoices` and edits/voids them via `PATCH /api/platform/billing/invoices/:id`. Plan, cycle, and currency changes auto-convert from USD using the stored rate (rounding to 0 decimals for `UGX`/`TZS` and 2 decimals for other currencies). Manual edits to Amount enable override mode with a `"reset to calculated"` control. The server stores `base_usd_amount`, `fx_rate_used`, `fx_rate_date`, and `amount_overridden` on every new invoice, preserves them in `invoice_revisions`, and rejects mismatched amounts with `400 AMOUNT_MISMATCH` when `amount_overridden` is `false`.
 
 ---
 

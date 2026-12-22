@@ -63,13 +63,13 @@ function makeOverview(pendingUpgradeRequests: number): PlatformOverviewPayload {
 }
 
 describe('Plan upgrade request end-to-end client regressions', () => {
-  it('never double-JSON-stringifies body in any frontend apiRequest call', () => {
-    const componentsDir = path.resolve('src/components');
-    const files = collectSourceFiles(componentsDir);
+  it('never double-JSON-stringifies body in any apiRequest call across src/', () => {
+    const srcDir = path.resolve('src');
+    const files = collectSourceFiles(srcDir);
     const offenders: string[] = [];
     for (const file of files) {
       const content = fs.readFileSync(file, 'utf8');
-      if (/apiRequest[\s\S]{0,400}body\s*:\s*JSON\.stringify\s*\(/.test(content)) {
+      if (/apiRequest[\s\S]{0,450}body\s*:\s*JSON\.stringify\s*\(/.test(content)) {
         offenders.push(path.relative(process.cwd(), file));
       }
     }
@@ -80,11 +80,28 @@ describe('Plan upgrade request end-to-end client regressions', () => {
     );
   });
 
-  it('keeps BillingView upgrade request notes maxLength aligned with server schema (500)', () => {
+  it('apiRequest throws a clear developer error when body is a string', async () => {
+    await assert.rejects(
+      () =>
+        apiRequest('/api/billing/upgrade-requests', {
+          method: 'POST',
+          token: 'test-token',
+          body: JSON.stringify({ requestedPlanCode: 'professional' }),
+        }),
+      (err: unknown) =>
+        err instanceof TypeError && /string body/i.test(err.message) && /plain object/i.test(err.message)
+    );
+  });
+
+  it('keeps BillingView upgrade request notes maxLength aligned with server schema (500) and filters plans above current tier', () => {
     const billingSrc = fs.readFileSync(path.resolve('src/components/BillingView.tsx'), 'utf8');
     const match = billingSrc.match(/value=\{requestNotes\}[\s\S]{0,160}maxLength=\{(\d+)\}/);
     assert.ok(match, 'Expected requestNotes textarea maxLength in BillingView.tsx');
     assert.ok(Number(match[1]) <= 500, `Expected maxLength <= 500, got ${match[1]}`);
+    assert.ok(
+      billingSrc.includes('getSubscriptionPlanRank(p.code) > currentPlanRank'),
+      'Expected BillingView to filter upgrade options strictly above the current plan'
+    );
   });
 
   it('apiRequest single-encodes upgrade request payload as valid JSON object', async () => {

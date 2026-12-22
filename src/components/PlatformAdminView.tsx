@@ -861,6 +861,28 @@ export const PlatformAdminView: React.FC<Props> = ({
     }
   };
 
+  const handleUpdateExchangeRate = async (
+    currency: string,
+    payload: { ratePerUsd: number; reason: string }
+  ): Promise<boolean> => {
+    setError(null);
+    setMessage(null);
+    try {
+      const token = await getToken();
+      await apiRequest(`/api/platform/billing/exchange-rates/${encodeURIComponent(currency)}`, {
+        method: 'PATCH',
+        token,
+        body: payload,
+      });
+      setMessage(`Updated manual exchange rate for ${currency}.`);
+      await loadSectionData('subscriptions');
+      return true;
+    } catch (err) {
+      handleActionError(err, `Unable to update exchange rate for ${currency}.`);
+      return false;
+    }
+  };
+
   const handleTransferOwnership = async (payload: {
     targetUserId: number;
     confirmTargetEmail: string;
@@ -1320,6 +1342,7 @@ export const PlatformAdminView: React.FC<Props> = ({
               onVoidInvoice={handleVoidInvoice}
               onReplaceInvoice={handleReplaceInvoice}
               onFetchInvoiceRevisions={handleFetchInvoiceRevisions}
+              onUpdateExchangeRate={handleUpdateExchangeRate}
               onNavigateOrganisations={() => navigateSection('organisations')}
             />
           )}

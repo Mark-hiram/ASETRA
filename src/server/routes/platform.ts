@@ -93,9 +93,11 @@ import {
   ensureOrganisationSubscription,
   getInvoiceRevisions,
   getPlatformBillingOverview,
+  listPlatformExchangeRates,
   resolvePlatformUpgradeRequest,
   runSubscriptionLifecycleJob,
   updateManualSubscriptionInvoiceStatus,
+  updatePlatformExchangeRate,
   updatePlatformOrganisationSubscription,
   voidManualSubscriptionInvoice,
 } from '../billing/subscriptions.ts';
@@ -284,13 +286,14 @@ const createManualInvoiceSchema = z
     organisationId: z.number().int().positive(),
     planCode: z.enum(planValues),
     billingCycle: z.enum(billingCycleValues).default('monthly'),
-    amountCents: z.number().int().min(1, 'Amount must be positive').max(1000000000).optional(),
+    amountCents: z.number().int().min(1, 'Amount must be positive').max(2000000000).optional(),
     amount: z
       .string()
       .trim()
       .regex(decimalAmountRegex, 'Amount must be a positive number with at most 2 decimals')
       .optional(),
     currency: z.enum(invoiceCurrencyValues).default('USD'),
+    amountOverridden: z.boolean().optional(),
     periodStart: z.string().trim().regex(isoDateRegex, 'Period start must be YYYY-MM-DD'),
     periodEnd: z.string().trim().regex(isoDateRegex, 'Period end must be YYYY-MM-DD'),
     dueDate: z
@@ -339,13 +342,14 @@ const editManualInvoiceSchema = z
   .object({
     planCode: z.enum(planValues).optional(),
     billingCycle: z.enum(billingCycleValues).optional(),
-    amountCents: z.number().int().min(1, 'Amount must be positive').max(1000000000).optional(),
+    amountCents: z.number().int().min(1, 'Amount must be positive').max(2000000000).optional(),
     amount: z
       .string()
       .trim()
       .regex(decimalAmountRegex, 'Amount must be a positive number with at most 2 decimals')
       .optional(),
     currency: z.enum(invoiceCurrencyValues).optional(),
+    amountOverridden: z.boolean().optional(),
     periodStart: z.string().trim().regex(isoDateRegex, 'Period start must be YYYY-MM-DD').optional(),
     periodEnd: z.string().trim().regex(isoDateRegex, 'Period end must be YYYY-MM-DD').optional(),
     dueDate: z
@@ -363,8 +367,20 @@ const editManualInvoiceSchema = z
     expectedVersion: z.number().int().positive().optional(),
     reason: z.string().trim().min(5, 'Written reason (min 5 chars) is required').max(500),
   })
-  .strict()
-  .superRefine((data, ctx) => {
+  .strict();
+
+const updateExchangeRateSchema = z
+  .object({
+    ratePerUsd: z.coerce
+      .number()
+      .finite('Exchange rate must be a finite number')
+      .positive('Exchange rate must be greater than zero')
+      .max(1000000000, 'Exchange rate is unrealistically high'),
+    reason: z.string().trim().min(5, 'Written reason (min 5 chars) is required').max(500),
+  })
+  .strict();
+
+const editManualInvoiceSchemaWithRefinements = editManualInvoiceSchema.superRefine((data, ctx) => {
     if (data.periodStart && data.periodEnd && data.periodEnd <= data.periodStart) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -843,6 +859,8 @@ export interface PlatformRouterDeps {
   editManualSubscriptionInvoice: typeof editManualSubscriptionInvoice;
   voidManualSubscriptionInvoice: typeof voidManualSubscriptionInvoice;
   getInvoiceRevisions: typeof getInvoiceRevisions;
+  listPlatformExchangeRates: typeof listPlatformExchangeRates;
+  updatePlatformExchangeRate: typeof updatePlatformExchangeRate;
   updateManualSubscriptionInvoiceStatus: typeof updateManualSubscriptionInvoiceStatus;
   runSubscriptionLifecycleJob: typeof runSubscriptionLifecycleJob;
 }
@@ -2344,6 +2362,8 @@ const defaultPlatformDeps: PlatformRouterDeps = {
   editManualSubscriptionInvoice,
   voidManualSubscriptionInvoice,
   getInvoiceRevisions,
+  listPlatformExchangeRates,
+  updatePlatformExchangeRate,
   updateManualSubscriptionInvoiceStatus,
   runSubscriptionLifecycleJob,
 };
@@ -3357,6 +3377,57 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
     }
   });
 
+  router.get('/billing/exchange-rates', async (_req: AuthRequest, res: Response) => {
+    try {
+      const payload = await deps.listPlatformExchangeRates();
+      res.json(payload);
+    } catch (error) {
+      console.error('Exchange rates lookup failed:', error);
+      res.status(500).json({ error: 'Failed to load platform exchange rates.' });
+    }
+  });
+
+  router.patch(
+    '/billing/exchange-rates/:currency',
+    sensitiveRateLimit,
+    requireRecentPlatformAuth,
+    async (req: AuthRequest, res: Response) => {
+      const currency = String(req.params.currency || '').trim().toUpperCase();
+      if (!(ALLOWED_INVOICE_CURRENCIES as readonly string[]).includes(currency)) {
+        res.status(400).json({ error: `Unsupported currency "${currency}".` });
+        return;
+      }
+
+      const parsed = updateExchangeRateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendZodError(res, parsed.error);
+        return;
+      }
+
+      try {
+        const result = await deps.updatePlatformExchangeRate({
+          currency,
+          ratePerUsd: parsed.data.ratePerUsd,
+          reason: parsed.data.reason,
+          actorUserId: req.authUser!.id,
+          actorEmail: req.authUser!.email,
+        });
+        res.json(result);
+      } catch (error) {
+        if (error instanceof InvoiceEditError) {
+          res.status(error.statusCode).json({
+            error: error.message,
+            code: error.code,
+            ...(error.details || {}),
+          });
+          return;
+        }
+        console.error('Exchange rate update failed:', error);
+        res.status(500).json({ error: 'Failed to update exchange rate.' });
+      }
+    }
+  );
+
   router.patch(
     '/billing/organisations/:id',
     sensitiveRateLimit,
@@ -3471,6 +3542,7 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
           billingCycle: parsed.data.billingCycle as BillingCycle,
           amountCents: resolvedAmountCents,
           currency: parsed.data.currency as InvoiceCurrency,
+          amountOverridden: parsed.data.amountOverridden,
           periodStart: parsed.data.periodStart,
           periodEnd: parsed.data.periodEnd,
           dueDate: parsed.data.dueDate,
@@ -3536,7 +3608,7 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
         return;
       }
 
-      const parsed = editManualInvoiceSchema.safeParse(req.body);
+      const parsed = editManualInvoiceSchemaWithRefinements.safeParse(req.body);
       if (!parsed.success) {
         sendZodError(res, parsed.error);
         return;
@@ -3561,6 +3633,7 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
           billingCycle: parsed.data.billingCycle as BillingCycle | undefined,
           amountCents: resolvedAmountCents,
           currency: parsed.data.currency as InvoiceCurrency | undefined,
+          amountOverridden: parsed.data.amountOverridden,
           periodStart: parsed.data.periodStart,
           periodEnd: parsed.data.periodEnd,
           dueDate: parsed.data.dueDate,
@@ -3694,6 +3767,7 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
           billingCycle: parsed.data.billingCycle as BillingCycle,
           amountCents: resolvedAmountCents,
           currency: parsed.data.currency as InvoiceCurrency,
+          amountOverridden: parsed.data.amountOverridden,
           periodStart: parsed.data.periodStart,
           periodEnd: parsed.data.periodEnd,
           dueDate: parsed.data.dueDate,
