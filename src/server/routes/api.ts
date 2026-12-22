@@ -70,6 +70,7 @@ import { createAccountabilityRouter } from './accountability.ts';
 import { createFinanceRouter } from './finance.ts';
 import { createOfflineRouter } from './offline.ts';
 import { createPlatformRouter } from './platform.ts';
+import { createNativeAuthRouter } from './nativeAuth.ts';
 
 const safeHttpUrlSchema = z
   .string()
@@ -2753,6 +2754,11 @@ apiRouter.post(
       assertDepartmentInOrg: deps.assertDepartmentInOrg,
       recordAuditLog: deps.recordAuditLog,
     })
+  );
+
+  apiRouter.use(
+    '/auth/native',
+    createNativeAuthRouter()
   );
 
   apiRouter.use(

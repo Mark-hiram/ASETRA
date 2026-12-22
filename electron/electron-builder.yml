@@ -1,0 +1,27 @@
+appId: com.asetra.desktop
+productName: ASETRA
+copyright: Copyright © 2026 ASETRA
+directories:
+  output: release
+files:
+  - electron/**/*
+  - firebase-applet-config.json
+  - package.json
+protocols:
+  - name: ASETRA Auth Callback
+    schemes:
+      - asetra
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: electron/icon.ico
+  artifactName: ASETRA-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ASETRA

@@ -135,7 +135,7 @@ describe('Manual Exchange Rates & Currency-Aware Invoices', () => {
     });
 
     const started = await startServer((app) => {
-      const authMiddleware = (req: AuthRequest, _res: Response, next: NextFunction) => {
+      const authMiddleware = async (req: AuthRequest, _res: Response, next: NextFunction) => {
         const authAgeSec = Number(req.headers['x-test-auth-age-sec'] || '30');
         req.authUser = {
           id: superUserId,

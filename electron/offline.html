@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; script-src 'unsafe-inline';"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ASETRA — Offline</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background: radial-gradient(circle at top, #173054 0%, #0f1e36 55%, #091322 100%);
+        color: #f1f5f9;
+      }
+      .card {
+        width: 100%;
+        max-width: 440px;
+        background: rgba(15, 30, 54, 0.9);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 16px;
+        padding: 36px 32px;
+        text-align: center;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 56px;
+        height: 56px;
+        border-radius: 14px;
+        background: rgba(13, 148, 136, 0.16);
+        border: 1px solid rgba(45, 212, 191, 0.35);
+        margin-bottom: 20px;
+      }
+      .badge svg {
+        width: 28px;
+        height: 28px;
+        stroke: #2dd4bf;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0 0 24px;
+        font-size: 14px;
+        line-height: 1.6;
+        color: #cbd5e1;
+      }
+      .hint {
+        margin-top: 18px;
+        margin-bottom: 0;
+        font-size: 12px;
+        color: #94a3b8;
+      }
+      button {
+        appearance: none;
+        border: 0;
+        border-radius: 10px;
+        padding: 12px 24px;
+        font-size: 14px;
+        font-weight: 600;
+        color: #ffffff;
+        background: #0d9488;
+        cursor: pointer;
+        transition: background 150ms ease, transform 120ms ease;
+      }
+      button:hover {
+        background: #0f766e;
+      }
+      button:active {
+        transform: scale(0.98);
+      }
+      button:disabled {
+        opacity: 0.65;
+        cursor: wait;
+      }
+      .status {
+        margin-top: 12px;
+        font-size: 12px;
+        color: #5eead4;
+        min-height: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card" role="alert">
+      <div class="badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+          <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+          <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+          <line x1="12" y1="20" x2="12.01" y2="20" />
+          <line x1="2" y1="2" x2="22" y2="22" />
+        </svg>
+      </div>
+      <h1>ASETRA is temporarily unreachable</h1>
+      <p>
+        We could not connect to the live ASETRA workspace. Check your internet connection
+        and try again when you are back online.
+      </p>
+      <button id="retryBtn" type="button">Try Again</button>
+      <div id="status" class="status" aria-live="polite"></div>
+      <p class="hint">
+        Your signed-in desktop session and security settings remain protected.
+      </p>
+    </main>
+    <script>
+      const btn = document.getElementById('retryBtn');
+      const status = document.getElementById('status');
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        status.textContent = 'Reconnecting to ASETRA...';
+        try {
+          if (window.asetraNative && typeof window.asetraNative.retryConnection === 'function') {
+            await window.asetraNative.retryConnection();
+          } else {
+            window.location.reload();
+          }
+        } catch {
+          status.textContent = 'Still offline. Please check your connection and retry.';
+          btn.disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>

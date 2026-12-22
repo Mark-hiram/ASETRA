@@ -12,7 +12,11 @@
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "db:generate": "drizzle-kit generate --config=./src/db/drizzle.config.ts",
-    "db:migrate": "drizzle-kit migrate --config=./src/db/drizzle.config.ts"
+    "db:migrate": "drizzle-kit migrate --config=./src/db/drizzle.config.ts",
+    "electron:dev": "electron electron/main.cjs",
+    "electron:build": "electron-builder --config electron/electron-builder.yml --win nsis",
+    "cap:sync": "cap sync",
+    "cap:open:ios": "cap open ios"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -1,0 +1,7 @@
+<!--
+  Add these keys inside <dict> in ios/App/App/Info.plist after running `npx cap add ios`.
+  Also copy GoogleService-Info.plist (from Firebase Console) into ios/App/App/
+  and register the REVERSED_CLIENT_ID URL scheme for Google Sign-In.
+-->
+<key>NSCameraUsageDescription</key>
+<string>ASETRA uses the camera to scan asset QR codes for physical verification and to power the optional hand-gesture navigation menu. Camera processing for the optional gesture menu stays on your device and is disabled unless you turn it on.</string>

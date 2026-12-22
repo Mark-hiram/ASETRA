@@ -1,8 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
+  GoogleAuthProvider,
   getRedirectResult,
   onAuthStateChanged,
   reauthenticateWithPopup,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -10,6 +12,16 @@ import {
 import type { User } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import { apiRequest } from '../lib/api';
+import {
+  clearElectronAuthParamsFromUrl,
+  completeElectronBrowserHandoff,
+  getElectronAuthRequestFromUrl,
+  isCapacitorNative,
+  isElectronWrapper,
+  redeemElectronAuthCode,
+  signInWithCapacitorGoogle,
+} from '../lib/nativeAuth';
+import type { NativeAuthCallbackPayload } from '../lib/nativeAuth';
 import { clearAllOfflineData } from '../lib/offlineDb';
 import type { AuthUser, OrgMembershipSummary } from '../types/client';
 
@@ -166,6 +178,52 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, []);
 
+  // Electron desktop wrapper: receive single-use code from asetra://auth-callback
+  // and exchange it for a real Google-provider Firebase session.
+  useEffect(() => {
+    if (!isElectronWrapper() || !window.asetraNative) return;
+    let active = true;
+
+    const handleCallback = async (payload: NativeAuthCallbackPayload | null) => {
+      if (!active || !payload) return;
+      if (!payload.ok || payload.kind === 'error') {
+        setAuthError(
+          payload.error === 'cancelled' || payload.error === 'access_denied'
+            ? 'Sign-in was cancelled before completing.'
+            : 'Google Sign-In failed. Please try again.'
+        );
+        return;
+      }
+      if (!payload.code || !payload.state) return;
+      setLoading(true);
+      setAuthError(null);
+      try {
+        const { googleIdToken } = await redeemElectronAuthCode({
+          code: payload.code,
+          state: payload.state,
+        });
+        const credential = GoogleAuthProvider.credential(googleIdToken);
+        await signInWithCredential(auth, credential);
+        setShowGoodbye(false);
+      } catch (err: unknown) {
+        setAuthError(toFriendlyAuthError(err, 'signin'));
+        setLoading(false);
+      }
+    };
+
+    const unsubscribe = window.asetraNative.onAuthCallback((payload) => {
+      void handleCallback(payload);
+    });
+    void window.asetraNative.consumePendingAuthCallback().then((pending) => {
+      if (pending) void handleCallback(pending);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
@@ -252,8 +310,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthError(null);
     setSessionExpiredMessage(null);
     try {
-      await signInWithPopup(auth, googleAuthProvider);
+      // Electron wrapper: launch Google OAuth in the system browser (Google blocks embedded webviews)
+      if (isElectronWrapper() && window.asetraNative) {
+        await window.asetraNative.startGoogleSignIn();
+        return;
+      }
+
+      // Capacitor iOS/Android wrapper: use native Firebase Authentication Google sign-in plugin
+      if (isCapacitorNative()) {
+        const googleIdToken = await signInWithCapacitorGoogle();
+        const credential = GoogleAuthProvider.credential(googleIdToken);
+        await signInWithCredential(auth, credential);
+        setShowGoodbye(false);
+        return;
+      }
+
+      // Existing web sign-in (unchanged)
+      const result = await signInWithPopup(auth, googleAuthProvider);
       setShowGoodbye(false);
+
+      // If this browser tab was opened by the Electron desktop wrapper, hand off a single-use code back to asetra://auth-callback
+      const electronAuthReq = getElectronAuthRequestFromUrl();
+      if (electronAuthReq) {
+        const oauthCredential = GoogleAuthProvider.credentialFromResult(result);
+        const googleIdToken = oauthCredential?.idToken;
+        if (!googleIdToken) {
+          throw new Error('Google Sign-In did not return an ID token for desktop handoff.');
+        }
+        const firebaseIdToken = await result.user.getIdToken();
+        const { callbackUrl } = await completeElectronBrowserHandoff({
+          firebaseIdToken,
+          googleIdToken,
+          state: electronAuthReq.state,
+        });
+        clearElectronAuthParamsFromUrl();
+        window.location.assign(callbackUrl);
+      }
     } catch (err: any) {
       if (err?.code === 'auth/popup-blocked') {
         try {
