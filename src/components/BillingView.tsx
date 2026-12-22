@@ -122,10 +122,10 @@ export const BillingView: React.FC<{
         token,
         organisationId: activeOrg.organisation.id,
         body: {
-          requestedPlanCode,
-          billingCycle: requestedCycle,
-          notes: requestNotes.trim(),
-        },
+  requestedPlanCode,
+  billingCycle: requestedCycle,
+  notes: requestNotes.trim(),
+},
       });
       setRequestFeedback({
         type: 'success',
