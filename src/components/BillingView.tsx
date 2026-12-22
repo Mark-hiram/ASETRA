@@ -121,11 +121,11 @@ export const BillingView: React.FC<{
         method: 'POST',
         token,
         organisationId: activeOrg.organisation.id,
-        body: JSON.stringify({
+        body: {
           requestedPlanCode,
           billingCycle: requestedCycle,
           notes: requestNotes.trim(),
-        }),
+        },
       });
       setRequestFeedback({
         type: 'success',
@@ -925,14 +925,19 @@ export const BillingView: React.FC<{
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-[#0F1E36] mb-1.5">
-              Justification / Rollout Notes
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-semibold text-[#0F1E36]">
+                Justification / Rollout Notes
+              </label>
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                {requestNotes.length}/500
+              </span>
+            </div>
             <textarea
               rows={3}
               value={requestNotes}
               onChange={(e) => setRequestNotes(e.target.value)}
-              maxLength={800}
+              maxLength={500}
               placeholder="e.g., Expanding to 3 new regional branches and onboarding 25 staff custodians."
               className="w-full px-3 py-2 text-base sm:text-sm border border-slate-300 rounded-md bg-white text-[#0F1E36] focus:outline-none focus:border-teal-600"
             />

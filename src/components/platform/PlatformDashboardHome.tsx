@@ -422,6 +422,31 @@ export const PlatformDashboardHome: React.FC<PlatformDashboardHomeProps> = ({
         </div>
       )}
 
+      {(overview?.stats.pendingUpgradeRequests ?? 0) > 0 && (
+        <div
+          role="status"
+          className="p-4 rounded-lg bg-amber-500/12 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-100"
+        >
+          <div className="flex items-center gap-2.5">
+            <Layers className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>
+              <strong className="text-amber-200 font-semibold">
+                {overview!.stats.pendingUpgradeRequests} pending plan upgrade request
+                {overview!.stats.pendingUpgradeRequests === 1 ? '' : 's'}
+              </strong>{' '}
+              awaiting Platform Admin approval or decline.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateSection('subscriptions')}
+            className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-[#060D1A] bg-amber-400 hover:bg-amber-300 rounded-md cursor-pointer shrink-0"
+          >
+            Review Requests →
+          </button>
+        </div>
+      )}
+
       {/* 1. Summary Cards */}
       <DashboardEntranceSection
         index={0}

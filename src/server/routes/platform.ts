@@ -483,6 +483,7 @@ export interface PlatformOverviewBaseData {
   assetsAddedThisMonth?: number;
   totalWorkOrders: number;
   totalOfflineSyncOps: number;
+  pendingUpgradeRequests?: number;
   databaseLatencyMs: number;
   databaseStatus: 'healthy' | 'degraded';
   settings: typeof platformSettings.$inferSelect;
@@ -1400,6 +1401,7 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       [{ assetsAddedThisMonth }],
       [{ totalWorkOrders }],
       [{ totalOfflineSyncOps }],
+      [{ pendingUpgradeRequests }],
       settings,
       recentJobs,
     ] = await Promise.all([
@@ -1412,6 +1414,10 @@ const defaultPlatformDeps: PlatformRouterDeps = {
         .where(gte(assets.createdAt, utcMonthStart)),
       db.select({ totalWorkOrders: count() }).from(workOrders),
       db.select({ totalOfflineSyncOps: count() }).from(offlineSyncOperations),
+      db
+        .select({ pendingUpgradeRequests: count() })
+        .from(subscriptionUpgradeRequests)
+        .where(eq(subscriptionUpgradeRequests.status, 'pending')),
       getPlatformSettings(),
       db.select().from(backgroundJobs).orderBy(desc(backgroundJobs.createdAt)).limit(20),
     ]);
@@ -1423,6 +1429,7 @@ const defaultPlatformDeps: PlatformRouterDeps = {
       assetsAddedThisMonth: Number(assetsAddedThisMonth),
       totalWorkOrders: Number(totalWorkOrders),
       totalOfflineSyncOps: Number(totalOfflineSyncOps),
+      pendingUpgradeRequests: Number(pendingUpgradeRequests),
       databaseLatencyMs,
       databaseStatus,
       settings,
@@ -2675,6 +2682,7 @@ export function createPlatformRouter(overrides: Partial<PlatformRouterDeps> = {}
           assetsAddedThisMonth: data.assetsAddedThisMonth ?? 0,
           totalWorkOrders: data.totalWorkOrders,
           totalOfflineSyncOps: data.totalOfflineSyncOps,
+          pendingUpgradeRequests: data.pendingUpgradeRequests ?? 0,
           planBreakdown,
         },
         health: {

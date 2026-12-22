@@ -217,11 +217,40 @@
   }
 }
 
+.badge-print-only {
+  display: none;
+}
+
 @media print {
   .no-print {
     display: none !important;
   }
   .print-only {
     display: block !important;
+  }
+  body.printing-badges > *:not(#asetra-badge-print-root) {
+    display: none !important;
+  }
+  body.printing-badges #asetra-badge-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+  body.printing-badges .badge-print-page {
+    break-after: page;
+    page-break-after: always;
+    box-shadow: none !important;
+    margin: 0 auto !important;
+  }
+  body.printing-badges .badge-print-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+  body.printing-badges * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 }

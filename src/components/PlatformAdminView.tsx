@@ -1017,17 +1017,36 @@ export const PlatformAdminView: React.FC<Props> = ({
                       <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-amber-400' : 'text-slate-400'}`} />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    {shortcutHint && (
-                      <kbd
-                        className={`hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded border shrink-0 ${
-                          active
-                            ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                            : 'bg-[#0C182B] border-slate-700/80 text-slate-400'
-                        }`}
-                      >
-                        {shortcutHint}
-                      </kbd>
-                    )}
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {item.id === 'subscriptions' &&
+                        (billingData?.summary.pendingUpgradeRequests ??
+                          overview?.stats.pendingUpgradeRequests ??
+                          0) > 0 && (
+                          <span
+                            aria-label={`${
+                              billingData?.summary.pendingUpgradeRequests ??
+                              overview?.stats.pendingUpgradeRequests ??
+                              0
+                            } pending upgrade requests`}
+                            className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-bold font-mono tabular-nums rounded bg-amber-400 text-[#060D1A]"
+                          >
+                            {billingData?.summary.pendingUpgradeRequests ??
+                              overview?.stats.pendingUpgradeRequests ??
+                              0}
+                          </span>
+                        )}
+                      {shortcutHint && (
+                        <kbd
+                          className={`hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded border shrink-0 ${
+                            active
+                              ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                              : 'bg-[#0C182B] border-slate-700/80 text-slate-400'
+                          }`}
+                        >
+                          {shortcutHint}
+                        </kbd>
+                      )}
+                    </span>
                   </button>
                 );
               })}

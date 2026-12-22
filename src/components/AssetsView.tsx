@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, ClipboardCheck, Download, Edit3, ExternalLink, Printer, QrCode, ScanBarcode, Search, UserCheck, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
@@ -7,6 +7,10 @@ import { ASSET_CONDITIONS, ASSET_STATUSES, extractQrVerifyToken, hasPermission }
 import { BackButton } from './BackButton';
 import { MobileFilterSheet, MobileRecordCard } from './MobilePrimitives';
 import { PhotoCaptureField, PhotoEvidencePreview } from './PhotoCaptureField';
+
+const LazyBatchQrBadgeModal = React.lazy(() =>
+  import('./BatchQrBadgeModal').then((m) => ({ default: m.BatchQrBadgeModal }))
+);
 import type {
   AssetAccountabilityHistoryPayload,
   AssetCategory,
@@ -98,6 +102,8 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
   const [scannerGunEnabled, setScannerGunEnabled] = useState(true);
   const [searchInputEl, setSearchInputEl] = useState<HTMLInputElement | null>(null);
   const [scanStatusNotice, setScanStatusNotice] = useState<string | null>(null);
+  const [selectedBadgeIds, setSelectedBadgeIds] = useState<Set<number>>(() => new Set());
+  const [showBatchBadgeModal, setShowBatchBadgeModal] = useState(false);
 
   const orgId = activeOrg?.organisation.id;
   const currency = activeOrg?.organisation.currency || 'USD';
@@ -251,7 +257,7 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
   );
 
   const { lastScan, scanCount } = useBarcodeScanner({
-    enabled: scannerGunEnabled && !showFormModal,
+    enabled: scannerGunEnabled && !showFormModal && !showBatchBadgeModal,
     onScan: handleHardwareScan,
     allowInInputElement: searchInputEl,
   });
@@ -274,18 +280,32 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
             Search, filter, inspect lifecycle history, and print QR identification labels.
           </p>
         </div>
-        {canCreate && (
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
-            onClick={() => {
-              setEditingAsset(null);
-              setShowFormModal(true);
-            }}
-            className="w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            disabled={rows.length === 0}
+            onClick={() => setShowBatchBadgeModal(true)}
+            className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F1E36] bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            + Register Asset
+            <Printer className="w-3.5 h-3.5 text-teal-700" />
+            <span>
+              Batch QR Badges
+              {selectedBadgeIds.size > 0 ? ` (${selectedBadgeIds.size})` : ''}
+            </span>
           </button>
-        )}
+          {canCreate && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingAsset(null);
+                setShowFormModal(true);
+              }}
+              className="min-h-[44px] sm:min-h-0 inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              + Register Asset
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filter Bar */}
@@ -475,11 +495,53 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
               ))}
             </div>
 
+            {selectedBadgeIds.size > 0 && (
+              <div className="px-4 py-2 bg-teal-50 border-b border-teal-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-teal-900">
+                  {selectedBadgeIds.size} asset{selectedBadgeIds.size === 1 ? '' : 's'} selected for batch QR labels
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBadgeIds(new Set())}
+                    className="text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
+                  >
+                    Clear selection
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBatchBadgeModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 bg-teal-700 hover:bg-teal-800 text-white font-semibold rounded cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Generate Badges</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Desktop table */}
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 pl-4 pr-2 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible assets for QR badges"
+                        checked={
+                          rows.length > 0 && rows.every((r) => selectedBadgeIds.has(r.asset.id))
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedBadgeIds(new Set(rows.map((r) => r.asset.id)));
+                          } else {
+                            setSelectedBadgeIds(new Set());
+                          }
+                        }}
+                        className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                      />
+                    </th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Asset ID</th>
                     <th className="py-2.5 px-4">Asset Name & Model</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Category</th>
@@ -497,6 +559,25 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
                       onClick={() => openAssetDetail(row.asset.id)}
                       className="hover:bg-slate-50/90 transition-colors cursor-pointer"
                     >
+                      <td
+                        className="py-2.5 pl-4 pr-2"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${row.asset.assetCode} for QR badge`}
+                          checked={selectedBadgeIds.has(row.asset.id)}
+                          onChange={() => {
+                            setSelectedBadgeIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(row.asset.id)) next.delete(row.asset.id);
+                              else next.add(row.asset.id);
+                              return next;
+                            });
+                          }}
+                          className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-2.5 px-4 font-mono font-semibold text-[#0F1E36] tabular-nums whitespace-nowrap">
                         {row.asset.assetCode}
                       </td>
@@ -1051,6 +1132,23 @@ export const AssetsView: React.FC<AssetsViewProps> = ({
             await openAssetDetail(savedId);
           }}
         />
+      )}
+
+      {/* Batch QR Code Badge Generator Modal */}
+      {showBatchBadgeModal && (
+        <Suspense fallback={null}>
+          <LazyBatchQrBadgeModal
+            open={showBatchBadgeModal}
+            onClose={() => setShowBatchBadgeModal(false)}
+            assets={rows}
+            departments={departments}
+            branches={branches}
+            organisationName={activeOrg?.organisation.name || 'ASETRA'}
+            initialSelectedIds={
+              selectedBadgeIds.size > 0 ? Array.from(selectedBadgeIds) : undefined
+            }
+          />
+        </Suspense>
       )}
     </div>
   );

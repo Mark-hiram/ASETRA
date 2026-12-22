@@ -57,6 +57,19 @@ async function startServer() {
 
   app.set('trust proxy', true);
   app.use(express.json({ limit: '1mb' }));
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && req.path.startsWith('/api')) {
+      if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && (err as any).status === 400)) {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+      if (err.type === 'entity.too.large' || (err as any).status === 413) {
+        res.status(413).json({ error: 'Request payload is too large.' });
+        return;
+      }
+    }
+    next(err);
+  });
 
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

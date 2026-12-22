@@ -1222,6 +1222,7 @@ export interface PlatformOverviewPayload {
     assetsAddedThisMonth?: number;
     totalWorkOrders: number;
     totalOfflineSyncOps: number;
+    pendingUpgradeRequests?: number;
     planBreakdown: Record<string, number>;
   };
   health: {
